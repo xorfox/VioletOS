@@ -14,7 +14,7 @@ What exists, so later packages do not rediscover it:
 - [loader.c](../../targets/pixel-9/loader/loader.c): the probe sequence.
 - The image is linked at 0, runs wherever it is loaded, and stays at the entry level with the MMU as it found it.
 
-Verified: QEMU `virt` at EL2 and EL1 (entry, QEMU's own device tree, fault guard, reset); host test with sanitizers. Not verified: anything on the phone.
+Verified: QEMU `virt` at EL2 and EL1 (entry, QEMU's own device tree, fault guard, reset); host test with sanitizers; handset entry of the raw arm64 image by the 10.104-second entry-hold/control timing difference recorded in [findings](findings.md). Not verified: the full probe's device reports or ramoops retrieval on the phone.
 
 ## 1.2 Log retrieval tool (host)
 

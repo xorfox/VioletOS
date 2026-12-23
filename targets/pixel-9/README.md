@@ -1,6 +1,6 @@
 # Pixel 9 (tokay)
 
-Experimental. Not a supported handset. Today this directory holds one thing: a **probe loader** that boots from `fastboot boot`, reports what the bootloader hands over, and resets. It runs in QEMU. On the handset its boot image is accepted, but it is **not yet shown that the code executes there** and no log has been read back; see [findings](../../docs/pixel9/findings.md). The plan and the work packages are in [docs/pixel9](../../docs/pixel9/README.md).
+Experimental. Not a supported handset. Today this directory holds one thing: a **probe loader** that boots from `fastboot boot`, reports what the bootloader hands over, and resets. It runs in QEMU. On the handset, a ten-second entry-hold image and an otherwise identical immediate-reset control proved that the raw arm64 image **does execute**. The full probe's ramoops log has not been read back because Android is at its setup wizard and closes ADB shell and bugreport requests; see [findings](../../docs/pixel9/findings.md). The plan and the work packages are in [docs/pixel9](../../docs/pixel9/README.md).
 
 ## Build
 
@@ -30,6 +30,7 @@ It writes to three places only: the ramoops console zone, the UART transmitter i
 ## Where the log goes
 
 - **ramoops.** The log is written as a Linux persistent-RAM console zone at 0xfd3ff000 ([loader/plog.h](loader/plog.h)), so the Android boot that follows the reset should present it as the previous boot's console. Read it back with `adb bugreport` (the "LAST KMSG" section) or, on a rooted build, `/sys/fs/pstore/console-ramoops-0`. Whether the bootloader preserves that memory across the reset on this phone is **not yet known**.
+- **Extraction.** `python3 tools/tokay_log.py extract tokay-probe.zip` accepts an `adb bugreport` ZIP, its text equivalent, or a raw pstore console file, prints the last complete probe log, and redacts serial numbers by default. It accepts and labels a truncated log; `--raw` disables redaction. `python3 tools/tokay_log.py redact [FILE]` redacts an arbitrary text file or standard input.
 - **UART.** Only if the bootloader left the transmitter enabled. The retail unit measured has the serial console off.
 
 ## Trial on a handset
@@ -69,4 +70,14 @@ cc -std=c11 -Wall -Wextra -Werror -O2 targets/pixel-9/test_loader.c -o /tmp/toka
 
 ## Handset record
 
-Trials so far, the bootloader's log and what they showed are in [docs/pixel9/findings.md](../../docs/pixel9/findings.md); the bootloader log itself is in [logs](logs/bootloader-dmesg-2026-12-23.txt). [fetch_stock.py](fetch_stock.py) fetches single files from Google's factory image for comparison. The read-only measurements taken from stock Android are in [docs/pixel9-bringup.md](../../docs/pixel9-bringup.md#measured-on-a-handset-december-23-2026).
+December 23, 2026, retail Pixel 9 (`tokay`), factory build `CP4A.261205.008.B2`. Three RAM-only trials were timed from Fastboot's USB disconnect (product `0x4ee0`) to Android's USB enumeration (product `0x4ee7`), using macOS `ioreg`; no partition was written.
+
+| Image | SHA-256 | Android USB appeared |
+| --- | --- | ---: |
+| Full probe, `--hold-sec 0` | `44c563e5ad5082631f1e18678e6ed4ca0a979d9ab662f598046f5edd026df837` | 33.383 s |
+| Entry-only ten-second hold, `--entry-hold` | `59ba52c2b18289412415d7bd4630673fec94cc0c66e21c6e48bf78ded0c8b1e6` | 40.212 s |
+| Entry-only immediate-reset control | `fc0fbbea90b2de303ace9732862aba9735274666c4784b7acb49685f5c238e18` | 30.108 s |
+
+The control was the entry-hold image with only its `movz x9, #0xea6, lsl #16` instruction changed to `movz x9, #0`, then packed and footed again. The entry-hold and control trials differ by **10.104 seconds**, proving that the handset executes the raw image's first instructions. The full probe also returned to Android, but its log could not be retrieved: Android showed the setup wizard, `adb shell` and `adb reboot` answered `error: closed`, and `adb bugreport` could not connect to its service.
+
+Earlier trials, the bootloader's log and what they showed are in [docs/pixel9/findings.md](../../docs/pixel9/findings.md); the bootloader log itself is in [logs](logs/bootloader-dmesg-2026-12-23.txt). [fetch_stock.py](fetch_stock.py) fetches single files from Google's factory image for comparison. The read-only measurements taken from stock Android are in [docs/pixel9-bringup.md](../../docs/pixel9-bringup.md#measured-on-a-handset-december-23-2026).

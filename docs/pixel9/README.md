@@ -7,7 +7,7 @@ Read this page, the plan's two hardware tables, and [AGENTS.md](../../AGENTS.md)
 ## State on December 23, 2026
 
 - **Read [findings.md](findings.md) first.** It records what the handset has shown so far and what is still unknown.
-- The probe loader (Phase 1, package 1.1) is written and runs in QEMU. The handset is now unlocked and accepts the probe's boot image, but **it is not yet shown that our code executes on it**, and no probe log has been read back.
+- The probe loader (Phase 1, package 1.1) is written and runs in QEMU. Timed entry-hold and immediate-reset RAM boots have now **proved that our raw arm64 code executes on the handset**. The full probe's log has not been read back because Android is at its setup wizard and its ADB shell and bugreport services are unavailable.
 - Every package marked **needs probe data** stays blocked until a probe log exists.
 - Everything marked **host** can be done now.
 
@@ -16,10 +16,10 @@ Read this page, the plan's two hardware tables, and [AGENTS.md](../../AGENTS.md)
 | Id | Package | Kind | Depends on | Status |
 | --- | --- | --- | --- | --- |
 | 1.1 | Probe loader, QEMU smoke run, host test | host | none | done |
-| 1.2 | Tool that pulls the probe log back from Android | host | 1.1 | open |
+| 1.2 | Tool that pulls the probe log back from Android | host | 1.1 | done |
 | 1.3 | Run the probe on the handset, record the answers | **person** | 1.1 | in progress: see findings |
 | 1.4 | Loader stages seL4, the root task and the initfs | host, then person | 2.1 | open |
-| 1.5 | Extract the stock device tree from the factory image and report it | host | none | open: findings, "Next" item 5 |
+| 1.5 | Extract the stock device tree from the factory image and report it | host | none | open: findings, "Next" item 4 |
 | 2.1 | seL4 `tokay` platform and kernel build | host | none | open |
 | 2.2 | Kernel console (Exynos UART, ramoops fallback) | host | 2.1 | open |
 | 2.3 | First seL4 boot on the handset, one core | **person** | 1.3, 1.4, 2.2 | blocked |
@@ -38,7 +38,7 @@ Read this page, the plan's two hardware tables, and [AGENTS.md](../../AGENTS.md)
 | 6.1 | Tests, README, `make pixel9` | host | all of the above | open |
 | 6.2 | Eight cores | host, then person | 2.3 | blocked |
 
-Packages with no dependency between them can run in parallel: today that is 1.2, 1.5, 2.1, 3.1, 3.3, 4.1, 4.2 and 5.1.
+Packages with no dependency between them can run in parallel: today that is 1.5, 2.1, 3.1, 3.3, 4.1, 4.2 and 5.1.
 
 ## Rules for every package
 

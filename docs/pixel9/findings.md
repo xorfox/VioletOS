@@ -7,7 +7,7 @@ Handset: retail Pixel 9 (`tokay`), build `CP4A.261205.008.B2`, bootloader `ripcu
 ## State of the handset right now
 
 - **Bootloader unlocked** (`fastboot getvar unlocked` says yes). The phone was factory-reset by the unlock.
-- After the last trial it booted Android. `adb devices` lists it as `device`, but `adb shell` and `adb reboot` answer `error: closed`. **Not yet explained**; someone has to look at the screen. Until then the only way into the bootloader is by hand (hold Volume Down while it restarts).
+- After the last trial it booted Android's **setup wizard**. `adb devices` lists it as `device`, but `adb shell` and `adb reboot` answer `error: closed`, and `adb bugreport` cannot reach its service. Until setup is completed and ADB works, the only way into the bootloader is by hand: Power + Volume Up opens the power menu; after power-off, hold Volume Down + Power to enter Fastboot.
 - Slot `a` is still marked unbootable. Nothing has been written to any partition.
 
 ## What is established
@@ -20,13 +20,20 @@ Handset: retail Pixel 9 (`tokay`), build `CP4A.261205.008.B2`, bootloader `ripcu
 - The image is padded to the 64 MiB partition size, as the stock image is. Whether a smaller padded size also works was not tried.
 - How it was told apart: watching USB enumeration passively with `ioreg -p IOUSB` after the boot command. Do **not** time a trial by sending another Fastboot command straight after `boot`; the reply comes from the new bootloader session and looks like an instant reset.
 
-### 2. The bootloader's own log is readable
+### 2. The raw arm64 image executes on the handset
+
+- Three later RAM-only trials were timed with macOS `ioreg`, from Fastboot USB product `0x4ee0` disconnecting to Android USB product `0x4ee7` appearing. The full no-hold probe took 33.383 s; `--entry-hold` took 40.212 s; an entry-only immediate-reset control took 30.108 s.
+- The control was identical to `--entry-hold` except that its first `movz x9, #0xea6, lsl #16` (the ten-second counter constant) became `movz x9, #0`. The hold and control differ by **10.104 s**, the programmed delay within USB measurement error. This proves entry into our raw image; LZ4 compression is not required.
+- Image hashes and the full timing table are in [the target's handset record](../../targets/pixel-9/README.md#handset-record). No partition was written.
+- Both entry-only variants reset into Android, not Fastboot. The full probe returned to Android too, but Android's setup wizard prevented retrieval of its ramoops log. Thus entry is proven, but the probe's reports and whether ramoops survives are still unverified.
+
+### 3. The bootloader's own log is readable
 
 - `fastboot oem dmesg` prints the current bootloader session's log on an unlocked phone. A redacted copy is in [targets/pixel-9/logs](../../targets/pixel-9/logs/bootloader-dmesg-2026-12-23.txt).
 - It covers **only the session since the bootloader last started**. It says nothing about why the previous boot attempt ended.
 - `fastboot fetch boot_b` is refused (`Fetching restricted partition`). `fastboot oem help` is not a command.
 
-### 3. What the bootloader log says about the hardware
+### 4. What the bootloader log says about the hardware
 
 | Subject | Log line (abridged) | Consequence |
 | --- | --- | --- |
@@ -42,7 +49,7 @@ Handset: retail Pixel 9 (`tokay`), build `CP4A.261205.008.B2`, bootloader `ripcu
 | Reset record | `Reboot reason: 0xcafe - User Reboot`, `Reboot mode: 0xfc - Bootloader` | The values behind the `pixel-reboot` node: mode 0xfc means "bootloader". Useful to package 5.2. |
 | Kernel debug record | `[LNXDBG] magic_number must be 0xcceeddff but 0x00000000` | The bootloader looks for a record a Linux kernel leaves (the `debug_kinfo` reservation at 0xfd3fe000). Harmless for us. |
 
-### 4. The stock boot image, for comparison
+### 5. The stock boot image, for comparison
 
 - Fetched from Google's factory zip for this exact build with [fetch_stock.py](../../targets/pixel-9/fetch_stock.py) (15 MB of a 4.3 GB file). Its AVB digest equals the `ro.boot.vbmeta.boot.digest` the phone reported, so it is the image the phone runs.
 - Boot header v4, `ramdisk_size` 0, `os_version` 0, empty command line: the same header [build.py](../../targets/pixel-9/build.py) writes.
@@ -52,22 +59,18 @@ Handset: retail Pixel 9 (`tokay`), build `CP4A.261205.008.B2`, bootloader `ripcu
 
 ## What is not established
 
-- **Whether our code has executed on the phone.** The footed image that left Fastboot was the wait-ten-seconds-then-reset variant, with a raw (not LZ4) kernel. The phone did not return to Fastboot; about 80 s later it was in Android. That fits "ran, waited, reset, Android booted" and also fits "the bootloader could not start a raw kernel and fell through to a normal boot". The ten-second wait was not timed.
-- **Whether a raw arm64 Image is accepted** or the kernel must be LZ4-compressed like stock.
-- **Whether the ramoops log survives.** The full probe (which writes the log) has not run with a footer yet: the attempt stalled on the `adb` problem above.
+- **Whether the full probe reaches its report and reset, and whether the ramoops log survives.** The full footed probe returned to Android, but the setup wizard prevented every attempt to read its log.
 - Everything the probe was written to report: entry level, x0, live memory map, framebuffer, watchdog, UART and USB state.
-- Where a reset goes after our kernel ran. It appears to go to Android, not Fastboot: the earlier returns to Fastboot were rejections, not resets by our code.
 
 ## Corrections to earlier documents
 
-- The plan and the target README said a probe trial "resets by itself" back to where a person can continue. After a successful hand-off the phone boots **Android**, so each trial costs a full Android boot and an `adb reboot bootloader`, unless the loader writes reboot mode 0xfc first (package 5.2).
+- The plan and the target README said a probe trial "resets by itself" back to where a person can continue. After a successful hand-off the phone boots **Android**, so each trial costs a full Android boot and an `adb reboot bootloader` (or manual Fastboot entry while ADB is unavailable), unless the loader writes reboot mode 0xfc first (package 5.2).
 - The probe's `--stop-after N` and `--entry-hold` options exist to bisect an early reset by timing. They were built while chasing finding 1 and are still useful, but the timings must be taken from USB enumeration, not from a Fastboot command.
 
 ## Next, in order
 
-1. **A person looks at the phone's screen** and reports what it shows; get `adb` working (finish setup, enable USB debugging) or enter the bootloader by hand.
-2. **Run the full probe** (`python3 targets/pixel-9/build.py`, then `fastboot boot build/sel4/tokay/boot.img`), wait for Android, and look for the log: `adb bugreport`, section "LAST KMSG", or [package 1.2](phase-1-loader.md)'s tool when it exists.
-3. **If no log appears,** settle "did it execute" by timing: boot `--entry-hold` with a footer and time, from USB enumeration, how long until the phone shows up in Android, against the same measurement for the stock `boot.img` (which `fastboot boot` should also start). Ten seconds' difference means our code ran.
-4. **If it did not execute,** try the kernel as an LZ4 legacy frame. A stored-literal frame is enough (one block, token 0xF0, extended length, the bytes); that variant was built once during the search for finding 1 but without a footer, so it proved nothing.
-5. **Independently, on the host (new package 1.5):** fetch `vendor_kernel_boot.img` and `dtbo.img` with `fetch_stock.py`, unpack the device tree blobs (the vendor boot v4 format has a DTB section; `dtbo.img` is a table of overlays selected by the bootloader, index 59 on this unit per `ro.boot.dtbo_idx`), and run them through `dtc` and through [loader/fdt.h](../../targets/pixel-9/loader/fdt.h)'s report in a host test. That yields the reserved-memory map and shows whether any framebuffer node exists before the bootloader's own edits.
-6. **Display:** with command mode and DSC confirmed, package 3.4's "stop and report" branch is the expected one. The open question for a new display package is whether the bootloader leaves window 5, the DSC encoders and the hardware trigger running at hand-off, so that writing pixels into the window's buffer still reaches the glass on the next tearing-effect pulse. The probe's `DECON` and `DSIM` dumps are the evidence to collect.
+1. **Finish Android's setup wizard and get `adb` working** (including USB debugging). Until then entering Fastboot requires the hardware key sequence documented above.
+2. **Run the full probe again** (`python3 targets/pixel-9/build.py`, then `fastboot boot build/sel4/tokay/boot.img`), wait for Android, and retrieve the log with `adb bugreport tokay-probe.zip` followed by `python3 tools/tokay_log.py extract tokay-probe.zip`. The extractor also accepts bugreport text or a raw pstore console file and redacts serial numbers by default.
+3. **If no log appears,** follow package 1.3's fallback order: a debug serial cable, a long-hold framebuffer attempt, then a log in the published bootloader-log region. Entry execution and raw arm64 acceptance are already proven; do not repeat the timing or LZ4 experiments.
+4. **Independently, on the host (new package 1.5):** fetch `vendor_kernel_boot.img` and `dtbo.img` with `fetch_stock.py`, unpack the device tree blobs (the vendor boot v4 format has a DTB section; `dtbo.img` is a table of overlays selected by the bootloader, index 59 on this unit per `ro.boot.dtbo_idx`), and run them through `dtc` and through [loader/fdt.h](../../targets/pixel-9/loader/fdt.h)'s report in a host test. That yields the reserved-memory map and shows whether any framebuffer node exists before the bootloader's own edits.
+5. **Display:** with command mode and DSC confirmed, package 3.4's "stop and report" branch is the expected one. The open question for a new display package is whether the bootloader leaves window 5, the DSC encoders and the hardware trigger running at hand-off, so that writing pixels into the window's buffer still reaches the glass on the next tearing-effect pulse. The probe's `DECON` and `DSIM` dumps are the evidence to collect.
