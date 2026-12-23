@@ -2,7 +2,7 @@
 declare_platform(tokay KernelPlatformTokay PLAT_TOKAY KernelArchARM)
 if(KernelPlatformTokay)
     declare_seL4_arch(aarch64)
-    message(VERBOSE "Tokay console selection: ${VioletTokayConsole}")
+    message(VERBOSE "Tokay console selection: ${VioletTokayConsole}; timeout seconds: ${VioletTokayTimeoutSec}")
     # seL4 17 has no ARMv9.2 CPU selection. A53 restricts code generation to
     # the conservative ARMv8.0 subset. Its PA40 and VIPT-I-cache assumptions
     # are provisional until the live ID_AA64MMFR0 and cache state are read.

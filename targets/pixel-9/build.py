@@ -95,7 +95,7 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         sys.exit("pixel-9: --stage needs --root ROOT.bin and --initfs INITFS.cpio")
     if stage and kernel is None:
         from kernel import build_kernel as build_sel4_kernel
-        kernel = build_sel4_kernel(out / "kernel-build", console=console) / "kernel.elf"
+        kernel = build_sel4_kernel(out / "kernel-build", console=console, timeout_sec=hold_sec) / "kernel.elf"
     if stage:
         for name, path in (("kernel", kernel), ("root", root), ("initfs", initfs)):
             if path is None or not Path(path).is_file():

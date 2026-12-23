@@ -1,0 +1,48 @@
+{
+  "name": "tokay",
+  "title": "Google Pixel 9 (provisional bring-up layout; live FDT still required)",
+  "arch": "aarch64",
+  "cpu": "armv9.2",
+  "cores": 8,
+  "kernel": {
+    "platform": "tokay",
+    "build": "targets/pixel-9/kernel.py",
+    "timer_hz": 24576000,
+    "interrupt_controller": "gic-v3"
+  },
+  "memory": {
+    "ram": {
+      "pa": "0x80000000",
+      "size": "0x300000000",
+      "what": "provisional 12 GiB range from the retail unit; the stock tree's 2 GiB node is a placeholder and the live FDT is authoritative"
+    },
+    "kernel_ram": [
+      {"pa": "0xa0000000", "size": "0x10000000"}
+    ],
+    "regions": {
+      "loader": {"pa": "0x9f000000", "size": "0x01000000", "what": "provisional staging area for the raw loader image"},
+      "kernel": {"pa": "0xa0000000", "size": "0x00400000", "what": "seL4 kernel image and zeroed data"},
+      "root": {"pa": "0xa0400000", "size": "0x00400000", "va": "0x00100000", "what": "Supervisor root image and stack"},
+      "initfs": {"pa": "0xa0800000", "size": "0x06000000", "what": "read-only /apps window"},
+      "surface0": {"pa": "0xa6800000", "size": "0x00800000", "what": "first Open Runtime surface"},
+      "surface1": {"pa": "0xa7000000", "size": "0x00800000", "what": "second Open Runtime surface"},
+      "scanout": {"pa": "0xa7800000", "size": "0x00465000", "what": "RAM-only scanout; not a panel framebuffer"},
+      "pool0": {"pa": "0xa8000000", "size": "0x08000000", "what": "first 128 MiB of the 384 MiB app pool"},
+      "pool1": {"pa": "0xb0000000", "size": "0x10000000", "what": "second 256 MiB of the 384 MiB app pool"},
+      "camera": {"pa": "0xc0000000", "size": "0x00400000", "what": "RAM camera fixture"}
+    }
+  },
+  "devices": {
+    "gic_distributor": {"kind": "gic-v3", "pa": "0x10400000", "size": "0x10000", "owner": "kernel"},
+    "gic_redistributor": {"kind": "gic-v3", "pa": "0x10440000", "size": "0x200000", "owner": "kernel"},
+    "uart": {"kind": "samsung,exynos-uart", "pa": "0x10870000", "size": "0x1000", "owner": "kernel", "what": "one page; the stock register range is 0x100"},
+    "watchdog_cl0": {"kind": "samsung,watchdog", "pa": "0x10060000", "size": "0x1000", "owner": "touch", "what": "one page; the stock register range is 0x100"},
+    "watchdog_cl1": {"kind": "samsung,watchdog", "pa": "0x10070000", "size": "0x1000", "owner": "touch", "what": "one page; the stock register range is 0x100"},
+    "touch_spi": {"kind": "samsung,exynos-spi", "pa": "0x111d0000", "size": "0x1000", "owner": "touch"},
+    "usb": {"kind": "synopsys,dwc3", "pa": "0x11210000", "size": "0x10000", "owner": "supervisor"},
+    "dsim": {"kind": "samsung,dsi", "pa": "0x19440000", "size": "0x1000", "owner": "display", "what": "one page; the stock register range is 0x300"},
+    "decon": {"kind": "samsung,decon", "pa": "0x19470000", "size": "0x6000", "owner": "display"},
+    "ramoops": {"kind": "violet,ramoops-console", "pa": "0xfd3ff000", "size": "0x400000", "owner": "kernel"}
+  },
+  "absent": ["storage", "radio", "audio", "camera", "power"]
+}

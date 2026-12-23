@@ -73,12 +73,14 @@ def kernel_source(parent, out):
     return src
 
 
-def build_kernel(out: Path, cores: int = 1, console: str = "ramoops") -> Path:
+def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_sec: int = 0) -> Path:
     """Build tokay's kernel. Return the CMake build directory containing kernel.elf."""
     if not 1 <= cores <= 8:
         raise ValueError("tokay has eight cores; --cores must be between 1 and 8")
     if console not in ("ramoops", "uart"):
         raise ValueError("console must be ramoops or uart")
+    if timeout_sec < 0:
+        raise ValueError("timeout_sec must not be negative")
     out = out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     parent = module("violet_kernel_build", REPO / "kernel/sel4/build.py")
@@ -113,6 +115,10 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops") -> Path:
     headers = src / "libsel4/sel4_plat_include"
     (headers / "tokay" / constants).parent.mkdir(parents=True, exist_ok=True)
     parent.update(headers / "tokay" / constants, (headers / "imx8mm-evk" / constants).read_bytes())
+    parent.update(
+        src / "include/tokay_timeout.h",
+        f"#pragma once\n#undef TOKAY_EL1_TIMEOUT_TICKS\n#define TOKAY_EL1_TIMEOUT_TICKS {timeout_sec * 500}\n".encode(),
+    )
 
     kernel = src.parent / "kernel"
     kernel_options = {
@@ -131,10 +137,12 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops") -> Path:
         "KernelRootCNodeSizeBits": "16",
         "KernelArmHypervisorSupport": "OFF",
         "VioletTokayConsole": console,
+        "VioletTokayTimeoutSec": str(timeout_sec),
     }
     watched = {key: kernel_options[key] for key in (
         "KernelPlatform", "KernelSel4Arch", "KernelMaxNumNodes", "KernelDebugBuild",
         "KernelPrinting", "KernelIRQReporting", "KernelColourPrinting", "VioletTokayConsole",
+        "VioletTokayTimeoutSec",
     )}
     if kernel.joinpath("CMakeCache.txt").is_file() and not cmake_cache_matches(kernel / "CMakeCache.txt", watched):
         shutil.rmtree(kernel)
@@ -181,9 +189,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--cores", type=int, default=1)
     parser.add_argument("--console", choices=("ramoops", "uart"), default="ramoops")
+    parser.add_argument("--timeout-sec", type=int, default=0, help="reset after this many seconds (0 = no timeout)")
     parser.add_argument("--out", type=Path, default=REPO / "build/sel4/tokay")
     args = parser.parse_args()
-    build_kernel(args.out, args.cores, args.console)
+    build_kernel(args.out, args.cores, args.console, args.timeout_sec)
 
 
 if __name__ == "__main__":

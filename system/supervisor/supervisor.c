@@ -1660,6 +1660,10 @@ static void procmgr_setup(struct task *t, struct task *pm) {
 }
 #ifdef VIOLET_FOGONA
 #include "fogona_supervisor.h"
+#elif defined(VIOLET_TOKAY)
+#include "tokay_supervisor.h"
+#endif
+#ifdef VIOLET_FOGONA
 // MDSS VSync interrupt (SM6225 GIC SPI 186 -> INTID 218, level-high) for
 // tear-free double-buffered scanout flips in Display, routed to Core 0 (proven
 // hardware-IRQ core) which signals `display_note` to wake Display on Core 1.

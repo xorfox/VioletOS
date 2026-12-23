@@ -9,7 +9,7 @@ Read this page, the plan's two hardware tables, and [AGENTS.md](../../AGENTS.md)
 - **Read [findings.md](findings.md) first.** It records what the handset has shown so far and what is still unknown.
 - The probe loader (Phase 1, package 1.1) is written and runs in QEMU. Timed entry-hold and immediate-reset RAM boots have now **proved that our raw arm64 code executes on the handset**. The full probe's log has not been read back because Android is at its setup wizard and its ADB shell and bugreport services are unavailable.
 - The stock device tree is now extracted and reported in [stock-device-tree.md](stock-device-tree.md): eight vendor trees, overlay 59 selected, 2,324 merged nodes, a 2 GiB placeholder memory node, fixed reservations missing from the original plan, and no framebuffer node.
-- The pinned seL4 17.0.0 kernel now builds for `tokay` on one core with [kernel.py](../../targets/pixel-9/kernel.py); a clean rebuild is byte-identical. It has not run on the handset yet. `--console ramoops` is the default and appends after the loader; `--console uart` selects the Exynos UART.
+- The pinned seL4 17.0.0 kernel now builds for `tokay` on one core with [kernel.py](../../targets/pixel-9/kernel.py); a clean rebuild is byte-identical. `--console ramoops` is the default and appends after the loader; `--console uart` selects the Exynos UART. A complete RAM-trial image now builds with [system.py](../../targets/pixel-9/system.py), including a real Supervisor and /apps, but seL4 and the Supervisor have not run on the handset yet.
 - Every package marked **needs probe data** stays blocked until a probe log exists.
 - Everything marked **host** can be done now.
 
@@ -26,9 +26,9 @@ Read this page, the plan's two hardware tables, and [AGENTS.md](../../AGENTS.md)
 | 2.2 | Kernel console (Exynos UART, ramoops fallback) | host | 2.1 | done |
 | 2.3 | First seL4 boot on the handset, one core | **person** | 1.3, 1.4, 2.2 | blocked |
 | 3.1 | Board-neutral Supervisor hooks (rename, no behaviour change) | host | none | done |
-| 3.2 | `targets/board/tokay.json` and its checks | host, needs probe data to finish | 2.1 | open |
+| 3.2 | `targets/board/tokay.json` and its checks | host, needs probe data to finish | 2.1 | provisional done; live FDT still required |
 | 3.3 | 720 × 1600 to 1080 × 2400 scaler with host test | host | none | open |
-| 3.4 | `tokay_supervisor.h`: memory, device windows, display map | needs probe data | 1.3, 3.1, 3.2 | blocked |
+| 3.4 | `tokay_supervisor.h`: memory, device windows, display map | needs probe data | 1.3, 3.1, 3.2 | provisional backend built; live FDT and handset boot pending |
 | 3.5 | Home on the panel | **person** | 2.3, 3.3, 3.4 | blocked |
 | 4.1 | Synaptics TCM report parser with host test | host | none | open |
 | 4.2 | Polled Exynos SPI master | host | none | open |

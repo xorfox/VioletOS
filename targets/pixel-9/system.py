@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Build a complete, RAM-only Pixel 9 VioletOS trial image.
+
+    python3 targets/pixel-9/system.py [--cores 1] [--timeout-sec 60] [--out DIR]
+
+Builds seL4, all components, the Supervisor and /apps, then stages them with
+build.py. No partition is flashed and no display, touch or USB hardware is used.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+if str(REPO / "tools") not in sys.path:
+    sys.path.insert(0, str(REPO / "tools"))
+import violet_toolchain as tc  # noqa: E402
+from kernel import build_kernel  # noqa: E402
+from build import build as stage_boot  # noqa: E402
+
+ARCH = "aarch64"
+ROOT_BYTES = 0x00400000
+
+
+def module(name, path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, path)
+    loaded = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loaded)
+    return loaded
+
+
+def find_rustc(target):
+    found = tc.find_rustc(target, repo=REPO)
+    if found is None:
+        raise SystemExit(f"no rustc with target {target}: prepare Rust 1.91.1 and its cross-targets")
+    return str(found)
+
+
+def build(out: Path, timeout_sec: int = 60, cores: int = 1) -> Path:
+    if timeout_sec < 0:
+        raise ValueError("timeout_sec must not be negative")
+    out = out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    kernel = build_kernel(out / "kernel", cores=cores, timeout_sec=timeout_sec)
+    qemu64 = module("qemu64_image_build", REPO / "targets/qemu64/build.py")
+    packages = module("violet_package_build", REPO / "image/packages/build.py")
+    stack = module("qemu64_stack_build", REPO / "targets/qemu64/stack.py")
+    cc, incs = qemu64.kernel_tools(kernel)
+    ld, objcopy, nm = (qemu64._llvm_sibling(cc, name) for name in ("ld.lld", "llvm-objcopy", "llvm-nm"))
+    sys.path.insert(0, str(REPO / "image/packages"))
+    import violet_arch
+    violet_arch.require_components()
+    common = [
+        cc, *violet_arch.clang_flags(), "-mstrict-align", "-Oz", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
+        "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-pic",
+        "-ffunction-sections", "-fdata-sections",
+    ]
+    platform_include = REPO / "platform/sel4/include"
+    loader_dir = REPO / "platform/sel4/loader"
+    defines = ["-DNDEBUG", f"-DROOT_BYTES={ROOT_BYTES:#x}", f"-DVIOLET_CORES={cores}",
+               "-DVIOLET_QEMU", "-DVIOLET_TOKAY"]
+
+    def run(cmd, **kwargs):
+        subprocess.run([str(c) for c in cmd], cwd=out, check=True, **kwargs)
+
+    rustc = find_rustc("aarch64-unknown-none")
+    os.environ["RUSTC"] = rustc
+    os.environ["VIOLET_HOST_RUSTC"] = find_rustc("aarch64-unknown-linux-musl")
+    sys.path.insert(0, str(REPO / "services/touch"))
+    from firmware import prepare
+    prepare(out, "qemu", None)
+    os.environ["VIOLET_FIRMWARE_RS"] = str(out / "firmware.rs")
+    os.environ["VIOLET_CATALOG_VOLUME_RS"] = str(REPO / "system/package-manager/catalog_volume.rs")
+
+    shims = []
+    for source in (
+        REPO / "services/touch/events.c",
+        REPO / "services/storage/storage_ipc.c",
+        REPO / "platform/sel4/board/watchdog.c",
+        REPO / "targets/qemu/tls_platform.c",
+        loader_dir / "strings.c",
+    ):
+        obj = out / ("component-" + source.name + ".o")
+        run(common + incs + defines + [
+            "-DVIOLET_COMPONENT", "-I", out, "-I", platform_include, "-I", HERE,
+            "-I", REPO / "build/sel4/bearssl-0.6/inc", "-I", REPO / "services/radio/freestanding",
+            "-std=gnu11", "-c", source, "-o", obj,
+        ])
+        shims.append(obj)
+    sys.path.insert(0, str(REPO / "services/radio"))
+    from build_tls import build as build_crypto
+    shims.extend(build_crypto(REPO, out, common))
+    packages.components(REPO, out, cc, common, incs, rustc, shims,
+                        target="tokay", touch_backend=HERE / "touch.rs")
+
+    (out / "catalog.S").write_text(
+        '.section .rodata.catalog,"a"\n.balign 4\n'
+        '.global builtin_catalog,builtin_catalog_end\n'
+        'builtin_catalog: .incbin "catalog.bin"\nbuiltin_catalog_end:\n.balign 4\n'
+        '.global recovery_manager\nrecovery_manager: .incbin "packages/package_manager.vpk"\n'
+    )
+    run(common + ["-c", out / "catalog.S", "-o", "catalog.o"])
+    from sign import config as signing_config, write_keys, summary as sign_summary
+    signer = signing_config(REPO, "tokay")
+    os.environ["VIOLET_PACKAGE_KEYS_RS"] = str(write_keys(signer, out))
+    sys.path.insert(0, str(REPO / "services/radio"))
+    from build_tls import build as build_crypto
+    run(common + [
+        "-I", REPO / "build/sel4/bearssl-0.6/inc", "-I", REPO / "services/radio/freestanding",
+        "-c", REPO / "system/package-manager/verify_crypto.c", "-o", "verify-crypto.o",
+    ])
+    rust = stack.rust_flags(rustc, {"arch": ARCH, "cpu": "cortex-a53"})
+    run(rust + ["--crate-type=lib", "--emit=obj", REPO / "system/package-manager/verify.rs", "-o", "package-verify.o"])
+    run(rust + ["--crate-type=staticlib", "--cfg", "package_volume", REPO / "system/package-manager/volume.rs", "-o", "volume.a"])
+    run(common + [f"-DROOT_BYTES={ROOT_BYTES:#x}", "-c", loader_dir / "root64.S", "-o", "supervisor-entry.o"])
+    for source in (loader_dir / "strings.c", REPO / "system/supervisor/supervisor.c"):
+        run(common + incs + defines + [
+            "-I", out, "-I", platform_include, "-I", HERE,
+            "-std=gnu11", "-c", source, "-o", source.stem + ".o",
+        ])
+    (out / "root.ld").write_text(
+        "ENTRY(_start)\nSECTIONS { . = 0x100000; .image : { KEEP(*(.entry)) *(.text*) *(.rodata*) "
+        ". = ALIGN(4096); writable_start = .; *(.data*) *(.got*) *(.bss*) *(COMMON) image_end = .; } "
+        "/DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) } }\n"
+    )
+    run([
+        ld, "--gc-sections", "-z", "max-page-size=4096", "-T", "root.ld",
+        "supervisor-entry.o", "supervisor.o", "strings.o", "volume.a",
+        "catalog.o", "package-verify.o", "verify-crypto.o", build_crypto(REPO, out, common)[1],
+        "-o", "root.elf",
+    ])
+    run([objcopy, "-O", "binary", "root.elf", "root.bin"])
+    root = (out / "root.bin").read_bytes()
+    root_entry = qemu64.symbols(nm, out / "root.elf")["_start"]
+    if root_entry != 0x100000:
+        raise SystemExit(f"unexpected Supervisor entry {root_entry:#x}")
+    if len(root) > ROOT_BYTES - 8192:
+        raise SystemExit(f"root.bin ({len(root)}) exceeds its window ({ROOT_BYTES:#x})")
+    print(f"tokay root.bin: {len(root)} bytes (entry {root_entry:#x}, {ROOT_BYTES - len(root)} headroom)")
+    print(sign_summary(signer))
+
+    initfs_path = out / "initfs.cpio"
+    saved_skip = os.environ.get("VIOLET_OPEN_SKIP")
+    if saved_skip is None:
+        os.environ["VIOLET_OPEN_SKIP"] = "ladybird,python"
+    try:
+        from build_initfs import main as build_initfs
+        build_initfs(initfs_path, arch=ARCH, bundle_python=False, compress=True, board="play")
+    finally:
+        if saved_skip is None:
+            os.environ.pop("VIOLET_OPEN_SKIP", None)
+    return stage_boot(out, timeout_sec, False, None, None, True,
+                      kernel / "kernel.elf", out / "root.bin", initfs_path)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--cores", type=int, default=1)
+    parser.add_argument("--timeout-sec", type=int, default=60)
+    parser.add_argument("--out", type=Path, default=REPO / "build/sel4/tokay-system")
+    args = parser.parse_args()
+    build(args.out, args.timeout_sec, args.cores)
+
+
+if __name__ == "__main__":
+    main()

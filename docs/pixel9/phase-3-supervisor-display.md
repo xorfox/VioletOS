@@ -74,6 +74,12 @@ Nearest-neighbour at 1.5 gives uneven pixel widths. That is accepted for the mil
 
 **Check without a phone:** the image builds; `board.py check` agrees with the header's windows; host integration tests still pass.
 
+### Provisional backend result, December 23, 2026
+
+`targets/board/tokay.json` validates with `board.py check` and `list`. [tokay_config.h](../../targets/pixel-9/tokay_config.h) supplies INTID 30 for the generic timer and SPI 0 (INTID 32) for `gpn0-0`; [tokay_supervisor.h](../../targets/pixel-9/tokay_supervisor.h) maps only RAM: a 96 MiB initfs window, two 8 MiB surfaces, a 384 MiB app pool (matching `PROCMGR_BITS=18`), a 4.5 MiB RAM scanout and a 4 MiB camera fixture. No MMIO is accessed. Display is therefore a compositor fixture, not a working panel driver, and touch is a no-hardware fixture.
+
+`python3 targets/pixel-9/system.py --timeout-sec 60` builds a complete image: a 1,457,564-byte Supervisor at entry `0x100000`, 54 files in a 15,831,547-byte initfs, and a 67,108,864-byte `boot.img` with SHA-256 `5c38aa68b7f8de275d2571fce299e7de5ccb809136989cedf4c19e127f928436`. `root.bin` SHA-256 is `eb5d0d01a64d7fdef62846303923a4e43b7059eb229d0730f346703d7f0ea03c`; initfs SHA-256 is `6f2cfe18314514f884d36a25f6abce96d8a41806d14a55f78e702e14722a2b93`. seL4 and Supervisor execution on the handset remains unverified. ADB still answers `error: closed`, so a ramoops log has not been retrieved.
+
 ## 3.5 Home on the panel (person)
 
 Timed `fastboot boot`. Pass: Home is visible, correctly proportioned, and stable until the reset. Photograph it. Record the image SHA-256.

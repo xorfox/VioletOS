@@ -21,6 +21,8 @@ The build refuses an image that carries relocations, since the bootloader choose
 
 `python3 targets/pixel-9/build.py --stage --root ROOT.bin --initfs INITFS.cpio` adds the kernel automatically and produces a RAM-trial boot image that validates the live FDT, stages all three payloads and enters seL4. `--kernel PATH` selects an existing kernel instead. The default without `--stage` remains the probe. Host staging checks are recorded in [the Phase 1 result](../../docs/pixel9/phase-1-loader.md#host-result-december-23-2026); seL4 and Supervisor execution on the handset are not yet verified.
 
+For a complete trial, `python3 targets/pixel-9/system.py --timeout-sec 60` builds seL4, all components, the Supervisor and /apps, then stages them with a 60-second reset. The first image uses a RAM scanout and no-hardware touch fixture; it does not drive the panel, Synaptics controller or USB. See [the provisional backend result](../../docs/pixel9/phase-3-supervisor-display.md#provisional-backend-result-december-23-2026).
+
 ## What the probe does
 
 In order, logging each step before it happens:
