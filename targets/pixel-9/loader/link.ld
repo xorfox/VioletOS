@@ -6,6 +6,7 @@ SECTIONS {
         *(.text*)
     }
     .rodata : { *(.rodata*) }
+    .payload : { *(.payload) }
     .data : ALIGN(16) { *(.data*) }
     .bss (NOLOAD) : ALIGN(4096) {
         _bss_start = .;

@@ -86,8 +86,29 @@ def pack_boot_v4(image_bytes, out_path):
     return out_path
 
 
-def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False):
+def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
+          stage=False, kernel=None, root=None, initfs=None, console="ramoops"):
     out.mkdir(parents=True, exist_ok=True)
+    if stage and qemu:
+        sys.exit("pixel-9: --stage has no QEMU variant")
+    if stage and (root is None or initfs is None):
+        sys.exit("pixel-9: --stage needs --root ROOT.bin and --initfs INITFS.cpio")
+    if stage and kernel is None:
+        from kernel import build_kernel as build_sel4_kernel
+        kernel = build_sel4_kernel(out / "kernel-build", console=console) / "kernel.elf"
+    if stage:
+        for name, path in (("kernel", kernel), ("root", root), ("initfs", initfs)):
+            if path is None or not Path(path).is_file():
+                sys.exit(f"pixel-9: staged {name} not found: {path}")
+        (out / "payload.S").write_text(
+            '.section .payload,"a"\n.balign 16\n'
+            '.global kernel_elf,kernel_elf_end\n'
+            f'kernel_elf: .incbin "{Path(kernel).resolve()}"\nkernel_elf_end:\n'
+            '.balign 16\n.global root_bin,root_bin_end\n'
+            f'root_bin: .incbin "{Path(root).resolve()}"\nroot_bin_end:\n'
+            '.balign 16\n.global initfs_cpio,initfs_cpio_end\n'
+            f'initfs_cpio: .incbin "{Path(initfs).resolve()}"\ninitfs_cpio_end:\n'
+        )
     cc, ld, objcopy = find_tool("clang"), find_tool("ld.lld"), find_tool("llvm-objcopy")
     flags = [
         cc, "--target=aarch64-none-elf", "-march=armv8-a", "-mgeneral-regs-only", "-mstrict-align",
@@ -101,12 +122,18 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False):
         flags.append("-DTOKAY_ENTRY_HOLD")
     if stop_after is not None:
         flags.append(f"-DTOKAY_STOP_AFTER={stop_after}")
+    if stage:
+        flags.append("-DTOKAY_STAGE")
     tag = "-qemu" if qemu else ""
     objects = []
     for source in ("loader/head.S", "loader/loader.c"):
         obj = out / (Path(source).stem + tag + ".o")
         subprocess.run([*flags, "-c", str(HERE / source), "-o", str(obj)], check=True)
         objects.append(str(obj))
+    if stage:
+        payload_obj = out / "payload.o"
+        subprocess.run([*flags, "-c", str(out / "payload.S"), "-o", str(payload_obj)], check=True)
+        objects.append(str(payload_obj))
     elf, image = out / f"loader{tag}.elf", out / f"Image{tag}"
     subprocess.run([ld, "-z", "max-page-size=4096", "-T", str(HERE / "loader/link.ld"), *objects, "-o", str(elf)], check=True)
     subprocess.run([objcopy, "-O", "binary", str(elf), str(image)], check=True)
@@ -125,7 +152,7 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False):
     boot = pack_boot_v4(data, out / "boot.img")
     digest = hashlib.sha256(boot.read_bytes()).hexdigest()
     print(f"tokay: built {boot} ({boot.stat().st_size:,} bytes, loader {len(data):,} bytes, "
-          f"extent {extent:#x}, hold {hold_sec} s)\ntokay: sha256 {digest}")
+          f"extent {extent:#x}, hold {hold_sec} s, mode {'stage' if stage else 'probe'})\ntokay: sha256 {digest}")
     return boot
 
 
@@ -136,8 +163,14 @@ def main():
     p.add_argument("--qemu", action="store_true", help="build for QEMU virt instead of the handset")
     p.add_argument("--entry-hold", action="store_true", help="wait ten seconds in the first instructions, then reset: shows whether the image runs at all")
     p.add_argument("--stop-after", type=int, help="hold ten seconds and reset at this checkpoint (loader.c), to bisect an early reset by timing")
+    p.add_argument("--stage", action="store_true", help="stage seL4, root.bin and initfs instead of only probing")
+    p.add_argument("--kernel", type=Path, help="kernel.elf to stage (default: build it with kernel.py)")
+    p.add_argument("--root", type=Path, help="root-task binary (required with --stage)")
+    p.add_argument("--initfs", type=Path, help="initfs CPIO (required with --stage)")
+    p.add_argument("--console", choices=("ramoops", "uart"), default="ramoops")
     args = p.parse_args()
-    build(args.out.resolve(), args.hold_sec, args.qemu, args.stop_after, args.entry_hold)
+    build(args.out.resolve(), args.hold_sec, args.qemu, args.stop_after, args.entry_hold,
+          args.stage, args.kernel, args.root, args.initfs, args.console)
 
 
 if __name__ == "__main__":

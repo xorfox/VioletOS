@@ -211,6 +211,50 @@ read_cpu_state:
     str     x1, [x0, #72]
     ret
 
+// Enter a C function at EL1, preserving the current stack and vector table.
+    .globl drop_to_el1
+drop_to_el1:
+    mrs     x2, CurrentEL
+    cmp     x2, #(2 << 2)
+    b.ne    6f
+    mov     x2, #(1 << 31)         // HCR_EL2.RW: EL1 is AArch64
+    msr     hcr_el2, x2
+    mov     x2, #3
+    msr     cnthctl_el2, x2
+    msr     cntvoff_el2, xzr
+    mov     x2, #0x33ff
+    msr     cptr_el2, x2
+    msr     hstr_el2, xzr
+    msr     vttbr_el2, xzr
+    mrs     x2, S3_4_C12_C9_5
+    orr     x2, x2, #0xf
+    msr     S3_4_C12_C9_5, x2
+    isb
+    ldr     x2, =0x30d00800
+    msr     sctlr_el1, x2
+    mov     x2, sp
+    msr     sp_el1, x2
+    adr     x2, vectors
+    msr     vbar_el1, x2
+    mov     x2, #0x3c5             // EL1h, all exceptions masked
+    msr     spsr_el2, x2
+    msr     elr_el2, x0
+    mov     x0, x1
+    isb
+    eret
+6:  mov     x2, x0
+    mov     x0, x1
+    br      x2
+
+// seL4's AArch64 entry convention: x0..x5 are root-task arguments, x6 entry.
+    .globl enter_kernel
+enter_kernel:
+    dsb     sy
+    ic      iallu
+    dsb     sy
+    isb
+    br      x6
+
     .globl read_counter
 read_counter:
     mrs     x0, cntpct_el0

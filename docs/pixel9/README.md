@@ -20,7 +20,7 @@ Read this page, the plan's two hardware tables, and [AGENTS.md](../../AGENTS.md)
 | 1.1 | Probe loader, QEMU smoke run, host test | host | none | done |
 | 1.2 | Tool that pulls the probe log back from Android | host | 1.1 | done |
 | 1.3 | Run the probe on the handset, record the answers | **person** | 1.1 | in progress: see findings |
-| 1.4 | Loader stages seL4, the root task and the initfs | host, then person | 2.1 | open |
+| 1.4 | Loader stages seL4, the root task and the initfs | host, then person | 2.1 | host done; handset boot pending |
 | 1.5 | Extract the stock device tree from the factory image and report it | host | none | done |
 | 2.1 | seL4 `tokay` platform and kernel build | host | none | done |
 | 2.2 | Kernel console (Exynos UART, ramoops fallback) | host | 2.1 | done |

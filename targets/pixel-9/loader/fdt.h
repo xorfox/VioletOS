@@ -165,9 +165,19 @@ static int fdt_next(const struct fdt *f, struct fdt_cursor *c, struct fdt_event 
 
 // ---- the report ------------------------------------------------------------
 
+#define FDT_MAX_MEMORY_RANGES 8
+#define FDT_MAX_RESERVED_RANGES 64
+
+struct fdt_range {
+    uint64_t addr, size;
+};
+
 struct fdt_found {
-    int ok;                       // the whole tree was walked
-    uint32_t nodes, memory_ranges, reserved_nodes;
+    int ok;                       // the whole tree was walked and every range captured
+    int ranges_overflow;
+    uint32_t nodes, memory_ranges, reserved_nodes, reserved_ranges;
+    struct fdt_range memory[FDT_MAX_MEMORY_RANGES];
+    struct fdt_range reserved[FDT_MAX_RESERVED_RANGES];
     // A node named or compatible "simple-framebuffer" (the last one seen).
     int fb;
     uint64_t fb_addr, fb_size;
@@ -228,6 +238,27 @@ static void fdt_out_reg(const uint8_t *reg, uint32_t len, unsigned ac, unsigned 
     }
 }
 
+static void fdt_store_ranges(struct fdt_found *found, int in_reserved, int in_memory,
+                             const uint8_t *reg, uint32_t reg_len, unsigned ac, unsigned sc) {
+    uint32_t step = 4 * (ac + sc);
+    for (uint32_t i = 0; i + step <= reg_len; i += step) {
+        struct fdt_range range = {
+            fdt_cells(reg + i, ac),
+            fdt_cells(reg + i + 4 * ac, sc),
+        };
+        if (in_memory) {
+            uint32_t at = found->memory_ranges++;
+            if (at < FDT_MAX_MEMORY_RANGES) found->memory[at] = range;
+            else found->ranges_overflow = 1;
+        }
+        if (in_reserved) {
+            uint32_t at = found->reserved_ranges++;
+            if (at < FDT_MAX_RESERVED_RANGES) found->reserved[at] = range;
+            else found->ranges_overflow = 1;
+        }
+    }
+}
+
 static void fdt_note_finish(struct fdt_node_note *n, struct fdt_found *found,
                             unsigned ac, unsigned sc, int in_reserved, int in_memory) {
     if (!n->live) return;
@@ -236,7 +267,6 @@ static void fdt_note_finish(struct fdt_node_note *n, struct fdt_found *found,
     int has_reg = n->reg && step && n->reg_len >= step;
     if (in_memory) {
         out_str("fdt: memory "); out_str(n->name); fdt_out_reg(n->reg, n->reg_len, ac, sc); out_char('\n');
-        if (has_reg) found->memory_ranges += n->reg_len / step;
     }
     if (in_reserved) {
         found->reserved_nodes++;
@@ -246,6 +276,7 @@ static void fdt_note_finish(struct fdt_node_note *n, struct fdt_found *found,
         if (n->compatible) { out_char(' '); fdt_out_value("compatible", n->compatible, n->compatible_len); }
         out_char('\n');
     }
+    if (has_reg) fdt_store_ranges(found, in_reserved, in_memory, n->reg, n->reg_len, ac, sc);
     if (n->is_ramoops) {
         found->ramoops = 1;
         found->ramoops_addr = has_reg ? fdt_cells(n->reg, ac) : 0;
@@ -286,6 +317,11 @@ static struct fdt_found fdt_report(const void *blob, uint32_t max_total) {
         uint64_t a = fdt_cells(f.blob + off, 2), s = fdt_cells(f.blob + off + 8, 2);
         if (!a && !s) break;
         out_str("fdt: memreserve ["); out_hex(a); out_str(" +"); out_hex(s); out_str("]\n");
+        uint32_t at = found.reserved_ranges++;
+        if (at < FDT_MAX_RESERVED_RANGES) {
+            found.reserved[at].addr = a;
+            found.reserved[at].size = s;
+        } else found.ranges_overflow = 1;
     }
 
     unsigned ac[FDT_MAX_DEPTH + 1], sc[FDT_MAX_DEPTH + 1];
@@ -349,7 +385,7 @@ static struct fdt_found fdt_report(const void *blob, uint32_t max_total) {
             }
         }
     }
-    found.ok = r == 0;
+    found.ok = r == 0 && !found.ranges_overflow;
     out_str(found.ok ? "fdt: walked " : "fdt: MALFORMED after "); out_dec(found.nodes); out_str(" nodes\n");
     if (!found.fb) out_str("fdt: no framebuffer node\n");
     if (!found.ramoops) out_str("fdt: no ramoops node\n");

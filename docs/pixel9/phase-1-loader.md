@@ -68,3 +68,20 @@ Verified: QEMU `virt` at EL2 and EL1 (entry, QEMU's own device tree, fault guard
 **Check without a phone:** host test for `layout.h`; the image still builds with no relocations; the probe path still passes its QEMU smoke run. The staging path cannot run in QEMU as written because the addresses differ; do not build a QEMU variant of it.
 
 **Done when:** `build.py` produces a boot image containing the kernel from 2.1 and the hand-off lists every constant that is unconfirmed.
+
+### Host result, December 23, 2026
+
+Host staging is implemented; handset entry is still pending. `layout.h` fixes the provisional window at `0xa0000000..0xb0000000`, `root.bin` at `0xa0400000` with a 4 MiB window and entry `0x100000`, and initfs at `0xa0800000`. The RAM base and size remain unconfirmed until the live FDT is retrieved. `stage.c` refuses any missing or overflowing RAM range, any fixed reservation overlapping the whole window, an oversized initfs, malformed or out-of-image ELF segments, a kernel that does not start at `PHYS_BASE_RAW`, and a root image that leaves less than 8 KiB of headroom.
+
+The sanitizer-backed host test passes all 34 fixed reservations from the stock tree, deliberately relocated overlaps, missing RAM, oversized payloads and malformed-tree cases. The default probe still builds for QEMU. A staged host image with the ramoops kernel and tiny fixture payloads builds without dynamic relocations: 224,956 bytes, SHA-256 `2f9f432471a529161168ba967379447292919d1a68adaaa4ec020e11132411b0`. Those fixtures prove packaging only; no seL4 or Supervisor execution has been observed yet.
+
+For a real payload:
+
+```sh
+python3 targets/pixel-9/build.py --stage \
+  --kernel build/sel4/tokay/sel4-*/kernel/kernel.elf \
+  --root build/sel4/tokay/root.bin \
+  --initfs build/sel4/tokay/initfs.cpio
+```
+
+Omit `--kernel` to build the default ramoops kernel through `kernel.py`; use `--console uart` only after the UART is proven. The loader checks the live FDT before dropping to EL1, building boot page tables, enabling the MMU and entering seL4.

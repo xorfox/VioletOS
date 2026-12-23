@@ -17,7 +17,9 @@ The build refuses an image that carries relocations, since the bootloader choose
 
 ## seL4 kernel
 
-`python3 targets/pixel-9/kernel.py` builds the pinned seL4 17.0.0 kernel for `tokay` on one core (use `--cores N` for up to eight). `--console ramoops` is the default and appends seL4 output after the loader's log in the 2 MiB zone at `0xfd3ff000`; `--console uart` selects the Exynos UART at `0x10870000`. The build needs the Android NDK, CMake, Ninja and `make setup`'s Python environment, and writes `build/sel4/tokay/sel4-*/kernel/kernel.elf`. This is a host kernel build, not yet a bootable handset package. The generated mappings and clean rebuild are in [the Phase 2 result](../../docs/pixel9/phase-2-kernel.md#result-december-23-2026), and the console results are in the [2.2 result](../../docs/pixel9/phase-2-kernel.md#result-december-23-2026-1).
+`python3 targets/pixel-9/kernel.py` builds the pinned seL4 17.0.0 kernel for `tokay` on one core (use `--cores N` for up to eight). `--console ramoops` is the default and appends seL4 output after the loader's log in the 2 MiB zone at `0xfd3ff000`; `--console uart` selects the Exynos UART at `0x10870000`. The build needs the Android NDK, CMake, Ninja and `make setup`'s Python environment, and writes `build/sel4/tokay/sel4-*/kernel/kernel.elf`. The generated mappings and clean rebuild are in [the Phase 2 result](../../docs/pixel9/phase-2-kernel.md#result-december-23-2026), and the console results are in the [2.2 result](../../docs/pixel9/phase-2-kernel.md#result-december-23-2026-1).
+
+`python3 targets/pixel-9/build.py --stage --root ROOT.bin --initfs INITFS.cpio` adds the kernel automatically and produces a RAM-trial boot image that validates the live FDT, stages all three payloads and enters seL4. `--kernel PATH` selects an existing kernel instead. The default without `--stage` remains the probe. Host staging checks are recorded in [the Phase 1 result](../../docs/pixel9/phase-1-loader.md#host-result-december-23-2026); seL4 and Supervisor execution on the handset are not yet verified.
 
 ## What the probe does
 

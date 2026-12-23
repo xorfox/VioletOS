@@ -14,6 +14,7 @@ static size_t text_len;
 static void out_char(char c) { if (text_len + 1 < sizeof text) text[text_len++] = c, text[text_len] = 0; }
 
 #include "loader/fdt.h"
+#include "loader/layout.h"
 
 static int failures;
 #define CHECK(cond) do { if (!(cond)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
@@ -219,6 +220,11 @@ static void test_fdt_report(void) {
     CHECK(f.nodes == 9);
     CHECK(f.memory_ranges == 2);
     CHECK(f.reserved_nodes == 2);
+    CHECK(f.reserved_ranges == 3);                  // one memreserve plus two fixed reg nodes
+    CHECK(f.memory[0].addr == 0x80000000u && f.memory[0].size == 0x80000000u);
+    CHECK(f.reserved[0].addr == 0x90000000u && f.reserved[0].size == 0x60000u);
+    CHECK(f.reserved[1].addr == 0x94000000u && f.reserved[1].size == 0x3000000u);
+    CHECK(f.reserved[2].addr == 0xfd3ff000u && f.reserved[2].size == 0x400000u);
     CHECK(f.fb && f.fb_addr == 0xfac00000u && f.fb_size == 1080u * 2424u * 4u);
     CHECK(f.fb_width == 1080 && f.fb_height == 2424 && f.fb_stride == 4320);
     CHECK(!strcmp(f.fb_format, "a8r8g8b8"));
@@ -284,11 +290,62 @@ static void test_fdt_damage(void) {
     CHECK(!fdt_report(blob, sizeof blob).ok);
 }
 
+static void test_layout(void) {
+    // Every fixed reg range in the extracted stock tree (the 14 reg <none>
+    // shared pools are deliberately not fixed reservations).
+    static const struct fdt_range stock[] = {
+        {0x90000000ul, 0x60000ul}, {0x90200000ul, 0x3ff000ul}, {0x905ff000ul, 0x1000ul},
+        {0x91300000ul, 0x60000ul}, {0x91360000ul, 0x20000ul}, {0x91380000ul, 0x20000ul},
+        {0x91400000ul, 0x900000ul}, {0x91d00000ul, 0x300000ul}, {0x92000000ul, 0x400000ul},
+        {0x93000000ul, 0x1000000ul}, {0x94000000ul, 0x3000000ul}, {0xf8800000ul, 0x2000000ul},
+        {0xfd3f0000ul, 0xe000ul}, {0xfd3fe000ul, 0x1000ul}, {0xfd3ff000ul, 0x400000ul},
+        {0xfd800000ul, 0x100000ul}, {0xea400000ul, 0xc00000ul}, {0xf6200000ul, 0x1000ul},
+        {0xe8000000ul, 0x2000000ul}, {0x197fd000ul, 0x3000ul}, {0xd8100000ul, 0x10000ul},
+        {0xd8110000ul, 0x700000ul}, {0xdd610000ul, 0x400000ul}, {0xd8810000ul, 0x1800000ul},
+        {0xda010000ul, 0xa00000ul}, {0xdaa10000ul, 0xa00000ul}, {0xdb410000ul, 0x1100000ul},
+        {0xdc510000ul, 0x1100000ul}, {0xdda10000ul, 0x10000ul}, {0xdda20000ul, 0x600000ul},
+        {0xc3000000ul, 0x90000ul}, {0x17bb5000ul, 0xb000ul}, {0x17bc0000ul, 0x40000ul},
+        {0x97000000ul, 0x400000ul},
+    };
+    struct fdt_found found = {0};
+    found.ok = 1;
+    found.memory_ranges = 1;
+    found.memory[0].addr = 0x80000000ul;
+    found.memory[0].size = 0x80000000ul;
+    found.reserved_ranges = sizeof stock / sizeof stock[0];
+    for (uint32_t i = 0; i < found.reserved_ranges; i++) found.reserved[i] = stock[i];
+
+    struct tokay_layout layout;
+    CHECK(tokay_layout_compute(&found, 0x100000ul, &layout) == TOKAY_LAYOUT_OK);
+    CHECK(layout.kernel_base == 0xa0000000ul && layout.kernel_end == 0xb0000000ul);
+    CHECK(layout.root_pa == 0xa0400000ul && layout.initfs_pa == 0xa0800000ul);
+
+    // Every stock range, when moved into the provisional window, is refused.
+    for (uint32_t i = 0; i < sizeof stock / sizeof stock[0]; i++) {
+        struct fdt_found bad = found;
+        bad.reserved[0].addr = TOKAY_KERNEL_RAM_BASE + (uint64_t)i * 0x100000ul;
+        bad.reserved[0].size = stock[i].size;
+        CHECK(tokay_layout_compute(&bad, 0x1000ul, &layout) == TOKAY_LAYOUT_RESERVED);
+    }
+    struct fdt_found bad = found;
+    bad.memory[0].size = 0x1000ul;
+    CHECK(tokay_layout_compute(&bad, 0x1000ul, &layout) == TOKAY_LAYOUT_NO_RAM);
+    CHECK(tokay_layout_compute(&found, TOKAY_KERNEL_RAM_SIZE, &layout) == TOKAY_LAYOUT_TOO_BIG);
+    bad = found; bad.ok = 0;
+    CHECK(tokay_layout_compute(&bad, 0x1000ul, &layout) == TOKAY_LAYOUT_BAD_FDT);
+    bad = found; bad.ranges_overflow = 1;
+    CHECK(tokay_layout_compute(&bad, 0x1000ul, &layout) == TOKAY_LAYOUT_BAD_FDT);
+    CHECK(!tokay_ranges_overlap(0x1000, 0x1000, 0x2000, 0x1000));
+    CHECK(tokay_ranges_overlap(0x1000, 0x1001, 0x2000, 0x1000));
+    CHECK(tokay_ranges_overlap(0, 1, UINT64_MAX - 1, 4)); // overflow is never "safe"
+}
+
 int main(void) {
     test_plog();
     test_plog_continue();
     test_fdt_report();
     test_fdt_damage();
+    test_layout();
     if (failures) { printf("tokay loader: %d failure(s)\n", failures); return 1; }
     printf("tokay loader: ok\n");
     return 0;

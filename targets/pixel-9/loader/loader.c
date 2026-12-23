@@ -163,7 +163,7 @@ static void log_to_ramoops(u64 addr, u64 bytes, const char *why) {
 #ifndef TOKAY_QEMU
 // Turn the UART on only if the bootloader left its transmitter configured:
 // UCON bits 3:2 are the transmit mode, 0 meaning disabled.
-static void uart_probe(void) {
+__attribute__((unused)) static void uart_probe(void) {
     if (!dump("UART", UART_EXYNOS, 0, 4)) return;   // ULCON UCON UFCON UMCON; no read of the receive register
     u32 ucon, stat, brdiv;
     if (probe_read32(UART_EXYNOS + 0x04, &ucon) || probe_read32(UART_EXYNOS + 0x18, &stat) ||
@@ -186,7 +186,7 @@ static u32 fb_pixel(const char *format, u32 rgb) {
 }
 
 // Paint the Violet boot band into a framebuffer the device tree described.
-static void fb_banner(const struct fdt_found *f) {
+__attribute__((unused)) static void fb_banner(const struct fdt_found *f) {
     u32 stride = f->fb_stride ? f->fb_stride : f->fb_width * 4;
     int four = str_starts(f->fb_format, "a8r8g8b8") || str_starts(f->fb_format, "x8r8g8b8") ||
                str_starts(f->fb_format, "a8b8g8r8") || str_starts(f->fb_format, "x8b8g8r8");
@@ -234,6 +234,10 @@ static void checkpoint(const char *reached) {
 #define checkpoint(reached) ((void)0)
 #endif
 
+#ifdef TOKAY_STAGE
+#include "stage.c"
+#endif
+
 void loader_main(u64 image, u64 image_end) {
     checkpoint("entry");                                   // 0
     log_to_ramoops(RAMOOPS_DEFAULT, RAMOOPS_CONSOLE, "published address");
@@ -264,6 +268,10 @@ void loader_main(u64 image, u64 image_end) {
     if (found.ramoops && found.ramoops_ecc) out_str("log: ramoops uses ECC; Linux may reject this log\n");
     checkpoint("device tree");                             // 3
 
+#ifdef TOKAY_STAGE
+    stage_boot(image, (u64)(initfs_cpio_end - initfs_cpio), &found);
+    return;
+#else
     // Devices, least risky first. Each line is logged before its read.
 #ifdef TOKAY_QEMU
     // Nothing is mapped above QEMU's RAM: this read must come back as a FAULT.
@@ -301,4 +309,5 @@ void loader_main(u64 image, u64 image_end) {
     psci_reset();
     out_str("reset: PSCI SYSTEM_RESET returned; waiting for the watchdog or a long power press\n");
     for (;;) __asm__ volatile("wfe");
+#endif
 }
