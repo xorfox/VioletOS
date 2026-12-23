@@ -30,7 +30,7 @@ Decide from the probe log:
 - **Controller alive but DMA blocked by the S2MPU:** find out from the probe dump and the stock `pkvm_s2mpu` module source what "bypass" looks like, and whether EL1 may set it. If only EL2 can, the loader must do it before dropping to EL1; that belongs in 1.4.
 - **Controller or PHY powered down:** no USB in this milestone. Fall back to the UART if 1.3 showed it works; otherwise the system logs to ramoops and resets by timeout, and 5.3 is judged on that.
 
-Also here: the reset. PSCI `SYSTEM_RESET` returns the phone to Android, not to Fastboot. Find how the stock kernel asks for a reboot to the bootloader (no `reboot` node is in the `zumapro` files read so far; look in the files they include and in the reboot driver under `kernel/google-modules/soc/gs`) and do the same before the reset, so trials can be chained without touching the phone. If a watchdog was armed at handoff, this package also owns servicing it.
+Also here: the reset. PSCI `SYSTEM_RESET` returns the phone to Android, not to Fastboot. The published `zumapro.dtsi` has a `pixel-reboot` node (`compatible = "google,pixel-reboot"`, `reboot-cmd-offset = <0x0810>` in the PMU system controller it points at). Read that driver under `kernel/google-modules/soc/gs` for the value that means "bootloader" and write it before the reset, so trials can be chained without touching the phone. If a watchdog was armed at handoff, this package also owns servicing it.
 
 ## 5.3 Ten trials (person)
 
