@@ -133,6 +133,8 @@ Needs an unlocked, non-carrier Pixel 9 and, ideally, a debug serial cable. Each 
 
 **Gate:** a written record of each answer, with the factory build fingerprint, in `targets/pixel-9/README.md`.
 
+Phases 1 to 6 are split into packages an agent can pick up, with their status, in [docs/pixel9](pixel9/README.md).
+
 ## Phase 1: loader
 
 New `targets/pixel-9/loader/` modelled on `targets/moto-g-play-2024/loader/`.
@@ -147,7 +149,7 @@ New `targets/pixel-9/loader/` modelled on `targets/moto-g-play-2024/loader/`.
 
 - `targets/pixel-9/config.cmake` and `board.dts`: platform `tokay`, eight CPUs with the MPIDRs above, GICv3 at 0x10400000, timer at 24,576,000 Hz with PPIs 13/14/11/10, the chosen memory ranges, console.
 - Kernel console: upstream seL4 ships an Exynos UART driver; confirm it is in the pinned 17.0.0 archive. Fall back to a ramoops console written like `violet-pstore.c`.
-- Register the new platform files in `kernel/sel4/aarch64/delta.json`. The build refuses any difference from upstream that is not listed.
+- Build the kernel in the target directory as the Moto G Play does (`build_kernel` in its `build.py`). That route does not use `kernel/sel4/aarch64/delta.json`.
 - Start with `VIOLET_CORES=1`. Bring the other seven up after Home works.
 
 **Gate:** seL4's boot output on the UART and the Supervisor's first line.

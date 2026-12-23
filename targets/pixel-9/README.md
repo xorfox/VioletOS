@@ -1,0 +1,70 @@
+# Pixel 9 (tokay)
+
+Experimental. Not a supported handset. Today this directory holds one thing: a **probe loader** that boots from `fastboot boot`, reports what the bootloader hands over, and resets. It has run in QEMU only; **it has never run on a Pixel 9.** The plan and the work packages are in [docs/pixel9](../../docs/pixel9/README.md).
+
+## Build
+
+Needs clang, `ld.lld` and `llvm-objcopy`: the Android NDK the main README asks for, or `brew install llvm lld`.
+
+```sh
+python3 targets/pixel-9/build.py            # build/sel4/tokay/boot.img, for the handset
+python3 targets/pixel-9/build.py --qemu     # build/sel4/tokay/Image-qemu, for the smoke run
+```
+
+The build refuses an image that carries relocations, since the bootloader chooses the load address.
+
+## What the probe does
+
+In order, logging each step before it happens:
+
+1. Records x0 to x3, the exception level, and the CPU identification and control registers.
+2. Checks that x0 points at a device tree and reports its memory ranges, reservations, every `/chosen` property, and any framebuffer or ramoops node ([loader/fdt.h](loader/fdt.h)). Seeds are not printed. **The boot arguments are, and they include the phone's serial number.**
+3. Reads, and only reads, the interrupt controller, both watchdogs, the debug UART's configuration, two S2MPUs, the USB controller, the DSI host and the display controller. Each read survives a bus error and is reported as `FAULT` ([loader/head.S](loader/head.S), `probe_read32`). A read that hangs the bus cannot be survived; the last log line names it.
+4. If the device tree describes a 32-bit framebuffer, paints the Violet band into it.
+5. Waits `--hold-sec` seconds (default 5) and makes a PSCI `SYSTEM_RESET`.
+
+It writes to three places only: the ramoops console zone, the UART transmitter if the bootloader left it enabled, and a framebuffer the device tree describes.
+
+## Where the log goes
+
+- **ramoops.** The log is written as a Linux persistent-RAM console zone at 0xfd3ff000 ([loader/plog.h](loader/plog.h)), so the Android boot that follows the reset should present it as the previous boot's console. Read it back with `adb bugreport` (the "LAST KMSG" section) or, on a rooted build, `/sys/fs/pstore/console-ramoops-0`. Whether the bootloader preserves that memory across the reset on this phone is **not yet known**.
+- **UART.** Only if the bootloader left the transmitter enabled. The retail unit measured has the serial console off.
+
+## Trial on a handset
+
+Requires an unlocked bootloader; unlocking erases the phone. Slot `a` of the unit measured in the plan is unbootable, so never write to `boot_b`. A person runs this, not an agent, unless the owner asks:
+
+```sh
+fastboot getvar product            # must say tokay
+fastboot boot build/sel4/tokay/boot.img
+# the phone resets by itself; once Android is back:
+adb bugreport tokay-probe.zip
+```
+
+If it does not reset within a minute, hold the power button for about 30 seconds. Record the result, the image SHA-256 that `build.py` printed and the factory build in this file.
+
+## Smoke run in QEMU
+
+QEMU's `virt` machine has none of the phone's devices, so this checks the entry code, the device tree reader on QEMU's own tree, the fault guard and the reset, at both exception levels:
+
+```sh
+python3 targets/pixel-9/build.py --qemu --hold-sec 0
+qemu-system-aarch64 -M virt,virtualization=on,gic-version=3 -cpu cortex-a76 -m 1G \
+  -nographic -no-reboot -kernel build/sel4/tokay/Image-qemu
+```
+
+Expected: `cpu: CurrentEL 0x2`, `fdt: walked 57 nodes`, `probe: unmapped address (self-test) FAULT`, `=== end ===`, and QEMU exits by itself. With `virtualization=off` it reports `CurrentEL 0x1` and ends with `PSCI SYSTEM_RESET returned` (QEMU has no secure monitor there); stop it with Ctrl-A X. Device reads come back as 0xffffffff in QEMU.
+
+Checked on December 23, 2026: both runs behaved as described.
+
+## Host test
+
+`make test-unit` runs [test_loader.c](test_loader.c): the ramoops header rules Linux checks, the device tree report against a tree shaped like the published one, and truncated and corrupted trees. Alone:
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -O2 targets/pixel-9/test_loader.c -o /tmp/tokay-loader && /tmp/tokay-loader
+```
+
+## Handset record
+
+Nothing yet. The read-only measurements taken from stock Android are in [docs/pixel9-bringup.md](../../docs/pixel9-bringup.md#measured-on-a-handset-december-23-2026).

@@ -1664,6 +1664,7 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
     sys_c_flags = ["-std=gnu11", "-O1", "-Wall", "-Wextra"]
     sock_flags = ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Wno-unused-parameter", "-I", "targets/moto-g-pure/ip/test"]
     c_tests: list[tuple[str, list[str], str, list[str]]] = [
+        ("tokay_loader", ["targets/pixel-9/test_loader.c"], "build/tests/tokay-loader", [*wlan_c_flags, "-Werror"]),
         ("fogona_scan_timing", ["targets/moto-g-play-2024/wlan/test_scan_timing.c"], "build/tests/fogona-scan-timing", wlan_c_flags),
         ("fogona_scan_request", ["targets/moto-g-play-2024/wlan/test_scan_request.c"], "build/tests/fogona-scan-request", wlan_c_flags),
         ("fogona_htt_tx", ["targets/moto-g-play-2024/wlan/test_htt_tx.c"], "build/tests/fogona-htt-tx", wlan_c_flags),

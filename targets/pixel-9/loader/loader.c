@@ -1,0 +1,274 @@
+// VioletOS probe loader for the Pixel 9 (tokay). It answers the bring-up plan's
+// Phase 0 questions from inside a `fastboot boot` trial and then resets:
+// the exception level and registers at entry, the live device tree's memory
+// map and reservations, whether the bootloader left a framebuffer, and the
+// state of the watchdogs, UART, USB and display controllers at handoff.
+//
+// It only reads hardware, with two exceptions: the log (the ramoops console
+// zone and, if the bootloader left it enabled, the UART transmitter) and a
+// banner painted into a framebuffer the device tree itself describes.
+//
+// Every device read goes through probe_read32, which survives a bus error,
+// and is announced in the log first, so a hang names the read that caused it.
+#include <stdint.h>
+
+typedef uint64_t u64;
+typedef uint32_t u32;
+typedef uint8_t u8;
+
+#include "plog.h"
+
+int probe_read32(u64 addr, u32 *out);
+int probe_write32(u64 addr, u32 value);
+void read_cpu_state(u64 out[10]);
+u64 read_counter(void);
+void cache_flush(u64 addr, u64 bytes);
+void psci_reset(void);
+
+// Written by head.S: x0..x3 and the counter at entry; the probe guard.
+u64 boot_regs[5];
+volatile u64 probe_resume, probe_esr;
+
+#ifndef TOKAY_HOLD_SEC
+#define TOKAY_HOLD_SEC 5
+#endif
+
+// Addresses from Google's published zumapro device trees; the ones marked
+// (seen) were also present on a retail handset's /sys/devices/platform.
+#ifdef TOKAY_QEMU
+#define UART_PL011      0x09000000ul           // QEMU virt, for the smoke test
+#define RAMOOPS_DEFAULT 0ul
+#else
+#define UART_EXYNOS     0x10870000ul           // (seen)
+#define RAMOOPS_DEFAULT 0xfd3ff000ul           // (seen)
+#endif
+#define RAMOOPS_CONSOLE 0x00200000ul
+#define GICD            0x10400000ul
+#define WDT_CL0         0x10060000ul           // (seen)
+#define WDT_CL1         0x10070000ul           // (seen)
+#define S2MPU_HSI0      0x11070000ul           // (seen) in front of USB
+#define USB_DWC3        0x11210000ul           // (seen)
+#define DSIM0           0x19440000ul           // (seen)
+#define DECON0          0x19470000ul           // (seen)
+#define S2MPU_DPUF0     0x19870000ul           // (seen) in front of the display
+
+static struct plog plog;
+static int uart_on;
+
+// clang may emit calls to these for struct copies and zeroing.
+void *memset(void *d, int c, unsigned long n) {
+    u8 *p = d;
+    while (n--) *p++ = (u8)c;
+    return d;
+}
+void *memcpy(void *d, const void *s, unsigned long n) {
+    u8 *p = d; const u8 *q = s;
+    while (n--) *p++ = *q++;
+    return d;
+}
+
+static void uart_char(char c) {
+#ifdef TOKAY_QEMU
+    *(volatile u32 *)UART_PL011 = (u8)c;
+#else
+    // Exynos UART: UFSTAT bit 24 is "transmit FIFO full", UTXH is at 0x20.
+    // Give up on the UART for good if the FIFO never drains.
+    for (u32 spin = 0; *(volatile u32 *)(UART_EXYNOS + 0x18) & (1u << 24); spin++)
+        if (spin > 2000000) { uart_on = 0; return; }
+    *(volatile u32 *)(UART_EXYNOS + 0x20) = (u8)c;
+#endif
+}
+
+static void out_char(char c) {
+    plog_char(&plog, c);
+    if (uart_on) {
+        if (c == '\n') uart_char('\r');
+        uart_char(c);
+    }
+}
+
+#include "fdt.h"
+
+static void out_kv2(const char *k, u64 a, const char *k2, u64 b) {
+    out_str(k); out_hex(a); out_str(k2); out_hex(b); out_char('\n');
+}
+
+void loader_fault(u64 el, u64 esr, u64 elr, u64 far) {
+    static int faulted;
+    if (faulted++) for (;;) __asm__ volatile("wfe");  // a fault while reporting one: stop
+    out_str("\nFATAL exception: EL "); out_dec(el);
+    out_str(" ESR "); out_hex(esr); out_str(" ELR "); out_hex(elr); out_str(" FAR "); out_hex(far);
+    out_str("\nresetting\n");
+    psci_reset();
+    for (;;) __asm__ volatile("wfe");
+}
+
+// Read `words` registers at `base + from`, announced first. Rows that are all
+// zero are left out. Returns 0 if the first read faulted (block unreachable).
+static int dump(const char *what, u64 base, u32 from, u32 words) {
+    out_str("probe: "); out_str(what); out_str(" at "); out_hex(base + from); out_str(" ...\n");
+    u32 v;
+    if (probe_read32(base + from, &v)) {
+        out_str("probe: "); out_str(what); out_str(" FAULT, ESR "); out_hex(probe_esr); out_char('\n');
+        return 0;
+    }
+    for (u32 row = 0; row < words; row += 8) {
+        u32 vals[8], any = 0, faults = 0, n = words - row < 8 ? words - row : 8;
+        for (u32 i = 0; i < n; i++) {
+            vals[i] = 0;
+            if (probe_read32(base + from + 4 * (row + i), &vals[i])) faults |= 1u << i;
+            any |= vals[i];
+        }
+        if (!any && !faults) continue;
+        out_str("  +"); out_hex(from + 4 * row); out_char(':');
+        for (u32 i = 0; i < n; i++) {
+            out_char(' ');
+            if (faults >> i & 1) out_str("FAULT"); else out_hex(vals[i]);
+        }
+        out_char('\n');
+    }
+    return 1;
+}
+
+static void cpu_report(void) {
+    u64 s[10];
+    read_cpu_state(s);
+    out_kv("cpu: CurrentEL ", s[0]);
+    out_kv2("cpu: MIDR ", s[1], " MPIDR ", s[2]);
+    out_kv2("cpu: CNTFRQ ", s[3], " CNTPCT at entry ", boot_regs[4]);
+    out_kv("cpu: SCTLR at this EL ", s[4]);
+    out_str((s[4] & 1) ? "cpu: MMU on" : "cpu: MMU off");
+    out_str((s[4] & 4) ? ", data cache on" : ", data cache off");
+    out_str((s[4] & 0x1000) ? ", instruction cache on\n" : ", instruction cache off\n");
+    out_kv2("cpu: ID_AA64PFR0 ", s[5], " ID_AA64MMFR0 ", s[6]);
+    out_str((s[5] & 0xf) == 2 ? "cpu: EL0 runs AArch32 too\n" : "cpu: EL0 is AArch64 only\n");
+    out_kv2("cpu: DAIF ", s[7], " ID_AA64ISAR0 ", s[9]);
+    out_kv2("entry: x0 ", boot_regs[0], " x1 ", boot_regs[1]);
+    out_kv2("entry: x2 ", boot_regs[2], " x3 ", boot_regs[3]);
+}
+
+// Use the ramoops console zone at `addr` if it is writable memory.
+static void log_to_ramoops(u64 addr, u64 bytes, const char *why) {
+    if (!addr || bytes <= PLOG_HEADER || bytes > 0x10000000ul) return;
+    u32 old;
+    if (probe_read32(addr, &old) || probe_write32(addr, old)) {
+        out_str("log: ramoops zone at "); out_hex(addr); out_str(" faulted, ESR "); out_hex(probe_esr); out_char('\n');
+        return;
+    }
+    plog_attach(&plog, (volatile u8 *)addr, (u32)bytes);
+    out_str("log: ramoops console zone at "); out_hex(addr); out_str(" +"); out_hex(bytes);
+    out_str(" ("); out_str(why); out_str(")\n");
+}
+
+#ifndef TOKAY_QEMU
+// Turn the UART on only if the bootloader left its transmitter configured:
+// UCON bits 3:2 are the transmit mode, 0 meaning disabled.
+static void uart_probe(void) {
+    if (!dump("UART", UART_EXYNOS, 0, 4)) return;   // ULCON UCON UFCON UMCON; no read of the receive register
+    u32 ucon, stat, brdiv;
+    if (probe_read32(UART_EXYNOS + 0x04, &ucon) || probe_read32(UART_EXYNOS + 0x18, &stat) ||
+        probe_read32(UART_EXYNOS + 0x28, &brdiv)) return;
+    out_kv2("uart: UFSTAT ", stat, " UBRDIV ", brdiv);
+    if (!(ucon >> 2 & 3)) { out_str("uart: transmitter disabled at handoff; staying off it\n"); return; }
+    out_str("uart: transmitter enabled at handoff; replaying the log on it\n");
+    uart_on = 1;
+    for (u32 i = 0; i < plog.kept && uart_on; i++) {
+        if (plog.keep[i] == '\n') uart_char('\r');
+        uart_char(plog.keep[i]);
+    }
+}
+#endif
+
+static u32 fb_pixel(const char *format, u32 rgb) {
+    u32 r = rgb >> 16 & 255, g = rgb >> 8 & 255, b = rgb & 255;
+    if (str_starts(format, "a8b8g8r8") || str_starts(format, "x8b8g8r8")) return 0xff000000u | b << 16 | g << 8 | r;
+    return 0xff000000u | r << 16 | g << 8 | b;
+}
+
+// Paint the Violet boot band into a framebuffer the device tree described.
+static void fb_banner(const struct fdt_found *f) {
+    u32 stride = f->fb_stride ? f->fb_stride : f->fb_width * 4;
+    int four = str_starts(f->fb_format, "a8r8g8b8") || str_starts(f->fb_format, "x8r8g8b8") ||
+               str_starts(f->fb_format, "a8b8g8r8") || str_starts(f->fb_format, "x8b8g8r8");
+    if (!f->fb_addr || !f->fb_width || !f->fb_height || !four || stride < f->fb_width * 4 ||
+        (u64)stride * f->fb_height > f->fb_size) {
+        out_str("fb: described but not a 32-bit format this loader paints; left alone\n");
+        return;
+    }
+    u32 old;
+    if (probe_read32(f->fb_addr, &old) || probe_write32(f->fb_addr, old)) {
+        out_str("fb: first pixel faulted, ESR "); out_hex(probe_esr); out_char('\n');
+        return;
+    }
+    out_kv("fb: first pixel was ", old);
+    u32 band = f->fb_height / 25, rule = band + f->fb_height / 200;
+    for (u32 y = 0; y < f->fb_height; y++) {
+        volatile u32 *row = (volatile u32 *)(f->fb_addr + (u64)y * stride);
+        u32 px = fb_pixel(f->fb_format, y < band ? 0x7b4bc4 : y < rule ? 0xf5eedc : 0x1e1828);
+        for (u32 x = 0; x < f->fb_width; x++) row[x] = px;
+    }
+    out_str("fb: banner painted\n");
+}
+
+static void hold(u64 seconds) {
+    u64 s[10];
+    read_cpu_state(s);
+    u64 hz = s[3] ? s[3] : 24576000ul, until = read_counter() + seconds * hz;
+    while (read_counter() < until) {}
+}
+
+void loader_main(u64 image, u64 image_end) {
+    log_to_ramoops(RAMOOPS_DEFAULT, RAMOOPS_CONSOLE, "published address");
+#ifdef TOKAY_QEMU
+    uart_on = 1;
+#endif
+    out_str("\n=== VioletOS probe loader (tokay) ===\n");
+    out_kv2("image: ", image, " to ", image_end);
+    cpu_report();
+
+    // The device tree: x0 if it carries the magic, since nothing guarantees x0.
+    struct fdt_found found = {0};
+    u32 magic;
+    if (boot_regs[0] && !(boot_regs[0] & 3) && !probe_read32(boot_regs[0], &magic)) {
+        out_kv("fdt: first word at x0 ", magic);
+        found = fdt_report((const void *)boot_regs[0], 0x01000000u);
+    } else {
+        out_str("fdt: x0 is not a readable, aligned address\n");
+    }
+    if (found.ramoops && found.ramoops_addr && found.ramoops_addr != RAMOOPS_DEFAULT) {
+        // The published layout puts the console zone first when record-size is 0.
+        u64 bytes = found.ramoops_console ? found.ramoops_console : found.ramoops_size;
+        if (found.ramoops_record) out_str("log: ramoops has dump records; the console zone is not first, not moving the log\n");
+        else log_to_ramoops(found.ramoops_addr, bytes, "from the device tree");
+    }
+    if (found.ramoops && found.ramoops_ecc) out_str("log: ramoops uses ECC; Linux may reject this log\n");
+
+    // Devices, least risky first. Each line is logged before its read.
+#ifdef TOKAY_QEMU
+    // Nothing is mapped above QEMU's RAM: this read must come back as a FAULT.
+    dump("unmapped address (self-test)", 0x200000000ul, 0, 1);
+#endif
+    dump("GIC distributor", GICD, 0, 3);
+    dump("GIC distributor ID", GICD, 0xffe8, 1);
+    dump("watchdog cl0", WDT_CL0, 0, 4);
+    dump("watchdog cl1", WDT_CL1, 0, 4);
+#ifndef TOKAY_QEMU
+    uart_probe();
+#endif
+    dump("S2MPU hsi0 (USB)", S2MPU_HSI0, 0, 16);
+    dump("S2MPU dpuf0 (display)", S2MPU_DPUF0, 0, 16);
+    dump("USB DWC3 global", USB_DWC3, 0xc100, 16);
+    dump("USB DWC3 device", USB_DWC3, 0xc700, 4);
+    dump("DSIM", DSIM0, 0, 64);
+    dump("DECON", DECON0, 0, 256);
+
+    if (found.fb) fb_banner(&found);
+
+    out_str("log: "); out_dec(plog.total); out_str(" bytes; holding "); out_dec(TOKAY_HOLD_SEC);
+    out_str(" s, then PSCI SYSTEM_RESET\n=== end ===\n");
+    hold(TOKAY_HOLD_SEC);
+    if (plog.zone) cache_flush((u64)plog.zone, (u64)plog.cap + PLOG_HEADER);
+    psci_reset();
+    out_str("reset: PSCI SYSTEM_RESET returned; waiting for the watchdog or a long power press\n");
+    for (;;) __asm__ volatile("wfe");
+}

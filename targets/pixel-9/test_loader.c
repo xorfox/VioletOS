@@ -1,0 +1,245 @@
+// Host test for the Pixel 9 probe loader's two hardware-free parts: the
+// ramoops console writer (loader/plog.h) and the device tree report
+// (loader/fdt.h). Run by `make test-unit`; alone:
+//   cc -std=c11 -Wall -Wextra -Werror -O2 targets/pixel-9/test_loader.c -o /tmp/tokay-loader && /tmp/tokay-loader
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "loader/plog.h"
+
+static char text[1 << 16];
+static size_t text_len;
+static void out_char(char c) { if (text_len + 1 < sizeof text) text[text_len++] = c, text[text_len] = 0; }
+
+#include "loader/fdt.h"
+
+static int failures;
+#define CHECK(cond) do { if (!(cond)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
+
+static uint32_t le32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+
+// ---- plog ------------------------------------------------------------------
+
+static void test_plog(void) {
+    static struct plog l;
+    static uint8_t zone[PLOG_HEADER + 8];
+    memset(&l, 0, sizeof l);
+    memset(zone, 0xee, sizeof zone);
+
+    // Bytes logged before a zone exists are kept and copied in on attach.
+    plog_char(&l, 'a'); plog_char(&l, 'b');
+    CHECK(!plog_attach(&l, zone, PLOG_HEADER));            // no room for a byte
+    CHECK(plog_attach(&l, zone, sizeof zone));
+    CHECK(le32(zone) == PLOG_SIG);
+    CHECK(le32(zone + 4) == 2 && le32(zone + 8) == 2);     // start == size while not wrapped
+    CHECK(!memcmp(zone + PLOG_HEADER, "ab", 2));
+
+    // Linux accepts a zone when size != 0, size <= capacity and start <= size.
+    for (const char *p = "cdefgh"; *p; p++) plog_char(&l, *p);
+    CHECK(le32(zone + 8) == 8 && le32(zone + 4) == 0);     // exactly full: oldest byte is at 0
+    CHECK(!memcmp(zone + PLOG_HEADER, "abcdefgh", 8));
+
+    // Wrapped: size stays at the capacity and start names the oldest byte.
+    plog_char(&l, 'i'); plog_char(&l, 'j');
+    CHECK(le32(zone + 8) == 8 && le32(zone + 4) == 2);
+    CHECK(!memcmp(zone + PLOG_HEADER, "ijcdefgh", 8));
+    CHECK(l.total == 10 && l.kept == 10);
+
+    // Moving to another zone replays the kept bytes from the start.
+    static uint8_t big[PLOG_HEADER + 64];
+    CHECK(plog_attach(&l, big, sizeof big));
+    CHECK(le32(big + 8) == 10 && !memcmp(big + PLOG_HEADER, "abcdefghij", 10));
+
+    // The kept copy stops at its size; the zone and the count go on.
+    for (uint32_t i = 0; i < PLOG_KEEP_BYTES + 5; i++) plog_char(&l, 'x');
+    CHECK(l.kept == PLOG_KEEP_BYTES && l.total == 10 + PLOG_KEEP_BYTES + 5);
+    plog_detach(&l);
+    uint32_t before = le32(big + 4);
+    plog_char(&l, 'y');
+    CHECK(le32(big + 4) == before);
+}
+
+// ---- a device tree built in memory ----------------------------------------
+
+static uint8_t blob[8192], strings[1024];
+static uint32_t s_len, str_len;
+
+static void be32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
+static uint8_t structure[4096];
+static void s32(uint32_t v) { be32(structure + s_len, v); s_len += 4; }
+static void sbytes(const void *d, uint32_t n) {
+    memcpy(structure + s_len, d, n);
+    s_len += n;
+    while (s_len % 4) structure[s_len++] = 0;
+}
+static void begin(const char *name) { s32(FDT_BEGIN_NODE); sbytes(name, (uint32_t)strlen(name) + 1); }
+static void end(void) { s32(FDT_END_NODE); }
+static uint32_t string_off(const char *name) {
+    for (uint32_t i = 0; i < str_len; i += (uint32_t)strlen((char *)strings + i) + 1)
+        if (!strcmp((char *)strings + i, name)) return i;
+    uint32_t at = str_len;
+    memcpy(strings + str_len, name, strlen(name) + 1);
+    str_len += (uint32_t)strlen(name) + 1;
+    return at;
+}
+static void prop(const char *name, const void *d, uint32_t n) { s32(FDT_PROP); s32(n); s32(string_off(name)); sbytes(d, n); }
+static void prop_cells(const char *name, int n, ...);
+#include <stdarg.h>
+static void prop_cells(const char *name, int n, ...) {
+    uint8_t d[64];
+    va_list ap;
+    va_start(ap, n);
+    for (int i = 0; i < n; i++) be32(d + 4 * i, va_arg(ap, uint32_t));
+    va_end(ap);
+    prop(name, d, 4 * (uint32_t)n);
+}
+static void prop_str(const char *name, const char *v) { prop(name, v, (uint32_t)strlen(v) + 1); }
+
+static uint32_t finish(void) {
+    s32(FDT_END);
+    uint32_t off_rsv = 40, off_struct = off_rsv + 32, off_strings = off_struct + s_len, total = off_strings + str_len;
+    memset(blob, 0, sizeof blob);
+    be32(blob, FDT_MAGIC); be32(blob + 4, total); be32(blob + 8, off_struct); be32(blob + 12, off_strings);
+    be32(blob + 16, off_rsv); be32(blob + 20, 17); be32(blob + 24, 16);
+    be32(blob + 32, str_len); be32(blob + 36, s_len);
+    be32(blob + off_rsv + 4, 0x90000000u); be32(blob + off_rsv + 12, 0x60000u);  // one memreserve, then zeros
+    memcpy(blob + off_struct, structure, s_len);
+    memcpy(blob + off_strings, strings, str_len);
+    return total;
+}
+
+// The shape the published zumapro tree has: two address cells and one size
+// cell at the root, ramoops under /reserved-memory, plus a framebuffer under
+// /chosen as mainline device trees for earlier Pixels describe one.
+static uint32_t build_tree(void) {
+    s_len = str_len = 0;
+    begin("");
+    prop_cells("#address-cells", 1, 2u);
+    prop_cells("#size-cells", 1, 1u);
+    prop_str("model", "Test Tokay");
+    prop("compatible", "google,tokay\0google,zumapro", 28);
+    begin("chosen");
+    prop_cells("#address-cells", 1, 2u);
+    prop_cells("#size-cells", 1, 1u);
+    prop_str("bootargs", "console=null androidboot.slot_suffix=_b");
+    prop("kaslr-seed", "\1\2\3\4\5\6\7\10", 8);
+    prop_cells("linux,initrd-start", 1, 0x88000000u);
+    begin("framebuffer@fac00000");
+    prop_str("compatible", "simple-framebuffer");
+    prop_cells("reg", 3, 0u, 0xfac00000u, 1080u * 2424u * 4u);
+    prop_cells("width", 1, 1080u);
+    prop_cells("height", 1, 2424u);
+    prop_cells("stride", 1, 4320u);
+    prop_str("format", "a8r8g8b8");
+    end();
+    end();
+    begin("memory@80000000");
+    prop_str("device_type", "memory");
+    prop_cells("reg", 6, 0u, 0x80000000u, 0x80000000u, 8u, 0x80000000u, 0x80000000u);
+    end();
+    begin("reserved-memory");
+    prop_cells("#address-cells", 1, 2u);
+    prop_cells("#size-cells", 1, 1u);
+    begin("aoc@94000000");
+    prop_cells("reg", 3, 0u, 0x94000000u, 0x03000000u);
+    prop("no-map", "", 0);
+    end();
+    begin("ramoops_mem@fd3ff000");
+    prop_str("compatible", "ramoops");
+    prop_cells("reg", 3, 0u, 0xfd3ff000u, 0x400000u);
+    prop_cells("console-size", 1, 0x200000u);
+    prop_cells("pmsg-size", 1, 0x200000u);
+    end();
+    end();
+    begin("soc");
+    begin("uart@10870000");
+    prop_cells("reg", 3, 0u, 0x10870000u, 0x100u);
+    end();
+    end();
+    end();
+    return finish();
+}
+
+static void test_fdt_report(void) {
+    uint32_t total = build_tree();
+    text_len = 0;
+    struct fdt_found f = fdt_report(blob, sizeof blob);
+    CHECK(f.ok);
+    CHECK(f.nodes == 9);
+    CHECK(f.memory_ranges == 2);
+    CHECK(f.reserved_nodes == 2);
+    CHECK(f.fb && f.fb_addr == 0xfac00000u && f.fb_size == 1080u * 2424u * 4u);
+    CHECK(f.fb_width == 1080 && f.fb_height == 2424 && f.fb_stride == 4320);
+    CHECK(!strcmp(f.fb_format, "a8r8g8b8"));
+    CHECK(f.ramoops && f.ramoops_addr == 0xfd3ff000u && f.ramoops_size == 0x400000u);
+    CHECK(f.ramoops_console == 0x200000u && f.ramoops_record == 0 && f.ramoops_ecc == 0);
+    CHECK(strstr(text, "fdt: /model \"Test Tokay\""));
+    CHECK(strstr(text, "fdt: /compatible \"google,tokay\", \"google,zumapro\""));
+    CHECK(strstr(text, "fdt: memreserve [0x90000000 +0x60000]"));
+    CHECK(strstr(text, "fdt: chosen bootargs \"console=null androidboot.slot_suffix=_b\""));
+    CHECK(strstr(text, "fdt: chosen kaslr-seed <8 bytes withheld>"));
+    CHECK(!strstr(text, "0x1020304"));                       // the seed's bytes are not printed
+    CHECK(strstr(text, "fdt: chosen linux,initrd-start <0x88000000>"));
+    CHECK(strstr(text, "fdt: memory memory@80000000 [0x80000000 +0x80000000] [0x880000000 +0x80000000]"));
+    CHECK(strstr(text, "fdt: reserved aoc@94000000 [0x94000000 +0x3000000] no-map"));
+    CHECK(strstr(text, "fdt: ramoops ramoops_mem@fd3ff000 [0xfd3ff000 +0x400000] console-size 0x200000"));
+    CHECK(strstr(text, "fdt: framebuffer framebuffer@fac00000 [0xfac00000 +0x9fc900] width 1080 height 2424"));
+    CHECK(!strstr(text, "uart@10870000"));                   // ordinary nodes are not reported
+    CHECK(!strstr(text, "no framebuffer node") && !strstr(text, "no ramoops node"));
+
+    // A size limit below the tree's own size refuses it.
+    text_len = 0;
+    f = fdt_report(blob, total - 1);
+    CHECK(!f.ok && strstr(text, "not a device tree"));
+}
+
+// Damage of every kind must end the walk, never read outside the blob. The
+// copy sits at the end of an exact-size heap block so a sanitizer build
+// (-fsanitize=address) catches an overrun; without one the checks still hold.
+static void test_fdt_damage(void) {
+    uint32_t total = build_tree();
+    CHECK(!fdt_report("\0\0\0\0", 4).ok);
+    CHECK(!fdt_report(0, 0).ok);
+    unsigned walked = 0, refused = 0;
+    for (uint32_t cut = 40; cut < total; cut += 3) {
+        uint8_t *copy = malloc(cut);
+        memcpy(copy, blob, cut);
+        be32(copy + 4, cut);                                // claims to be only `cut` bytes
+        text_len = 0;
+        struct fdt_found f = fdt_report(copy, cut);
+        if (f.ok) walked++; else refused++;
+        free(copy);
+    }
+    CHECK(walked == 0 && refused > 100);
+    // One flipped byte anywhere in the structure block: walked or refused, never a crash.
+    for (uint32_t at = 72; at < 72 + s_len; at++) {
+        uint8_t *copy = malloc(total);
+        memcpy(copy, blob, total);
+        copy[at] ^= 0xff;
+        text_len = 0;
+        (void)fdt_report(copy, total);
+        free(copy);
+    }
+    // A property whose name offset is outside the strings block.
+    s_len = str_len = 0;
+    begin(""); s32(FDT_PROP); s32(0); s32(0x7fffffffu); end();
+    finish();
+    CHECK(!fdt_report(blob, sizeof blob).ok);
+    // Nesting deeper than the walker tracks.
+    s_len = str_len = 0;
+    for (int i = 0; i < FDT_MAX_DEPTH + 2; i++) begin("n");
+    for (int i = 0; i < FDT_MAX_DEPTH + 2; i++) end();
+    finish();
+    CHECK(!fdt_report(blob, sizeof blob).ok);
+}
+
+int main(void) {
+    test_plog();
+    test_fdt_report();
+    test_fdt_damage();
+    if (failures) { printf("tokay loader: %d failure(s)\n", failures); return 1; }
+    printf("tokay loader: ok\n");
+    return 0;
+}
