@@ -25,7 +25,13 @@
         compatible = "arm,psci-1.0";
         method = "smc";
     };
-    console: serial@10870000 {
+    /* Default: append seL4 output after the loader in the 2 MiB ramoops console.
+     * kernel.py --console uart selects the Exynos node below instead. */
+    console: ramoops@fd3ff000 {
+        compatible = "violet,ramoops-console";
+        reg = <0x0 0xfd3ff000 0x0 0x200000>;
+    };
+    uart: serial@10870000 {
         compatible = "samsung,exynos-uart";
         reg = <0x0 0x10870000 0x0 0x1000>;
         reg-io-width = <4>;

@@ -1,6 +1,6 @@
 # Pixel 9 (tokay)
 
-Experimental. Not a supported handset. Today this directory holds one thing: a **probe loader** that boots from `fastboot boot`, reports what the bootloader hands over, and resets. It runs in QEMU. On the handset, a ten-second entry-hold image and an otherwise identical immediate-reset control proved that the raw arm64 image **does execute**. The full probe's ramoops log has not been read back because Android is at its setup wizard and closes ADB shell and bugreport requests; see [findings](../../docs/pixel9/findings.md). The plan and the work packages are in [docs/pixel9](../../docs/pixel9/README.md).
+Experimental. Not a supported handset. This directory holds a **probe loader** that boots from `fastboot boot`, reports what the bootloader hands over, and resets, plus the `tokay` seL4 platform and kernel build. The probe runs in QEMU. On the handset, a ten-second entry-hold image and an otherwise identical immediate-reset control proved that the raw arm64 image **does execute**. The full probe's ramoops log has not been read back because Android is at its setup wizard and closes ADB shell and bugreport requests; see [findings](../../docs/pixel9/findings.md). The plan and the work packages are in [docs/pixel9](../../docs/pixel9/README.md).
 
 ## Build
 
@@ -17,7 +17,7 @@ The build refuses an image that carries relocations, since the bootloader choose
 
 ## seL4 kernel
 
-`python3 targets/pixel-9/kernel.py` builds the pinned seL4 17.0.0 kernel for `tokay` on one core (use `--cores N` for up to eight). It needs the Android NDK, CMake, Ninja and `make setup`'s Python environment, and writes `build/sel4/tokay/sel4-*/kernel/kernel.elf`. This is a host kernel build, not yet a bootable handset package. The generated GIC and UART mappings and a byte-identical clean rebuild are recorded in [the Phase 2 result](../../docs/pixel9/phase-2-kernel.md#result-december-23-2026).
+`python3 targets/pixel-9/kernel.py` builds the pinned seL4 17.0.0 kernel for `tokay` on one core (use `--cores N` for up to eight). `--console ramoops` is the default and appends seL4 output after the loader's log in the 2 MiB zone at `0xfd3ff000`; `--console uart` selects the Exynos UART at `0x10870000`. The build needs the Android NDK, CMake, Ninja and `make setup`'s Python environment, and writes `build/sel4/tokay/sel4-*/kernel/kernel.elf`. This is a host kernel build, not yet a bootable handset package. The generated mappings and clean rebuild are in [the Phase 2 result](../../docs/pixel9/phase-2-kernel.md#result-december-23-2026), and the console results are in the [2.2 result](../../docs/pixel9/phase-2-kernel.md#result-december-23-2026-1).
 
 ## What the probe does
 

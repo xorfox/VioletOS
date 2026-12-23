@@ -9,7 +9,7 @@ Read this page, the plan's two hardware tables, and [AGENTS.md](../../AGENTS.md)
 - **Read [findings.md](findings.md) first.** It records what the handset has shown so far and what is still unknown.
 - The probe loader (Phase 1, package 1.1) is written and runs in QEMU. Timed entry-hold and immediate-reset RAM boots have now **proved that our raw arm64 code executes on the handset**. The full probe's log has not been read back because Android is at its setup wizard and its ADB shell and bugreport services are unavailable.
 - The stock device tree is now extracted and reported in [stock-device-tree.md](stock-device-tree.md): eight vendor trees, overlay 59 selected, 2,324 merged nodes, a 2 GiB placeholder memory node, fixed reservations missing from the original plan, and no framebuffer node.
-- The pinned seL4 17.0.0 kernel now builds for `tokay` on one core with [kernel.py](../../targets/pixel-9/kernel.py); a clean rebuild is byte-identical. It has not run on the handset yet.
+- The pinned seL4 17.0.0 kernel now builds for `tokay` on one core with [kernel.py](../../targets/pixel-9/kernel.py); a clean rebuild is byte-identical. It has not run on the handset yet. `--console ramoops` is the default and appends after the loader; `--console uart` selects the Exynos UART.
 - Every package marked **needs probe data** stays blocked until a probe log exists.
 - Everything marked **host** can be done now.
 
@@ -23,7 +23,7 @@ Read this page, the plan's two hardware tables, and [AGENTS.md](../../AGENTS.md)
 | 1.4 | Loader stages seL4, the root task and the initfs | host, then person | 2.1 | open |
 | 1.5 | Extract the stock device tree from the factory image and report it | host | none | done |
 | 2.1 | seL4 `tokay` platform and kernel build | host | none | done |
-| 2.2 | Kernel console (Exynos UART, ramoops fallback) | host | 2.1 | open |
+| 2.2 | Kernel console (Exynos UART, ramoops fallback) | host | 2.1 | done |
 | 2.3 | First seL4 boot on the handset, one core | **person** | 1.3, 1.4, 2.2 | blocked |
 | 3.1 | Board-neutral Supervisor hooks (rename, no behaviour change) | host | none | open |
 | 3.2 | `targets/board/tokay.json` and its checks | host, needs probe data to finish | 2.1 | open |

@@ -61,6 +61,55 @@ static void test_plog(void) {
     CHECK(le32(big + 4) == before);
 }
 
+static void test_plog_continue(void) {
+    static uint8_t zone[PLOG_HEADER + 8];
+    static struct plog writer, reader;
+
+    // A normal, unwrapped header resumes at its size and keeps the old bytes.
+    memset(&writer, 0, sizeof writer);
+    memset(zone, 0, sizeof zone);
+    CHECK(plog_attach(&writer, zone, sizeof zone));
+    for (const char *p = "abc"; *p; p++) plog_char(&writer, *p);
+    memset(&reader, 0, sizeof reader);
+    CHECK(plog_continue(&reader, zone, sizeof zone));
+    CHECK(reader.pos == 3 && reader.filled == 3 && reader.total == 3 && reader.kept == 3);
+    CHECK(!memcmp(reader.keep, "abc", 3));
+    plog_char(&reader, 'd');
+    CHECK(le32(zone + 4) == 4 && le32(zone + 8) == 4);
+    CHECK(!memcmp(zone + PLOG_HEADER, "abcd", 4));
+
+    // A wrapped header resumes at its oldest byte and replays chronologically.
+    memset(&writer, 0, sizeof writer);
+    CHECK(plog_attach(&writer, zone, PLOG_HEADER + 4));
+    for (const char *p = "abcdef"; *p; p++) plog_char(&writer, *p);
+    CHECK(!memcmp(zone + PLOG_HEADER, "efcd", 4));
+    memset(&reader, 0, sizeof reader);
+    CHECK(plog_continue(&reader, zone, PLOG_HEADER + 4));
+    CHECK(reader.pos == 2 && reader.filled == 4 && reader.total == 4 && reader.kept == 4);
+    CHECK(!memcmp(reader.keep, "cdef", 4));
+    plog_char(&reader, 'g');
+    CHECK(le32(zone + 4) == 3 && le32(zone + 8) == 4);
+    CHECK(!memcmp(zone + PLOG_HEADER, "efgd", 4));
+
+    // Invalid or empty headers start a new log instead of trusting stale RAM.
+    for (uint32_t kind = 0; kind < 5; kind++) {
+        memset(zone, 0xa5, sizeof zone);
+        plog_put32(zone, PLOG_SIG);
+        plog_put32(zone + 4, 0);
+        plog_put32(zone + 8, 0);
+        if (kind == 1) plog_put32(zone, 0);
+        if (kind == 2) plog_put32(zone + 8, 9);              // beyond capacity
+        if (kind == 3) { plog_put32(zone + 4, 3); plog_put32(zone + 8, 2); } // start > size
+        if (kind == 4) { plog_put32(zone + 4, 1); plog_put32(zone + 8, 2); } // not wrapped but start != size
+        memset(&reader, 0, sizeof reader);
+        CHECK(plog_continue(&reader, zone, sizeof zone));
+        CHECK(reader.pos == 0 && reader.filled == 0 && reader.total == 0 && reader.kept == 0);
+        plog_char(&reader, 'Z');
+        CHECK(le32(zone) == PLOG_SIG && le32(zone + 4) == 1 && le32(zone + 8) == 1);
+        CHECK(zone[PLOG_HEADER] == 'Z');
+    }
+}
+
 // ---- a device tree built in memory ----------------------------------------
 
 static uint8_t blob[8192], strings[1024];
@@ -237,6 +286,7 @@ static void test_fdt_damage(void) {
 
 int main(void) {
     test_plog();
+    test_plog_continue();
     test_fdt_report();
     test_fdt_damage();
     if (failures) { printf("tokay loader: %d failure(s)\n", failures); return 1; }

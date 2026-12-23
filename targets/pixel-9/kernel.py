@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the pinned seL4 17.0.0 kernel for the Pixel 9 (tokay).
 
-    python3 targets/pixel-9/kernel.py [--cores 1] [--out DIR]
+    python3 targets/pixel-9/kernel.py [--cores 1] [--console ramoops|uart] [--out DIR]
 
 This is a host kernel build only; it does not package or boot a handset image.
 The source is cached by the pinned archive and ordered patch contents.
@@ -73,10 +73,12 @@ def kernel_source(parent, out):
     return src
 
 
-def build_kernel(out: Path, cores: int = 1) -> Path:
+def build_kernel(out: Path, cores: int = 1, console: str = "ramoops") -> Path:
     """Build tokay's kernel. Return the CMake build directory containing kernel.elf."""
     if not 1 <= cores <= 8:
         raise ValueError("tokay has eight cores; --cores must be between 1 and 8")
+    if console not in ("ramoops", "uart"):
+        raise ValueError("console must be ramoops or uart")
     out = out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     parent = module("violet_kernel_build", REPO / "kernel/sel4/build.py")
@@ -96,8 +98,13 @@ def build_kernel(out: Path, cores: int = 1) -> Path:
 
     plat = src / "src/plat/tokay"
     plat.mkdir(parents=True, exist_ok=True)
-    parent.update(plat / "board.dts", (HERE / "board.dts").read_bytes())
+    board = (HERE / "board.dts").read_text()
+    if console == "uart":
+        board = board.replace("&console;", "&uart;")
+    parent.update(plat / "board.dts", board.encode())
     parent.update(plat / "config.cmake", (HERE / "config.cmake").read_bytes())
+    parent.update(src / "src/drivers/serial/tokay-ramoops.c", (HERE / "tokay-ramoops.c").read_bytes())
+    parent.update(src / "include/tokay-plog.h", (HERE / "loader/plog.h").read_bytes())
     parent.update(
         src / "include/arch/arm/arch/object/ellis_timer.h",
         (REPO / "kernel/sel4/aarch64/ellis_timer.h").read_bytes(),
@@ -123,10 +130,11 @@ def build_kernel(out: Path, cores: int = 1) -> Path:
         "KernelMaxNumNodes": str(cores),
         "KernelRootCNodeSizeBits": "16",
         "KernelArmHypervisorSupport": "OFF",
+        "VioletTokayConsole": console,
     }
     watched = {key: kernel_options[key] for key in (
         "KernelPlatform", "KernelSel4Arch", "KernelMaxNumNodes", "KernelDebugBuild",
-        "KernelPrinting", "KernelIRQReporting", "KernelColourPrinting",
+        "KernelPrinting", "KernelIRQReporting", "KernelColourPrinting", "VioletTokayConsole",
     )}
     if kernel.joinpath("CMakeCache.txt").is_file() and not cmake_cache_matches(kernel / "CMakeCache.txt", watched):
         shutil.rmtree(kernel)
@@ -157,11 +165,14 @@ def build_kernel(out: Path, cores: int = 1) -> Path:
 
     devices = (kernel / "gen_headers/plat/machine/devices_gen.h").read_text()
     frames = {int(pa, 16) for pa in re.findall(r"\.paddr = (0x[0-9a-fA-F]+),", devices)}
-    for address in (0x10400000, 0x10440000, 0x10870000):
+    console_address = 0x10870000 if console == "uart" else 0xfd3ff000
+    for address in (0x10400000, 0x10440000, console_address):
         if address not in frames:
             sys.exit(f"Tokay kernel is missing its {address:#x} device mapping")
+    if console == "ramoops" and not all(pa in frames for pa in range(0xfd3ff000, 0xfd5ff000, 4096)):
+        sys.exit("Tokay kernel must map the full 2 MiB ramoops console")
     elf = kernel / "kernel.elf"
-    print(f"tokay: built {elf} ({elf.stat().st_size:,} bytes, cores {cores})")
+    print(f"tokay: built {elf} ({elf.stat().st_size:,} bytes, cores {cores}, console {console})")
     print(f"tokay: sha256 {hashlib.sha256(elf.read_bytes()).hexdigest()}")
     return kernel
 
@@ -169,9 +180,10 @@ def build_kernel(out: Path, cores: int = 1) -> Path:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--cores", type=int, default=1)
+    parser.add_argument("--console", choices=("ramoops", "uart"), default="ramoops")
     parser.add_argument("--out", type=Path, default=REPO / "build/sel4/tokay")
     args = parser.parse_args()
-    build_kernel(args.out, args.cores)
+    build_kernel(args.out, args.cores, args.console)
 
 
 if __name__ == "__main__":

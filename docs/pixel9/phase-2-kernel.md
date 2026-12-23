@@ -36,7 +36,7 @@ Files: `targets/pixel-9/config.cmake`, `targets/pixel-9/board.dts`, `targets/pix
 
 Done. `dtc` accepts [board.dts](../../targets/pixel-9/board.dts), and `python3 targets/pixel-9/kernel.py` builds a 199,992-byte `kernel.elf` with SHA-256 `582cfa9d939000385f446aad45bfd16ff8ace3f4c395bcb5e68eb6c51237c7be`. A second build with `--out build/sel4/tokay-repro` is byte-for-byte identical. The generated `devices_gen.h` names `PHYS_BASE_RAW 0xa0000000`, the GIC distributor at `0x10400000`, its redistributor at `0x10440000`, and the UART at `0x10870000`. The kernel has not run on the handset.
 
-The CMake options match fogona's except for the board identity and one-core default. The important board differences are the 24.576 MHz timer (fogona 19.2 MHz), GIC addresses and ranges, eight MPIDR values `0x000` through `0x700`, Exynos UART instead of fogona's RAM console, and provisional 256 MiB at `0xa0000000`. MCS is off, so no `CLK_MAGIC` or `CLK_SHIFT` is needed. [tokay.patch](../../targets/pixel-9/tokay.patch) only adds Pixel's `samsung,exynos-uart` compatible string to the existing Exynos driver and hardware map; it does not take fogona's reset, timeout or GIC changes.
+The CMake options match fogona's except for the board identity and one-core default. The important board differences are the 24.576 MHz timer (fogona 19.2 MHz), GIC addresses and ranges, eight MPIDR values `0x000` through `0x700`, build-time selectable ramoops or Exynos UART console, and provisional 256 MiB at `0xa0000000`. MCS is off, so no `CLK_MAGIC` or `CLK_SHIFT` is needed. [tokay.patch](../../targets/pixel-9/tokay.patch) only adds Pixel's `samsung,exynos-uart` compatible string to the existing Exynos driver and hardware map; it does not take fogona's reset, timeout or GIC changes.
 
 seL4 17 offers no ARMv9.2 CPU. `KernelArmCortexA53` restricts generated code to the older ARMv8 subset, which is backward-compatible with these cores; the build shows no A53-specific runtime workaround. It also selects PA40 and VIPT instruction-cache behavior. Those hardware assumptions, not the instruction-set compatibility, remain unconfirmed until the probe reports `ID_AA64MMFR0` and cache state. `KernelArchArmV8a`, `KernelArmGicV3`, `KernelEllisTimerGrant`, `KernelAllowSMCCalls` and printing are on; hypervisor support and userspace physical-timer access are off, matching fogona.
 
@@ -50,6 +50,12 @@ Two outputs, because the UART may be unusable on a retail unit:
 Select with a build option; default to ramoops until 1.3 says the UART works.
 
 **Check without a phone:** the driver compiles into the kernel; a host test for the append logic if it is factored out (preferred: share `plog.h`).
+
+### Result, December 23, 2026
+
+Done. `--console ramoops` is the default; `--console uart` selects the upstream Exynos driver. The ramoops build maps every page of the 2 MiB zone at `0xfd3ff000` and produces a 200,056-byte kernel with SHA-256 `11b5e384ae18d180172f0aad193b22b8ce23011c2d0832de7fbf0173baac1666`. The UART build maps `0x10870000` and remains byte-identical to package 2.1 (`582cfa9d939000385f446aad45bfd16ff8ace3f4c395bcb5e68eb6c51237c7be`).
+
+[tokay-ramoops.c](../../targets/pixel-9/tokay-ramoops.c) shares [loader/plog.h](../../targets/pixel-9/loader/plog.h) with the probe and host test. Its `plog_continue` accepts a valid nonempty Linux pstore header, resumes at the correct write offset, replays old bytes chronologically, and starts a new log on an empty or malformed header. The sanitizer-backed `test_loader.c` passes normal append, wrapped append, bad signature, oversized data, start-after-size, and inconsistent unwrapped-start cases. Neither console has been observed on the handset yet.
 
 ## 2.3 First boot on the handset (person)
 

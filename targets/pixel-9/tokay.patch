@@ -17,3 +17,30 @@
        - samsung,exynos4210-uart
        - snps,dw-apb-uart
        - st,stm32h7-uart
+--- a/src/drivers/serial/config.cmake
++++ b/src/drivers/serial/config.cmake
+@@ -20,4 +20,5 @@
+ register_driver(compatibility_strings "amlogic,meson-gx-uart" PREFIX src/drivers/serial
+                 CFILES "meson-gx-uart.c")
+ register_driver(compatibility_strings "st,stm32h7-uart" PREFIX src/drivers/serial
+                 CFILES "stm32h7-uart.c")
++register_driver(compatibility_strings "violet,ramoops-console" PREFIX src/drivers/serial CFILES "tokay-ramoops.c")
+--- a/tools/hardware.yml
++++ b/tools/hardware.yml
+@@ -157,7 +157,16 @@
+   - compatible:
+       - ti,omap3-wdt
+     regions:
+       - index: 0
+         kernel: WDT1_PPTR
+         user: true
++  # Tokay appends to the full 2 MiB Linux ramoops console zone.
++  - compatible:
++      - violet,ramoops-console
++    regions:
++      - index: 0
++        kernel: UART_PPTR
++        macro: CONFIG_PRINTING
++        user: true
++        kernel_size: 0x200000
+   # various serial consoles (`grep <compatible> serial/*`)

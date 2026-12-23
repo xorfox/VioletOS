@@ -33,6 +33,10 @@ static inline void plog_put32(volatile uint8_t *p, uint32_t v) {
     p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
 }
 
+static inline uint32_t plog_get32(const volatile uint8_t *p) {
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
 static inline void plog_zone_byte(struct plog *l, char c) {
     l->zone[PLOG_HEADER + l->pos] = (uint8_t)c;
     l->pos = l->pos + 1 == l->cap ? 0 : l->pos + 1;
@@ -54,6 +58,33 @@ static inline int plog_attach(struct plog *l, volatile uint8_t *zone, uint32_t b
     plog_put32(zone + 8, 0);
     plog_put32(zone, PLOG_SIG);
     for (uint32_t i = 0; i < l->kept; i++) plog_zone_byte(l, l->keep[i]);
+    return 1;
+}
+
+// Continue after a previous writer (the probe loader, then seL4), preserving
+// its valid log. A missing, empty or malformed Linux pstore header starts a new
+// log. `l` is reset first and should normally be zero-initialized by the caller.
+static inline int plog_continue(struct plog *l, volatile uint8_t *zone, uint32_t bytes) {
+    if (!zone || bytes <= PLOG_HEADER) return 0;
+    uint32_t cap = bytes - PLOG_HEADER;
+    uint32_t start = plog_get32(zone + 4), size = plog_get32(zone + 8);
+    l->kept = 0;
+    l->total = 0;
+    if (plog_get32(zone) != PLOG_SIG || !size || size > cap || start > size ||
+        (size < cap && start != size)) {
+        return plog_attach(l, zone, bytes);
+    }
+    l->zone = zone;
+    l->cap = cap;
+    l->filled = size;
+    l->pos = size < cap ? size : start == cap ? 0 : start;
+    l->total = size;
+    // Replay the valid bytes in chronological order, oldest first.
+    uint32_t at = size < cap ? 0 : l->pos;
+    for (uint32_t i = 0; i < size && l->kept < PLOG_KEEP_BYTES; i++) {
+        l->keep[l->kept++] = (char)zone[PLOG_HEADER + at];
+        at = at + 1 == cap ? 0 : at + 1;
+    }
     return 1;
 }
 
