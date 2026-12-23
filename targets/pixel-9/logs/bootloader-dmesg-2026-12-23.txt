@@ -1,0 +1,564 @@
+# `fastboot oem dmesg` from a retail Pixel 9, bootloader ripcurrentpro-17.0-16433847, unlocked,
+# December 23, 2026. One bootloader session, including a `getvar all`. Serial numbers redacted.
+[   0.000000] [I] [GS] secure payload loading took 0ms
+[   0.000000] [I] [GS] platform info binded: true
+[   0.000000] [I] [GS] platform info: 060a06010000
+[   0.753255] [I] [MAIN] 
+welcome to lk/MP
+
+[   0.753288] [I] [MAIN] boot args 0x1 0x0 0x0 0x0
+trusty_dev_common.c: INFO selected trusty api version: 3 (requested 3)
+[   0.754050] [I] [GS] acpm locks regulators
+[   0.754108] [I] [GS] Soc Product ID: 0x09875
+[   0.754150] [I] [GS] Soc rev: A1
+[   0.754182] [I] [GS] Soc ID: 0xREDACTED
+[   0.754216] [I] [GS] DVFS version: 2
+[   0.754286] [I] [PMIC] S2MPG_M CHIPID read: 0x10
+[   0.754354] [I] [PMIC] S2MPG_S CHIPID read: 0x10
+[   0.754427] [I] [PMIC] S2MPG_M PWRONSRC read: 0x4
+[   0.754497] [I] [PMIC] S2MPG_M OFFSRC1 read: 0x10
+[   0.754572] [I] [PMIC] S2MPG_M OFFSRC2 read: 0x0
+[   0.754641] [I] [PMIC] S2MPG_M RTC_WTSR read: 0x7e
+[   0.754687] [I] [PMIC] S2MPG_M INT1: 0x30
+[   0.754724] [I] [PMIC] S2MPG_M INT2: 0x0
+[   0.754754] [I] [PMIC] S2MPG_M INT3: 0x0
+[   0.754785] [I] [PMIC] S2MPG_M INT4: 0x0
+[   0.754819] [I] [PMIC] S2MPG_M INT5: 0x0
+[   0.754883] [I] [PMIC] S2MPG_S OFFSRC1 read: 0x11
+[   0.754927] [I] [PMIC] S2MPG_S INT1: 0x83
+[   0.754959] [I] [PMIC] S2MPG_S INT2: 0x0
+[   0.754990] [I] [PMIC] S2MPG_S INT3: 0x0
+[   0.755025] [I] [PMIC] S2MPG_S INT4: 0x0
+[   0.755055] [I] [PMIC] S2MPG_S INT5: 0x0
+APC Bootmetrics:
+  BL1: MT:1 / DT:ENTRY / 96312 us
+  BL1: MT:2 / DT:LOAD  / 7320 us
+  BL1: MT:F / DT:EXIT  / 157624 us
+  PBL: MT:1 / DT:ENTRY / 157752 us
+  PBL: MT:2 / DT:LOAD  / 19648 us
+  PBL: MT:F / DT:EXIT  / 222904 us
+  BL2: MT:1 / DT:ENTRY / 224464 us
+  BL2: MT:2 / DT:LOAD  / 160 us
+  BL2: MT:3 / DT:LOAD  / 152 us
+  BL2: MT:4 / DT:CHECK / 352408 us
+  BL2: MT:5 / DT:CHECK / 2096 us
+  BL2: MT:6 / DT:LOAD  / 64584 us
+  BL2: MT:7 / DT:CHECK / 160024 us
+  BL2: MT:8 / DT:CHECK / 160160 us
+  BL2: MT:9 / DT:LOAD  / 44464 us
+  BL2: MT:A / DT:LOAD  / 31296 us
+  BL2: MT:B / DT:LOAD  / 275032 us
+  BL2: MT:C / DT:LOAD  / 8 us
+  BL2: MT:F / DT:EXIT  / 560272 us
+  PBL: MT:3 / DT:LOAD  / 81728 us
+  PBL: MT:4 / DT:LOAD  / 28184 us
+  PBL: MT:5 / DT:LOAD  / 6072 us
+  PBL: MT:6 / DT:CHECK / 676440 us
+  PBL: MT:7 / DT:CHECK / 676576 us
+  EL3: MT:1 / DT:ENTRY / 679352 us
+  EL3: MT:D / DT:CHECK / 694864 us
+  EL3: MT:E / DT:CHECK / 741456 us
+  EL3: MT:F / DT:EXIT  / 741488 us
+APC Breadcrumbs(v2.4):
+ stages(S): 00000000 / 0000404F
+  flags(S): 00000000 / 000022C0
+stages(NS): 00000000 / 00005004
+ flags(NS): 00000000 / 0000D400
+    status: 00000000 / 00000000
+    device: 00000000 / 00000001
+   tmutrip: 00000000 / 00000000
+     reset: 00000000 / 00180000
+[   0.756050] [E] [DBGC] GSA Breadcrumb:
+00000000 0000000d 00000000 00000000  |................|
+00000000 00000000 00000001           |............    |
+[   0.756191] [I] [DPM] SBDP initialized: chipid allowed=0, dpm_state=0x0000
+[   0.756246] [E] [DPM] check header failed
+[   0.756380] [I] [dev] initializing device i2c:usi00
+[   0.756428] [I] [I2C] usi00: version 2.2
+[   0.756480] [I] [dev] initializing device i2c:usi04
+[   0.756525] [I] [I2C] usi04: version 2.2
+[   0.756574] [I] [dev] initializing device i2c:usi06
+[   0.756618] [I] [I2C] usi06: version 2.2
+[   0.756666] [I] [dev] initializing device i2c:usi09
+[   0.756707] [I] [I2C] usi09: version 2.2
+[   0.756759] [I] [dev] initializing device i2cm:i2cm0
+[   0.756805] [I] DVFS init
+[   0.759064] [I] DVFS init done
+[   0.759099] [I] [UFS] UFS EVT version 0
+[   0.759147] [I] [UFS] controller version 3.0 found
+[   0.759189] [I] [UFS] capabilities 0x1383ff1f
+[   0.759398] [I] [UFS] UFS device found
+zuma_ufs_device_init_done
+[   0.759451] [E] [UFS] ufshc_notify done
+[   0.759532] [I] [UFS] ufshc_power_mode_change HS gear 4
+[   0.769726] [I] [UFS] ufshc: bBootLunEn 0x2
+[   0.769882] [I] [UFS] UFS device SAMSUNG KLUEG8UHGC-B0E1 version 3.1
+[   0.769934] [I] [UFS] Enabled LUNs found 4
+[   0.770002] [I] [UFS] UFS device total size 255944818688
+[   0.770110] [I] [UFS] Temp too high enabled
+[   0.770211] [I] [UFS] Temp too low enabled
+[   0.772980] [I] [UFS] Write Booster: available buffer=0x0 lifetime=0x1 current buffer=0x31e3
+[   0.773084] [I] [RIPCURRENTPRO] boot slot: b
+[   0.775414] [I] [A/B] slot data a: 0x00001302
+[   0.775449] [I] [A/B] slot data b: 0x00001e02
+[   0.776665] [I] [RIPCURRENTPRO] platform info: 060a06010000
+[   0.776921] [I] [dev] initializing device cs40l2x:cs40l26
+[   0.783915] [I] [CS40L2x] CS40L26 found
+[   0.785585] [I] [dev] initializing device nfc:st21nfc
+[   0.787470] [I] [MAX77759] tcpc vendor id 56
+[   0.787506] [I] TCPM: C implementation is used
+[   0.788426] [BMS] found 77779 on usi6
+[   0.788458] [BMS] bms_init init usi10 as sec_i2c
+[   0.788496] [I] [dev] initializing device i2c:usi10
+[   0.788539] [I] [I2C] usi10: version 2.2
+[   0.788860] [I] [MAX77779fg] FG device name 0x5100
+[   0.789225] [I] [MAX77779fg] FG firmware 3.8 (rev: 0x02), TestProgramRev: 34
+[   0.789693] [I] [BMS] [max77779fg] SOC(100), VCELL(4346), INOW(-278), IAVG(-239)
+[   0.790322] [I] [BMS] fship 0x0
+[   0.790449] [I] [BMS] master disconnect reason 0x0
+trusty_dev_common.c: INFO selected trusty api version: 3 (requested 3)
+[   0.793272] [I] [FUSE] LCS state:PRODUCTION
+[   0.793418] [I] [FFU] no valid file
+[TMU:0] 38
+[TMU:1] 35
+[   0.795353] [I] [BOOTREASON_HIST] cur=0xcafe, prev=0xcafe
+[   0.798685] [I] [DSIM] dsim_probe dsim0+
+[   0.798727] [I] [DSIM] using data lane count(4)
+[   0.799439] [E] [RIPCURRENTPRO] 
+Reboot Info:
+  RST_STAT: 0x180000 - PIN_RESET | PO_RESET
+  GSA_RESET_STATUS: 0x1 - GSA_PINRESET
+  Reboot reason: 0xcafe - User Reboot(S/W Reboot)
+  Reboot mode: 0xfc - Bootloader
+[   0.819536] [E] [EUSB] failed to get eUSB revision -62
+[   0.819580] [I] [FB] Set EUSB Ref clock auto
+[   0.819923] [I] LK build date: Sep 24 2026, time: 07:32:49
+[   0.819967] [I] BL version: ripcurrentpro-17.0-16433847
+[   0.820007] [I] BL type: official build
+starting app pixel_loader
+[   0.820488] [I] [PXL] sota: empty signature.
+[   0.820524] [I] [PXL] ABL start time (METRICS_BL3): 741ms
+[   0.820569] [I] [PXL] AB Decision: active slot boot ok
+[   0.820612] [I] [PXL] AB Decisions: 00000000
+[   0.820845] [I] [MAX77759] TCPC BC1.2, type: 1 val:1
+[   0.821128] [I] [PXL] boot voltage threshold=3400mV, battery voltage=4346mV(ret=0)
+[   0.821193] [I] [PXL] bootloader message:
+[   0.821341] [I] [PXL] fastboot enter reason: reboot bootloader
+starting app pixel_charger
+[   0.825698] [I] [CHG] Registering charger_tcpc_cb: 0xffff0000f8818a9c
+[   0.829804] [E] [DSIM] dsim0 wait phy pll stable
+[   0.847116] [I] [DPU] Succeeded to read panel product id : 0x248da00a
+[   0.847165] [E] [DPU] is_compatible is not defined!
+[   0.847211] [I] [DPU] panel_rev: 0x1000
+[   0.857369] [I] [DSIM] use panel google-tk4c for dsim0
+[   0.857412] [I] [DSIM] dsim_probe -: dsim0 driver(cmd mode) has been probed.
+[   0.857467] [I] [DSIM] dsim_probe dsim1+
+[   0.857504] [I] [DSIM] using data lane count(4)
+[   0.857574] [E] [DSIM] dsim1 wait phy pll stable
+[   0.908681] [E] [DSIM] timeout!! wait for DSIM interrupt (0x40300004)
+[   0.908760] [E] [DSIM] MIPI DSIM (id=6) read Timeout! 0x4
+[   0.908804] [E] [DSIM] dsim fail to get panel operation
+[   0.908885] [E] [DSIM] dsim has error.
+[   0.908916] [E] [DSIM] dsim_probe -: dsim1 probe failed.
+[   0.908959] [I] [DSIM] dsim1 probe was failed
+[   0.908998] [I] [DSIM] dsim_init -: set dsim0 driver as primary.
+[   0.920245] [E] [DSIM] dsim0 wait phy pll stable
+[   0.935394] [I] [DPP] dpp_probe +
+[   0.935423] [I] [DPP] dpp-0's attr is (0x004d0047)
+[   0.935466] [I] [DPP] dpp(0) init resources.
+[   0.935533] [I] [DPP] dpp_probe -: dpp0 is probed successfully
+[   0.935588] [I] [DECON] decon-int: max win6, command mode, hw trigger
+[   0.935638] [I] [DECON] single dsi mode
+[   0.935676] [I] [decon0] d_path(0xB1) DSCC DSC_ENC1 DSC_ENC0 OFIFO.0
+[   0.935795] [I] [decon0] sel(0x0) OFIFO.0 - dsim0 - google-tk4c
+[   0.935840] [I] [DECON] Display 1st window(5) xres(1080) yres(2424) win_start_pos(0) win_end_pos(9770437)
+[   0.988230] [I] TCPM: port connected
+[   1.006778] [I] [MAX77759] TCPC BC1.2, type: 1 val:1
+[   1.007066] [I] TCPM: current limit: 1500mA
+[   1.061112] [I] [DECON] decon0 registered successfully
+[   1.087435] [I] [MODEM] version: g5400c-260818-261007-B-16536938
+USB Pipe3 Initialization...
+[dwc3_dptx] CR write failed to 0x31c5
+[dwc3_dptx] CR write failed to 0x32c5
+[dwc3_dptx] CR write failed to 0x402d
+[dwc3_dptx] CR write failed to 0x412d
+[dwc3_dptx] CR write failed to 0x422d
+[dwc3_dptx] CR write failed to 0x432d
+[dwc3_dptx] CR write failed to 0x2021
+[dwc3_dptx] CR write failed to 0x2024
+[dwc3_dptx] CR write failed to 0x2027
+[dwc3_dptx] CR write failed to 0x202a
+[dwc3_dptx] CR write failed to 0x202d
+[dwc3_dptx] CR write failed to 0x2030
+[dwc3_dptx] CR write failed to 0x2033
+[dwc3_dptx] CR write failed to 0x2036
+[dwc3_dptx] CR write failed to 0x2022
+[dwc3_dptx] CR write failed to 0x2025
+[dwc3_dptx] CR write failed to 0x2028
+[dwc3_dptx] CR write failed to 0x202b
+[dwc3_dptx] CR write failed to 0x202e
+[dwc3_dptx] CR write failed to 0x2031
+[dwc3_dptx] CR write failed to 0x2034
+[dwc3_dptx] CR write failed to 0x2037
+[dwc3_dptx] PMA version:0x4604
+[dwc3_dptx] PCS ID:0x6790
+[dwc3_dptx] Firmware ID:0x6044, 0x04b3
+[   1.164903] [I] [MAX77759] TCPC BC1.2, type: 1 val:1
+[   1.165341] [I] TCPM: current limit: 1500mA
+[   1.454589] [I] [MAX77759] TCPC BC1.2, type: 1 val:1
+[   1.454976] [I] TCPM: current limit: 1500mA
+[   1.466820] [I] [UDC] new high-speed device found
+[   1.466993] [I] [MAX77759] TCPC BC1.2, type: 1 val:1
+[   1.467380] [I] TCPM: current limit: 1500mA
+[  19.557832] [I] [FB] Accept cmd:getvar:all
+[  19.557958] [I] [FB] INFOap-ar-ns:2
+[  19.558045] [I] [FB] INFOap-ar-s:2
+[  19.558133] [I] [FB] INFOavb-hastree-error-mode:restart
+[  19.609192] [E] [AVB] avb_property(): not found
+[  19.609377] [I] [FB] INFObattery-current:-342 mA
+[  19.609745] [I] [FB] INFObattery-soc:100 %
+[  19.610040] [I] [FB] INFObattery-soc-ok:yes
+[  19.610220] [I] [FB] INFObattery-voltage:4342 mV
+[  19.610320] [I] [FB] INFOcurrent-slot:b
+[  19.610420] [I] [FB] INFOddr-manu:Samsung
+[  19.610513] [I] [FB] INFOddr-size:12GB
+[  19.610599] [I] [FB] INFOddr-type:LPDDR5
+[  19.610698] [I] [FB] INFOel3-type:1
+[  19.610784] [I] [FB] INFOenter-reason:reboot bootloader
+[  19.610909] [I] [FB] INFOerase-block-size:0x1000
+[  19.611012] [I] [FB] INFOfdevinit-count:0
+[  19.611107] [I] [FB] INFOfdevinit-set-time:0
+[  19.611204] [I] [FB] INFOfdevinit-total-time:0
+[  19.611394] [I] [FB] INFOfg-soc:98.31 %
+[  19.611619] [I] [FB] INFOgsa-bl1-ar:2
+[  19.611775] [I] [FB] INFOgsa-fw-ar:2
+[  19.611854] [I] [FB] INFOgsc-flavor:d3m2
+[  19.611940] [I] [FB] INFOgsc-ro:REDACTED
+[  19.612032] [I] [FB] INFOgsc-rw:REDACTED
+[  19.612122] [I] [FB] INFOhas-slot:persist:no
+[  19.612215] [I] [FB] INFOhas-slot:klog:no
+[  19.612302] [I] [FB] INFOhas-slot:misc:no
+[  19.612385] [I] [FB] INFOhas-slot:frp:no
+[  19.612465] [I] [FB] INFOhas-slot:efs:no
+[  19.612549] [I] [FB] INFOhas-slot:efs_backup:no
+[  19.612656] [I] [FB] INFOhas-slot:modem_userdata:no
+[  19.612755] [I] [FB] INFOhas-slot:trusty_persist:no
+[  19.612855] [I] [FB] INFOhas-slot:trusty_userdata:no
+[  19.612956] [I] [FB] INFOhas-slot:metadata:no
+[  19.613046] [I] [FB] INFOhas-slot:fips:no
+[  19.613136] [I] [FB] INFOhas-slot:ufs_internal:no
+[  19.613236] [I] [FB] INFOhas-slot:boot:yes
+[  19.613327] [I] [FB] INFOhas-slot:init_boot:yes
+[  19.613418] [I] [FB] INFOhas-slot:vendor_boot:yes
+[  19.613531] [I] [FB] INFOhas-slot:vendor_kernel_boot:yes
+[  19.613638] [I] [FB] INFOhas-slot:dtbo:yes
+[  19.613722] [I] [FB] INFOhas-slot:vbmeta:yes
+[  19.613815] [I] [FB] INFOhas-slot:vbmeta_system:yes
+[  19.613918] [I] [FB] INFOhas-slot:vbmeta_vendor:yes
+[  19.614031] [I] [FB] INFOhas-slot:pvmfw:yes
+[  19.614119] [I] [FB] INFOhas-slot:modem:yes
+[  19.614209] [I] [FB] INFOhas-slot:super:no
+[  19.614293] [I] [FB] INFOhas-slot:userdata:no
+[  19.614379] [I] [FB] INFOhas-slot:bl1:yes
+[  19.614468] [I] [FB] INFOhas-slot:pbl:yes
+[  19.614549] [I] [FB] INFOhas-slot:bl2:yes
+[  19.614674] [I] [FB] INFOhas-slot:dram_train:yes
+[  19.614781] [I] [FB] INFOhas-slot:abl:yes
+[  19.614870] [I] [FB] INFOhas-slot:bl31:yes
+[  19.614961] [I] [FB] INFOhas-slot:tzsw:yes
+[  19.615051] [I] [FB] INFOhas-slot:gsa:yes
+[  19.615140] [I] [FB] INFOhas-slot:gsa_bl1:yes
+[  19.615230] [I] [FB] INFOhas-slot:ldfw:yes
+[  19.615321] [I] [FB] INFOhas-slot:dpm:yes
+[  19.615409] [I] [FB] INFOhas-slot:gcf:yes
+[  19.615498] [I] [FB] INFOhas-slot:devinfo:no
+[  19.615589] [I] [FB] INFOhas-slot:pinfo:no
+[  19.615679] [I] [FB] INFOhas-slot:blenv:no
+[  19.615764] [I] [FB] INFOhas-slot:mfg_data:no
+[  19.615859] [I] [FB] INFOhas-slot:system_b-cow:no
+[  19.615957] [I] [FB] INFOhas-slot:system_dlkm_b-cow:no
+[  19.616061] [I] [FB] INFOhas-slot:system_ext_b-cow:no
+[  19.616163] [I] [FB] INFOhas-slot:product_b-cow:no
+[  19.616264] [I] [FB] INFOhas-slot:radio:yes
+[  19.616353] [I] [FB] INFOhas-slot:bootloader:yes
+[  19.616459] [I] [FB] INFOhw-revision:MP1.0
+[  19.616552] [I] [FB] INFOis-logical:persist:no
+[  19.616657] [I] [FB] INFOis-logical:klog:no
+[  19.616746] [I] [FB] INFOis-logical:misc:no
+[  19.616831] [I] [FB] INFOis-logical:frp:no
+[  19.616929] [I] [FB] INFOis-logical:efs:no
+[  19.617031] [I] [FB] INFOis-logical:efs_backup:no
+[  19.617128] [I] [FB] INFOis-logical:modem_userdata:no
+[  19.617231] [I] [FB] INFOis-logical:trusty_persist:no
+[  19.617333] [I] [FB] INFOis-logical:trusty_userdata:no
+[  19.617438] [I] [FB] INFOis-logical:metadata:no
+[  19.617534] [I] [FB] INFOis-logical:fips:no
+[  19.617623] [I] [FB] INFOis-logical:ufs_internal:no
+[  19.617725] [I] [FB] INFOis-logical:boot_a:no
+[  19.617819] [I] [FB] INFOis-logical:init_boot_a:no
+[  19.617919] [I] [FB] INFOis-logical:vendor_boot_a:no
+[  19.618031] [I] [FB] INFOis-logical:vendor_kernel_boot_a:no
+[  19.618142] [I] [FB] INFOis-logical:dtbo_a:no
+[  19.618232] [I] [FB] INFOis-logical:vbmeta_a:no
+[  19.618329] [I] [FB] INFOis-logical:vbmeta_system_a:no
+[  19.618437] [I] [FB] INFOis-logical:vbmeta_vendor_a:no
+[  19.618537] [I] [FB] INFOis-logical:pvmfw_a:no
+[  19.618629] [I] [FB] INFOis-logical:modem_a:no
+[  19.618714] [I] [FB] INFOis-logical:boot_b:no
+[  19.618803] [I] [FB] INFOis-logical:init_boot_b:no
+[  19.618906] [I] [FB] INFOis-logical:vendor_boot_b:no
+[  19.619013] [I] [FB] INFOis-logical:vendor_kernel_boot_b:no
+[  19.619123] [I] [FB] INFOis-logical:dtbo_b:no
+[  19.619216] [I] [FB] INFOis-logical:vbmeta_b:no
+[  19.619311] [I] [FB] INFOis-logical:vbmeta_system_b:no
+[  19.619419] [I] [FB] INFOis-logical:vbmeta_vendor_b:no
+[  19.619531] [I] [FB] INFOis-logical:pvmfw_b:no
+[  19.619625] [I] [FB] INFOis-logical:modem_b:no
+[  19.619719] [I] [FB] INFOis-logical:super:no
+[  19.619810] [I] [FB] INFOis-logical:userdata:no
+[  19.619906] [I] [FB] INFOis-logical:bl1_a:no
+[  19.619996] [I] [FB] INFOis-logical:pbl_a:no
+[  19.620087] [I] [FB] INFOis-logical:bl2_a:no
+[  19.620178] [I] [FB] INFOis-logical:dram_train_a:no
+[  19.620281] [I] [FB] INFOis-logical:abl_a:no
+[  19.620372] [I] [FB] INFOis-logical:bl31_a:no
+[  19.620465] [I] [FB] INFOis-logical:tzsw_a:no
+[  19.620558] [I] [FB] INFOis-logical:gsa_a:no
+[  19.620656] [I] [FB] INFOis-logical:gsa_bl1_a:no
+[  19.620753] [I] [FB] INFOis-logical:ldfw_a:no
+[  19.620847] [I] [FB] INFOis-logical:dpm_a:no
+[  19.620939] [I] [FB] INFOis-logical:gcf_a:no
+[  19.621030] [I] [FB] INFOis-logical:bl1_b:no
+[  19.621124] [I] [FB] INFOis-logical:pbl_b:no
+[  19.621215] [I] [FB] INFOis-logical:bl2_b:no
+[  19.621304] [I] [FB] INFOis-logical:dram_train_b:no
+[  19.621406] [I] [FB] INFOis-logical:abl_b:no
+[  19.621500] [I] [FB] INFOis-logical:bl31_b:no
+[  19.621594] [I] [FB] INFOis-logical:tzsw_b:no
+[  19.621684] [I] [FB] INFOis-logical:gsa_b:no
+[  19.621782] [I] [FB] INFOis-logical:gsa_bl1_b:no
+[  19.621879] [I] [FB] INFOis-logical:ldfw_b:no
+[  19.621973] [I] [FB] INFOis-logical:dpm_b:no
+[  19.622066] [I] [FB] INFOis-logical:gcf_b:no
+[  19.622162] [I] [FB] INFOis-logical:devinfo:no
+[  19.622257] [I] [FB] INFOis-logical:pinfo:no
+[  19.622350] [I] [FB] INFOis-logical:blenv:no
+[  19.622442] [I] [FB] INFOis-logical:mfg_data:no
+[  19.622538] [I] [FB] INFOis-logical:system_b:yes
+[  19.622635] [I] [FB] INFOis-logical:system_dlkm_b:yes
+[  19.622740] [I] [FB] INFOis-logical:system_ext_b:yes
+[  19.622843] [I] [FB] INFOis-logical:product_b:yes
+[  19.622942] [I] [FB] INFOis-logical:vendor_b:yes
+[  19.623039] [I] [FB] INFOis-logical:vendor_dlkm_b:yes
+[  19.623158] [I] [FB] INFOis-logical:system_b-cow:yes
+[  19.623260] [I] [FB] INFOis-logical:system_dlkm_b-cow:yes
+[  19.623370] [I] [FB] INFOis-logical:system_ext_b-cow:yes
+[  19.623478] [I] [FB] INFOis-logical:product_b-cow:yes
+[  19.623584] [I] [FB] INFOis-ramdump-mode:no
+[  19.623676] [I] [FB] INFOis-userspace:no
+[  19.623785] [I] [FB] INFOlogical-block-size:0x1000
+[  19.623893] [I] [FB] INFOmax-download-size:0xf900000
+[  19.623995] [I] [FB] INFOmax-fetch-size:0xf900000
+[  19.628277] [I] [FB] INFOnos-production:yes
+[  19.628369] [I] [FB] INFOoff-mode-charge:1
+[  19.628461] [I] [FB] INFOpartition-size:persist:0x8000000
+[  19.628569] [I] [FB] INFOpartition-size:klog:0x1000000
+[  19.628673] [I] [FB] INFOpartition-size:misc:0x100000
+[  19.628782] [I] [FB] INFOpartition-size:frp:0x80000
+[  19.628883] [I] [FB] INFOpartition-size:efs:0x4000000
+[  19.628985] [I] [FB] INFOpartition-size:efs_backup:0x4000000
+[  19.629097] [I] [FB] INFOpartition-size:modem_userdata:0x4000000
+[  19.629215] [I] [FB] INFOpartition-size:trusty_persist:0x4000000
+[  19.629331] [I] [FB] INFOpartition-size:trusty_userdata:0x8000000
+[  19.629448] [I] [FB] INFOpartition-size:metadata:0x4000000
+[  19.629557] [I] [FB] INFOpartition-size:fips:0x200000
+[  19.629660] [I] [FB] INFOpartition-size:ufs_internal:0x400000
+[  19.629782] [I] [FB] INFOpartition-size:boot_a:0x4000000
+[  19.629889] [I] [FB] INFOpartition-size:init_boot_a:0x800000
+[  19.630000] [I] [FB] INFOpartition-size:vendor_boot_a:0x4000000
+[  19.630116] [I] [FB] INFOpartition-size:vendor_kernel_boot_a:0x4000000
+[  19.630241] [I] [FB] INFOpartition-size:dtbo_a:0x1000000
+[  19.630346] [I] [FB] INFOpartition-size:vbmeta_a:0x10000
+[  19.630454] [I] [FB] INFOpartition-size:vbmeta_system_a:0x10000
+[  19.630571] [I] [FB] INFOpartition-size:vbmeta_vendor_a:0x10000
+[  19.630691] [I] [FB] INFOpartition-size:pvmfw_a:0x100000
+[  19.630799] [I] [FB] INFOpartition-size:modem_a:0xc800000
+[  19.630907] [I] [FB] INFOpartition-size:boot_b:0x4000000
+[  19.631032] [I] [FB] INFOpartition-size:init_boot_b:0x800000
+[  19.631157] [I] [FB] INFOpartition-size:vendor_boot_b:0x4000000
+[  19.631283] [I] [FB] INFOpartition-size:vendor_kernel_boot_b:0x4000000
+[  19.631407] [I] [FB] INFOpartition-size:dtbo_b:0x1000000
+[  19.631533] [I] [FB] INFOpartition-size:vbmeta_b:0x10000
+[  19.631657] [I] [FB] INFOpartition-size:vbmeta_system_b:0x10000
+[  19.631783] [I] [FB] INFOpartition-size:vbmeta_vendor_b:0x10000
+[  19.631907] [I] [FB] INFOpartition-size:pvmfw_b:0x100000
+[  19.632033] [I] [FB] INFOpartition-size:modem_b:0xc800000
+[  19.632156] [I] [FB] INFOpartition-size:super:0x1fc800000
+[  19.632282] [I] [FB] INFOpartition-size:userdata:0x3929215000
+[  19.632406] [I] [FB] INFOpartition-size:bl1_a:0x6000
+[  19.632513] [I] [FB] INFOpartition-size:pbl_a:0x14000
+[  19.632616] [I] [FB] INFOpartition-size:bl2_a:0x87000
+[  19.632720] [I] [FB] INFOpartition-size:dram_train_a:0x19000
+[  19.632839] [I] [FB] INFOpartition-size:abl_a:0x400000
+[  19.632943] [I] [FB] INFOpartition-size:bl31_a:0x40000
+[  19.633054] [I] [FB] INFOpartition-size:tzsw_a:0x1400000
+[  19.633167] [I] [FB] INFOpartition-size:gsa_a:0x100000
+[  19.633281] [I] [FB] INFOpartition-size:gsa_bl1_a:0x18000
+[  19.633408] [I] [FB] INFOpartition-size:ldfw_a:0x400000
+[  19.633533] [I] [FB] INFOpartition-size:dpm_a:0x9000
+[  19.633640] [I] [FB] INFOpartition-size:gcf_a:0x58000
+[  19.633743] [I] [FB] INFOpartition-size:bl1_b:0x6000
+[  19.633849] [I] [FB] INFOpartition-size:pbl_b:0x14000
+[  19.633952] [I] [FB] INFOpartition-size:bl2_b:0x87000
+[  19.634061] [I] [FB] INFOpartition-size:dram_train_b:0x19000
+[  19.634178] [I] [FB] INFOpartition-size:abl_b:0x400000
+[  19.634290] [I] [FB] INFOpartition-size:bl31_b:0x40000
+[  19.634406] [I] [FB] INFOpartition-size:tzsw_b:0x1400000
+[  19.634532] [I] [FB] INFOpartition-size:gsa_b:0x100000
+[  19.634657] [I] [FB] INFOpartition-size:gsa_bl1_b:0x18000
+[  19.634782] [I] [FB] INFOpartition-size:ldfw_b:0x400000
+[  19.634889] [I] [FB] INFOpartition-size:dpm_b:0x9000
+[  19.634994] [I] [FB] INFOpartition-size:gcf_b:0x58000
+[  19.635100] [I] [FB] INFOpartition-size:devinfo:0x2000
+[  19.635211] [I] [FB] INFOpartition-size:pinfo:0x2000
+[  19.635318] [I] [FB] INFOpartition-size:blenv:0x2000
+[  19.635420] [I] [FB] INFOpartition-size:mfg_data:0x334000
+[  19.635532] [I] [FB] INFOpartition-size:system_b:0x394ba000
+[  19.635657] [I] [FB] INFOpartition-size:system_dlkm_b:0xb32000
+[  19.635782] [I] [FB] INFOpartition-size:system_ext_b:0x1ccb2000
+[  19.635908] [I] [FB] INFOpartition-size:product_b:0x118f4c000
+[  19.636033] [I] [FB] INFOpartition-size:vendor_b:0x40bc9000
+[  19.636159] [I] [FB] INFOpartition-size:vendor_dlkm_b:0x18eb000
+[  19.636282] [I] [FB] INFOpartition-size:system_b-cow:0x1fe0b000
+[  19.636407] [I] [FB] INFOpartition-size:system_dlkm_b-cow:0x8fe000
+[  19.636532] [I] [FB] INFOpartition-size:system_ext_b-cow:0xdd4c000
+[  19.636658] [I] [FB] INFOpartition-size:product_b-cow:0x1a880000
+[  19.636785] [I] [FB] INFOpartition-type:persist:f2fs
+[  19.636887] [I] [FB] INFOpartition-type:klog:raw
+[  19.636986] [I] [FB] INFOpartition-type:misc:raw
+[  19.637082] [I] [FB] INFOpartition-type:frp:raw
+[  19.637184] [I] [FB] INFOpartition-type:efs:f2fs
+[  19.637282] [I] [FB] INFOpartition-type:efs_backup:f2fs
+[  19.637387] [I] [FB] INFOpartition-type:modem_userdata:raw
+[  19.637494] [I] [FB] INFOpartition-type:trusty_persist:raw
+[  19.637603] [I] [FB] INFOpartition-type:trusty_userdata:raw
+[  19.637715] [I] [FB] INFOpartition-type:metadata:raw
+[  19.637817] [I] [FB] INFOpartition-type:fips:raw
+[  19.637915] [I] [FB] INFOpartition-type:ufs_internal:raw
+[  19.638032] [I] [FB] INFOpartition-type:boot_a:raw
+[  19.638131] [I] [FB] INFOpartition-type:init_boot_a:raw
+[  19.638241] [I] [FB] INFOpartition-type:vendor_boot_a:raw
+[  19.638358] [I] [FB] INFOpartition-type:vendor_kernel_boot_a:raw
+[  19.638474] [I] [FB] INFOpartition-type:dtbo_a:raw
+[  19.638584] [I] [FB] INFOpartition-type:vbmeta_a:raw
+[  19.638686] [I] [FB] INFOpartition-type:vbmeta_system_a:raw
+[  19.638797] [I] [FB] INFOpartition-type:vbmeta_vendor_a:raw
+[  19.638906] [I] [FB] INFOpartition-type:pvmfw_a:raw
+[  19.639007] [I] [FB] INFOpartition-type:modem_a:raw
+[  19.639108] [I] [FB] INFOpartition-type:boot_b:raw
+[  19.639208] [I] [FB] INFOpartition-type:init_boot_b:raw
+[  19.639315] [I] [FB] INFOpartition-type:vendor_boot_b:raw
+[  19.639422] [I] [FB] INFOpartition-type:vendor_kernel_boot_b:raw
+[  19.639540] [I] [FB] INFOpartition-type:dtbo_b:raw
+[  19.639639] [I] [FB] INFOpartition-type:vbmeta_b:raw
+[  19.639741] [I] [FB] INFOpartition-type:vbmeta_system_b:raw
+[  19.639850] [I] [FB] INFOpartition-type:vbmeta_vendor_b:raw
+[  19.639961] [I] [FB] INFOpartition-type:pvmfw_b:raw
+[  19.640062] [I] [FB] INFOpartition-type:modem_b:raw
+[  19.640162] [I] [FB] INFOpartition-type:super:raw
+[  19.640260] [I] [FB] INFOpartition-type:userdata:raw
+[  19.640365] [I] [FB] INFOpartition-type:bl1_a:raw
+[  19.640463] [I] [FB] INFOpartition-type:pbl_a:raw
+[  19.640560] [I] [FB] INFOpartition-type:bl2_a:raw
+[  19.640659] [I] [FB] INFOpartition-type:dram_train_a:raw
+[  19.640765] [I] [FB] INFOpartition-type:abl_a:raw
+[  19.640864] [I] [FB] INFOpartition-type:bl31_a:raw
+[  19.640963] [I] [FB] INFOpartition-type:tzsw_a:raw
+[  19.641066] [I] [FB] INFOpartition-type:gsa_a:raw
+[  19.641165] [I] [FB] INFOpartition-type:gsa_bl1_a:raw
+[  19.641282] [I] [FB] INFOpartition-type:ldfw_a:raw
+[  19.641382] [I] [FB] INFOpartition-type:dpm_a:raw
+[  19.641483] [I] [FB] INFOpartition-type:gcf_a:raw
+[  19.641583] [I] [FB] INFOpartition-type:bl1_b:raw
+[  19.641686] [I] [FB] INFOpartition-type:pbl_b:raw
+[  19.641783] [I] [FB] INFOpartition-type:bl2_b:raw
+[  19.641882] [I] [FB] INFOpartition-type:dram_train_b:raw
+[  19.641991] [I] [FB] INFOpartition-type:abl_b:raw
+[  19.642090] [I] [FB] INFOpartition-type:bl31_b:raw
+[  19.642186] [I] [FB] INFOpartition-type:tzsw_b:raw
+[  19.642287] [I] [FB] INFOpartition-type:gsa_b:raw
+[  19.642386] [I] [FB] INFOpartition-type:gsa_bl1_b:raw
+[  19.642491] [I] [FB] INFOpartition-type:ldfw_b:raw
+[  19.642591] [I] [FB] INFOpartition-type:dpm_b:raw
+[  19.642690] [I] [FB] INFOpartition-type:gcf_b:raw
+[  19.642789] [I] [FB] INFOpartition-type:devinfo:raw
+[  19.642892] [I] [FB] INFOpartition-type:pinfo:raw
+[  19.642991] [I] [FB] INFOpartition-type:blenv:raw
+[  19.643089] [I] [FB] INFOpartition-type:mfg_data:raw
+[  19.643191] [I] [FB] INFOpartition-type:system_b:raw
+[  19.643291] [I] [FB] INFOpartition-type:system_dlkm_b:raw
+[  19.643407] [I] [FB] INFOpartition-type:system_ext_b:raw
+[  19.643515] [I] [FB] INFOpartition-type:product_b:raw
+[  19.643622] [I] [FB] INFOpartition-type:vendor_b:raw
+[  19.643723] [I] [FB] INFOpartition-type:vendor_dlkm_b:raw
+[  19.643832] [I] [FB] INFOpartition-type:system_b-cow:raw
+[  19.643938] [I] [FB] INFOpartition-type:system_dlkm_b-cow:raw
+[  19.644050] [I] [FB] INFOpartition-type:system_ext_b-cow:raw
+[  19.644162] [I] [FB] INFOpartition-type:product_b-cow:raw
+[  19.644288] [I] [FB] INFOproduct:tokay
+[  19.644381] [I] [FB] INFOsbdp:pbl:no
+[  19.644464] [I] [FB] INFOsbdp:bl2:no
+[  19.644546] [I] [FB] INFOsbdp:bl31:no
+[  19.644630] [I] [FB] INFOsbdp:tzsw:no
+[  19.644714] [I] [FB] INFOsbdp:ldfw:no
+[  19.644798] [I] [FB] INFOsbdp:abl:no
+[  19.644880] [I] [FB] INFOsbdp:hv:no
+[  19.644967] [I] [FB] INFOsbdp:gsa:no
+[  19.645048] [I] [FB] INFOsbdp:aoc:no
+[  19.645131] [I] [FB] INFOsbdp:tpu:no
+[  19.645213] [I] [FB] INFOsbdp:ta:no
+[  19.645295] [I] [FB] INFOsbdp:tzprov:no
+[  19.645379] [I] [FB] INFOsbdp:gcf:no
+[  19.645462] [I] [FB] INFOsbdp:pkhash:no
+[  19.645546] [I] [FB] INFOsbdp:ar-check:no
+[  19.645637] [I] [FB] INFOsbdp:ar-update:no
+[  19.645727] [I] [FB] INFOsbdp:allow:no
+[  19.645815] [I] [FB] INFOsecure:yes
+[  19.645909] [I] [FB] INFOsecure-boot:PRODUCTION
+[  19.646005] [I] [FB] INFOserialno:REDACTED
+[  19.646102] [I] [FB] INFOslot-count:2
+[  19.646196] [I] [FB] INFOslot-fastboot-ok:a:no
+[  19.646292] [I] [FB] INFOslot-fastboot-ok:b:yes
+[  19.646394] [I] [FB] INFOslot-retry-count:a:2
+[  19.646491] [I] [FB] INFOslot-retry-count:b:2
+[  19.646593] [I] [FB] INFOslot-successful:a:yes
+[  19.646684] [I] [FB] INFOslot-successful:b:yes
+[  19.646781] [I] [FB] INFOslot-suffixes:_a,_b
+[  19.646875] [I] [FB] INFOslot-unbootable:a:yes
+[  19.646970] [I] [FB] INFOslot-unbootable:b:no
+[  19.649465] [I] [FB] INFOsnapshot-update-status:none
+[  19.649586] [I] [FB] INFOsoc-id:REDACTED
+[  19.649689] [I] [FB] INFOstorage-capacity:256 GB
+[  19.649790] [I] [FB] INFOstorage-model:KLUEG8UHGC-B0E1
+[  19.649915] [I] [FB] INFOstorage-phy-date:N/A
+[  19.650017] [I] [FB] INFOstorage-phy-version:N/A
+[  19.650126] [I] [FB] INFOstorage-power-mode:lanes=2 gear=4 mode=FAST hs_series=SERIES_B
+[  19.650287] [I] [FB] INFOstorage-protocol:3.1
+[  19.650429] [I] [FB] INFOstorage-rev:3303
+[  19.650559] [I] [FB] INFOstorage-serialno:REDACTED
+[  19.652692] [I] [FB] INFOstorage-temperature:18 degrees celsius
+[  19.652823] [I] [FB] INFOstorage-ufs-provisioning:Legacy
+[  19.652934] [I] [FB] INFOstorage-vendor:SAMSUNG
+[  19.657174] [I] [FB] INFOunlocked:yes
+[  19.657253] [I] [FB] INFOvariant:N/A
+[  19.657341] [I] [FB] INFOversion:0.4
+[  19.657587] [I] [MODEM] version: g5400c-260818-261007-B-16536938
+[  19.657677] [I] [FB] INFOversion-baseband:g5400c-260818-261007-B-16536938
+[  19.657819] [I] [FB] INFOversion-bootloader:ripcurrentpro-17.0-16433847
+[  19.658201] [I] [FB] INFOversion-trusty:16325047
+[  19.658312] [I] [FB] OKAY
+[  19.677167] [I] [FB] Accept cmd:oem help
+[  19.677295] [I] [FB] FAILInvalid oem command help
+[  27.561866] [I] [FB] Accept cmd:oem dmesg
+OKAY [  0.015s]
+Finished. Total time: 0.015s

@@ -217,14 +217,34 @@ static void hold(u64 seconds) {
     while (read_counter() < until) {}
 }
 
+// Bisecting a trial that resets early, by timing alone: built with
+// -DTOKAY_STOP_AFTER=n, the loader holds for ten seconds and resets when it
+// reaches checkpoint n. A reset that comes sooner means it died before n.
+#ifdef TOKAY_STOP_AFTER
+static int checkpoints;
+static void checkpoint(const char *reached) {
+    if (checkpoints++ != TOKAY_STOP_AFTER) return;
+    out_str("checkpoint: stopping after "); out_str(reached); out_char('\n');
+    hold(10);
+    if (plog.zone) cache_flush((u64)plog.zone, (u64)plog.cap + PLOG_HEADER);
+    psci_reset();
+    for (;;) __asm__ volatile("wfe");
+}
+#else
+#define checkpoint(reached) ((void)0)
+#endif
+
 void loader_main(u64 image, u64 image_end) {
+    checkpoint("entry");                                   // 0
     log_to_ramoops(RAMOOPS_DEFAULT, RAMOOPS_CONSOLE, "published address");
+    checkpoint("ramoops attach");                          // 1
 #ifdef TOKAY_QEMU
     uart_on = 1;
 #endif
     out_str("\n=== VioletOS probe loader (tokay) ===\n");
     out_kv2("image: ", image, " to ", image_end);
     cpu_report();
+    checkpoint("cpu report");                              // 2
 
     // The device tree: x0 if it carries the magic, since nothing guarantees x0.
     struct fdt_found found = {0};
@@ -242,6 +262,7 @@ void loader_main(u64 image, u64 image_end) {
         else log_to_ramoops(found.ramoops_addr, bytes, "from the device tree");
     }
     if (found.ramoops && found.ramoops_ecc) out_str("log: ramoops uses ECC; Linux may reject this log\n");
+    checkpoint("device tree");                             // 3
 
     // Devices, least risky first. Each line is logged before its read.
 #ifdef TOKAY_QEMU
@@ -250,19 +271,28 @@ void loader_main(u64 image, u64 image_end) {
 #endif
     dump("GIC distributor", GICD, 0, 3);
     dump("GIC distributor ID", GICD, 0xffe8, 1);
+    checkpoint("GIC");                                     // 4
     dump("watchdog cl0", WDT_CL0, 0, 4);
     dump("watchdog cl1", WDT_CL1, 0, 4);
+    checkpoint("watchdogs");                               // 5
 #ifndef TOKAY_QEMU
     uart_probe();
 #endif
+    checkpoint("UART");                                    // 6
     dump("S2MPU hsi0 (USB)", S2MPU_HSI0, 0, 16);
+    checkpoint("S2MPU hsi0");                              // 7
     dump("S2MPU dpuf0 (display)", S2MPU_DPUF0, 0, 16);
+    checkpoint("S2MPU dpuf0");                             // 8
     dump("USB DWC3 global", USB_DWC3, 0xc100, 16);
     dump("USB DWC3 device", USB_DWC3, 0xc700, 4);
+    checkpoint("USB");                                     // 9
     dump("DSIM", DSIM0, 0, 64);
+    checkpoint("DSIM");                                    // 10
     dump("DECON", DECON0, 0, 256);
+    checkpoint("DECON");                                   // 11
 
     if (found.fb) fb_banner(&found);
+    checkpoint("framebuffer");                             // 12
 
     out_str("log: "); out_dec(plog.total); out_str(" bytes; holding "); out_dec(TOKAY_HOLD_SEC);
     out_str(" s, then PSCI SYSTEM_RESET\n=== end ===\n");

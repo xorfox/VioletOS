@@ -39,6 +39,20 @@ tokay_image_stamp:
     .endm
 
 entry:
+#ifdef TOKAY_ENTRY_HOLD
+    // Bisecting: touch no memory, wait ten seconds on the counter, reset. If
+    // the phone resets sooner than that, the image never ran.
+    ldr     x9, =245760000          // ten seconds at 24.576 MHz
+    mrs     x10, cntpct_el0
+    add     x9, x9, x10
+0:  mrs     x10, cntpct_el0
+    cmp     x10, x9
+    b.lo    0b
+    ldr     x0, =0x84000009
+    smc     #0
+1:  b       1b
+    .ltorg
+#endif
     msr     daifset, #0xf
     mov     x19, x0
     mov     x20, x1

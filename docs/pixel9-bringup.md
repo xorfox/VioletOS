@@ -201,6 +201,8 @@ New `targets/pixel-9/loader/` modelled on `targets/moto-g-play-2024/loader/`.
 
 ## Risks, in order
 
+Update, December 23, 2026: the bootloader's log confirms the panel is command-mode with display stream compression in the path, so risk 1 below is the expected case. See [findings](pixel9/findings.md).
+
 1. **Display handoff.** No framebuffer, or a command-mode panel, turns Phase 3 from mapping memory into writing a display controller driver.
 2. **Touch power.** If the rails are off, the PMIC is reached through Samsung's firmware mailbox protocol, not plain registers.
 3. **S2MPU and USB.** DMA blocked by the memory protection units, or an eUSB2 PHY the bootloader powered down, removes the USB diagnostics channel.

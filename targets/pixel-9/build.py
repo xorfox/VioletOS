@@ -36,8 +36,44 @@ def find_tool(name):
              "or `brew install llvm lld`.")
 
 
+def avb_hash_footer(image, partition_size, partition_name=b"boot", salt=None):
+    """Append an unsigned Android Verified Boot hash footer, as
+    `avbtool add_hash_footer --algorithm NONE` does, and pad to the partition's size.
+
+    The Pixel 9 bootloader returns to Fastboot at once, without running the
+    kernel, when a `fastboot boot` image has no footer, even when unlocked
+    (handset, December 23, 2026). An unsigned footer is enough.
+    """
+    block = 4096
+    image = image + bytes((-len(image)) % block)
+    salt = hashlib.sha256(image).digest() if salt is None else salt
+    digest = hashlib.sha256(salt + image).digest()
+    # AvbHashDescriptor: tag 2, then the bytes that follow padded to 8.
+    body = struct.pack(">Q32sIIII60x", len(image), b"sha256", len(partition_name), len(salt), len(digest), 0)
+    body += partition_name + salt + digest
+    body += bytes((-len(body)) % 8)
+    descriptors = struct.pack(">QQ", 2, len(body)) + body
+    aux = descriptors + bytes((-len(descriptors)) % 64)
+    # AvbVBMetaImageHeader, 256 bytes: no signature, so every authentication
+    # field is zero and the key fields sit, empty, after the descriptors.
+    header = struct.pack(
+        ">4sIIQQI10QQII48s80x", b"AVB0", 1, 0, 0, len(aux), 0,
+        0, 0, 0, 0,                                       # hash and signature: offset, size
+        len(descriptors), 0, len(descriptors), 0,         # public key and its metadata
+        0, len(descriptors),                              # descriptors
+        0, 0, 0, b"avbtool 1.3.0")
+    vbmeta = header + aux
+    footer = struct.pack(">4sIIQQQ28x", b"AVBf", 1, 0, len(image), len(image), len(vbmeta))
+    if len(image) + len(vbmeta) + (-len(vbmeta)) % block + block > partition_size:
+        raise ValueError(f"image {len(image):#x} does not fit a {partition_size:#x} partition with its footer")
+    out = image + vbmeta + bytes(partition_size - len(image) - len(vbmeta) - len(footer)) + footer
+    assert len(out) == partition_size
+    return out
+
+
 def pack_boot_v4(image_bytes, out_path):
-    """Pack an uncompressed AArch64 Image, with no ramdisk, into Android boot v4."""
+    """Pack an uncompressed AArch64 Image, with no ramdisk, into Android boot v4
+    with a verified-boot footer, sized as the handset's boot partition."""
     page = 4096
     hdr = bytearray(page)
     hdr[0:8] = b"ANDROID!"
@@ -46,13 +82,11 @@ def pack_boot_v4(image_bytes, out_path):
     struct.pack_into("<I", hdr, 20, 1584)             # header_size
     struct.pack_into("<I", hdr, 40, 4)                # header_version
     payload = bytes(hdr) + image_bytes + bytes((-len(image_bytes)) % page)
-    if len(payload) > TOKAY_BOOT_MAX_BYTES:
-        raise ValueError(f"boot.img {len(payload):#x} exceeds the 64 MiB boot partition")
-    out_path.write_bytes(payload)
+    out_path.write_bytes(avb_hash_footer(payload, TOKAY_BOOT_MAX_BYTES))
     return out_path
 
 
-def build(out, hold_sec=5, qemu=False):
+def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False):
     out.mkdir(parents=True, exist_ok=True)
     cc, ld, objcopy = find_tool("clang"), find_tool("ld.lld"), find_tool("llvm-objcopy")
     flags = [
@@ -63,6 +97,10 @@ def build(out, hold_sec=5, qemu=False):
     ]
     if qemu:
         flags.append("-DTOKAY_QEMU")
+    if entry_hold:
+        flags.append("-DTOKAY_ENTRY_HOLD")
+    if stop_after is not None:
+        flags.append(f"-DTOKAY_STOP_AFTER={stop_after}")
     tag = "-qemu" if qemu else ""
     objects = []
     for source in ("loader/head.S", "loader/loader.c"):
@@ -96,8 +134,10 @@ def main():
     p.add_argument("--out", type=Path, default=REPO / "build/sel4/tokay")
     p.add_argument("--hold-sec", type=int, default=5, help="seconds to wait after the report before the reset")
     p.add_argument("--qemu", action="store_true", help="build for QEMU virt instead of the handset")
+    p.add_argument("--entry-hold", action="store_true", help="wait ten seconds in the first instructions, then reset: shows whether the image runs at all")
+    p.add_argument("--stop-after", type=int, help="hold ten seconds and reset at this checkpoint (loader.c), to bisect an early reset by timing")
     args = p.parse_args()
-    build(args.out.resolve(), args.hold_sec, args.qemu)
+    build(args.out.resolve(), args.hold_sec, args.qemu, args.stop_after, args.entry_hold)
 
 
 if __name__ == "__main__":

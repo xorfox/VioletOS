@@ -1,6 +1,6 @@
 # Pixel 9 (tokay)
 
-Experimental. Not a supported handset. Today this directory holds one thing: a **probe loader** that boots from `fastboot boot`, reports what the bootloader hands over, and resets. It has run in QEMU only; **it has never run on a Pixel 9.** The plan and the work packages are in [docs/pixel9](../../docs/pixel9/README.md).
+Experimental. Not a supported handset. Today this directory holds one thing: a **probe loader** that boots from `fastboot boot`, reports what the bootloader hands over, and resets. It runs in QEMU. On the handset its boot image is accepted, but it is **not yet shown that the code executes there** and no log has been read back; see [findings](../../docs/pixel9/findings.md). The plan and the work packages are in [docs/pixel9](../../docs/pixel9/README.md).
 
 ## Build
 
@@ -11,7 +11,9 @@ python3 targets/pixel-9/build.py            # build/sel4/tokay/boot.img, for the
 python3 targets/pixel-9/build.py --qemu     # build/sel4/tokay/Image-qemu, for the smoke run
 ```
 
-The build refuses an image that carries relocations, since the bootloader chooses the load address.
+The build refuses an image that carries relocations, since the bootloader chooses the load address. The boot image is padded to the 64 MiB partition size and ends in an unsigned verified-boot footer: without one the bootloader returns to Fastboot without running the kernel, even unlocked.
+
+`--entry-hold` and `--stop-after N` build variants that wait ten seconds at a chosen point and reset, for finding by timing where a trial dies. Time them from USB enumeration (`ioreg -p IOUSB`), not by sending another Fastboot command.
 
 ## What the probe does
 
@@ -37,7 +39,7 @@ Requires an unlocked bootloader; unlocking erases the phone. Slot `a` of the uni
 ```sh
 fastboot getvar product            # must say tokay
 fastboot boot build/sel4/tokay/boot.img
-# the phone resets by itself; once Android is back:
+# the phone resets by itself and boots Android (not Fastboot); once it is back:
 adb bugreport tokay-probe.zip
 ```
 
@@ -67,4 +69,4 @@ cc -std=c11 -Wall -Wextra -Werror -O2 targets/pixel-9/test_loader.c -o /tmp/toka
 
 ## Handset record
 
-Nothing yet. The read-only measurements taken from stock Android are in [docs/pixel9-bringup.md](../../docs/pixel9-bringup.md#measured-on-a-handset-december-23-2026).
+Trials so far, the bootloader's log and what they showed are in [docs/pixel9/findings.md](../../docs/pixel9/findings.md); the bootloader log itself is in [logs](logs/bootloader-dmesg-2026-12-23.txt). [fetch_stock.py](fetch_stock.py) fetches single files from Google's factory image for comparison. The read-only measurements taken from stock Android are in [docs/pixel9-bringup.md](../../docs/pixel9-bringup.md#measured-on-a-handset-december-23-2026).
