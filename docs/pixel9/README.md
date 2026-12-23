@@ -25,7 +25,7 @@ Read this page, the plan's two hardware tables, and [AGENTS.md](../../AGENTS.md)
 | 2.1 | seL4 `tokay` platform and kernel build | host | none | done |
 | 2.2 | Kernel console (Exynos UART, ramoops fallback) | host | 2.1 | done |
 | 2.3 | First seL4 boot on the handset, one core | **person** | 1.3, 1.4, 2.2 | blocked |
-| 3.1 | Board-neutral Supervisor hooks (rename, no behaviour change) | host | none | open |
+| 3.1 | Board-neutral Supervisor hooks (rename, no behaviour change) | host | none | done |
 | 3.2 | `targets/board/tokay.json` and its checks | host, needs probe data to finish | 2.1 | open |
 | 3.3 | 720 × 1600 to 1080 × 2400 scaler with host test | host | none | open |
 | 3.4 | `tokay_supervisor.h`: memory, device windows, display map | needs probe data | 1.3, 3.1, 3.2 | blocked |
@@ -40,7 +40,7 @@ Read this page, the plan's two hardware tables, and [AGENTS.md](../../AGENTS.md)
 | 6.1 | Tests, README, `make pixel9` | host | all of the above | open |
 | 6.2 | Eight cores | host, then person | 2.3 | blocked |
 
-Packages with no dependency between them can run in parallel: today that is 3.1, 3.3, 4.1, 4.2 and 5.1.
+Packages with no dependency between them can run in parallel: today that is 3.3, 4.1, 4.2 and 5.1.
 
 ## Rules for every package
 

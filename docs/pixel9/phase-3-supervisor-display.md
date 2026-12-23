@@ -23,6 +23,16 @@ Background an agent needs first:
 
 **Conflict warning:** this is the only package that edits `supervisor.c` broadly, and main changes that file daily. Keep it short-lived: rebase on the integration branch immediately before finishing.
 
+### Result, December 23, 2026
+
+Done. `VIOLET_BOARD_HOOKS` now covers the true board calls: `board_wire_devices`, `board_map_devices`, `board_open_memory`, `board_camera_frame`, `board_display_map`, `board_usb_start`, `board_usb_stop`, `board_on_stop`, `board_fp_attach` and `board_watchdog_tick`. `fogona_config.h` supplies the early constants and stop hook before `memory.h`; `fogona_supervisor.h` keeps the device implementation and maps the remaining names. `BOARD_NET_EXTENT`, `BOARD_OPEN_TIMER_IRQ`, `BOARD_TOUCH_GIC_IRQ` and `BOARD_TOUCH_RING_VA` replace board-specific values without changing them.
+
+The remaining 26 `VIOLET_FOGONA` conditional lines are deliberate: QEMU/Moto exclusions; MDSS/open-surface mappings and frame interrupts; display/touch wake and injection state; extra process-manager memory; GPU interrupt setup; modem start; release/dismantle handling; and Fogona health, start-mask and OTA bookkeeping. No direct `fogona_*` call remains at a board hook site.
+
+`cap_verify` now reads the early config and recognizes `board_*` calls. All 22 of its tests pass, all six theorems pass, and `fogona.cdl` is regenerated. The full integration run exits successfully on both page sizes with 699 passed and 2 ignored; the watchdog source assertion now checks `board_watchdog_tick()` in the same required position.
+
+A byte-identical Fogona `root.bin` comparison was **not** possible: the required 81,076-byte touchscreen firmware and its expected SHA-256 are absent. No substitute was used. The local test loop also needs native-arm64 tools on this Mac; `arch -arm64 /bin/bash` was required to prevent an Intel Bash from producing x86_64 objects.
+
 ## 3.2 Board description (host; finish after 1.3)
 
 **Build:** `targets/board/tokay.json`, following `qemu64.json` (the smallest) and `xt2163dl.json` (a real handset). Read [targets/board/README.md](../../targets/board/README.md) for what the validator enforces.

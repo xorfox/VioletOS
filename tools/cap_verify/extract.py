@@ -1039,6 +1039,7 @@ class FogonaExtractor:
             if fogona_header_path
             else self.repo_root / "targets/moto-g-play-2024/fogona_supervisor.h"
         )
+        self.fogona_config_path = self.repo_root / "targets/moto-g-play-2024/fogona_config.h"
         self.timekeeper_thread_path = self.repo_root / "system/supervisor/timekeeper_thread.h"
         self.timekeeper_hdr_path = self.repo_root / "platform/sel4/include/timekeeper.h"
         self.tasks_hdr_path = self.repo_root / "platform/sel4/include/tasks.h"
@@ -1115,6 +1116,7 @@ class FogonaExtractor:
             ("timekeeper.h", self.timekeeper_hdr_path),
             ("gpu_handoff.h", self.gpu_handoff_path),
             ("wlan/memory.h", self.wlan_mem_path),
+            ("fogona_config.h", self.fogona_config_path),
             ("supervisor.c", self.supervisor_path),
             ("timekeeper_thread.h", self.timekeeper_thread_path),
             ("fogona_supervisor.h", self.fogona_header_path),
@@ -2429,7 +2431,7 @@ class FogonaExtractor:
             )
             return
 
-        if fn == "fogona_fp_attach" and len(args) == 2:
+        if fn in ("fogona_fp_attach", "board_fp_attach") and len(args) == 2:
             st = self._resolve_cap_handle(args[0], locals_int, locals_cap, locals_task)
             cmd = self._resolve_cap_handle(args[1], locals_int, locals_cap, locals_task)
             if st is not None and cmd is not None:
@@ -2463,19 +2465,19 @@ class FogonaExtractor:
             self._run_camera_frames()
             return
 
-        if fn == "fogona_wire_devices":
+        if fn in ("fogona_wire_devices", "board_wire_devices"):
             self._run_fogona_wire_devices()
             return
 
-        if fn == "fogona_map_devices":
+        if fn in ("fogona_map_devices", "board_map_devices"):
             self._run_fogona_map_devices()
             return
 
-        if fn == "fogona_open_memory":
+        if fn in ("fogona_open_memory", "board_open_memory"):
             self._run_fogona_open_memory()
             return
 
-        if fn == "fogona_display_map":
+        if fn in ("fogona_display_map", "board_display_map"):
             self._run_fogona_display_map()
             return
 

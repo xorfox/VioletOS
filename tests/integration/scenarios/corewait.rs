@@ -217,7 +217,7 @@ fn fogona_resets_a_start_that_stops_or_a_trial_that_never_becomes_healthy() {
     // and Storage says "trial" before its long work, in the agreed word.
     let sup = std::fs::read_to_string("system/supervisor/supervisor.c").unwrap();
     let check = &sup[sup.find("      if (!badge) {").unwrap()..];
-    assert!(check.find("fogona_watchdog_tick();").unwrap() < check.find("stalled(limit)").unwrap());
+    assert!(check.find("board_watchdog_tick();").unwrap() < check.find("stalled(limit)").unwrap());
     let storage = std::fs::read_to_string("services/storage/storage.rs").unwrap();
     let task = &storage[storage.find("pub extern \"C\" fn storage_task()").unwrap()..];
     let says = task.find("READY_PAGE.add(7).write_volatile(ON_TRIAL)").unwrap();

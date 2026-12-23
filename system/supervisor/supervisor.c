@@ -1,5 +1,10 @@
 // Initial task. Child images have independent code, data, stack and CSpaces.
 // Only this process holds untyped memory, child TCBs and their address spaces.
+#if defined(VIOLET_FOGONA)
+#include "../../targets/moto-g-play-2024/fogona_config.h"
+#elif defined(VIOLET_TOKAY)
+#include "../../targets/pixel-9/tokay_config.h"
+#endif
 #include "../../platform/sel4/board/memory.h"
 #include "tasks.h"
 #include "mcs.h"
@@ -138,8 +143,8 @@ _Static_assert(PM_SLOT_TABLES != FAULT_SLOT && PM_SLOT_KERNEL2 != FAULT_SLOT &&
 // the 32-bit Open Runtime keeps its sockets itself and its catalog has no bridge.
 // The open apps' socket region (runtime/open/net.rs): wider rings on the
 // AArch64 handsets (see where they are mapped; fogona_supervisor.h's rows).
-#ifdef VIOLET_FOGONA
-#define NET_EXTENT 0xa43000u
+#ifdef BOARD_NET_EXTENT
+#define NET_EXTENT BOARD_NET_EXTENT
 #elif defined(VIOLET_MOTO) && VM_AARCH64
 #define NET_EXTENT 0x24d000u
 #else
@@ -253,8 +258,8 @@ enum { OPEN_RUNTIME_BADGE = 9, OPEN_STACK_TOP = 0x02c00000,
        OPEN_SLOT_DISPLAY = 14,
        // The Open Runtime's priority while it waits for events (it starts at the
        // 100 every process runs at), and the badge its timer signals with.
-#ifdef VIOLET_FOGONA
-       OPEN_EVENT_PRIORITY = 150, OPEN_TIMER_BADGE = 1u << 27, OPEN_TIMER_IRQ = 18 };
+#ifdef BOARD_OPEN_TIMER_IRQ
+       OPEN_EVENT_PRIORITY = 150, OPEN_TIMER_BADGE = 1u << 27, OPEN_TIMER_IRQ = BOARD_OPEN_TIMER_IRQ };
 #else
        OPEN_EVENT_PRIORITY = 150, OPEN_TIMER_BADGE = 1u << 27, OPEN_TIMER_IRQ = 30 };
 #endif
@@ -303,8 +308,8 @@ enum { TOUCH_RING_VA = 0x0970a000, TOUCH_HEARTBEAT = 1023 };
 static volatile unsigned *touch_heartbeat;
 static unsigned heartbeat;
 #endif
-#ifdef VIOLET_FOGONA
-enum { TOUCH_GIC_IRQ = 259, TOUCH_INJECT_BADGE = 1u << 21, TOUCH_EVENT_PRIORITY = 151 };
+#ifdef BOARD_TOUCH_GIC_IRQ
+enum { TOUCH_GIC_IRQ = BOARD_TOUCH_GIC_IRQ, TOUCH_INJECT_BADGE = 1u << 21, TOUCH_EVENT_PRIORITY = 151 };
 #elif defined(VIOLET_QEMU) && !defined(VIOLET_FOGONA) && VM_AARCH64 && !defined(VIOLET_TEST_ISOLATION)
 enum { TOUCH_GIC_IRQ = 33, TOUCH_EVENT_PRIORITY = 151, TOUCH_RING_VA = 0x0c0e0000 };
 #else
@@ -1813,8 +1818,8 @@ static void open_runtime(void) {
   // The mark in word 0 tells Touch its capabilities are in place.
   if (procs[TOUCH].package) {
     unsigned ring = create(ram, seL4_ARM_SmallPageObject);
-#ifdef VIOLET_FOGONA
-    unsigned touch_ring_va = FG_VA_TOUCH_RING;
+#ifdef BOARD_TOUCH_RING_VA
+    unsigned touch_ring_va = BOARD_TOUCH_RING_VA;
 #else
     unsigned touch_ring_va = TOUCH_RING_VA;
 #endif
@@ -1906,8 +1911,8 @@ static void open_runtime(void) {
   seL4_CPtr own_kernel = spare_ram(seL4_UntypedObject, OPEN_OWN_KERNEL_BITS);
   if (own_kernel) give_open(OPEN_SLOT_KERNEL, own_kernel);
 #ifdef VIOLET_QEMU
-#ifdef VIOLET_FOGONA
-  fogona_open_memory(t);
+#ifdef VIOLET_BOARD_HOOKS
+  board_open_memory(t);
 #else
   // The image QEMU loads at 0x4a000000, read-only at 0x10000000, then the pool.
   mapping = t;
@@ -2129,8 +2134,8 @@ static void camera_frames(void) {
     // Guest RAM the kernel does not manage, after the open-app pool (and
     // below the framebuffer), so the 64 MiB the kernel has stay for objects.
 #if VM_AARCH64
-#ifdef VIOLET_FOGONA
-    fogona_camera_frame(off, frame_va, CAMERA_FRAME_BITS, &frame);
+#ifdef VIOLET_BOARD_HOOKS
+    board_camera_frame(off, frame_va, CAMERA_FRAME_BITS, &frame);
     attrs = seL4_ARM_PageCacheable | seL4_ARM_ExecuteNever;
 #else
     seL4_Word frame_pa = 0x78000000u + off;
@@ -2212,8 +2217,8 @@ static void wire(void) {
   root_reply = create(ram, seL4_ReplyObject);
 #endif
 #ifdef VIOLET_QEMU
-#ifdef VIOLET_FOGONA
-  fogona_wire_devices();
+#ifdef VIOLET_BOARD_HOOKS
+  board_wire_devices();
 #else
   // Device untypeds must be consumed in ascending physical address order.
   for (unsigned i = 0; i < sizeof(devices) / sizeof(*devices); i++) {
@@ -2534,8 +2539,8 @@ static void wire(void) {
       map_shared(state_frame, &procs[OPEN_RT].task, OPEN_FP_STATE_VA, seL4_CanRead);
     if (procs[DISPLAY].task.pd)
       map_shared(state_frame, &procs[DISPLAY].task, DISPLAY_FP_STATE_VA, seL4_CanRead);
-#ifdef VIOLET_FOGONA
-    fogona_fp_attach(state_frame, cmd_frame);
+#ifdef VIOLET_BOARD_HOOKS
+    board_fp_attach(state_frame, cmd_frame);
 #endif
     if (procs[STORAGE].task.pd) {
       grant(&procs[FINGERPRINT].task, FP_SLOT_STORAGE, procs[STORAGE].ep, FINGERPRINT, false);
@@ -2581,9 +2586,11 @@ static void wire(void) {
   grant(&procs[PACKAGES].task, 7, life, PACKAGES, false);
   grant(&procs[RUNTIME].task, 7, life, RUNTIME, false);
 #ifdef VIOLET_QEMU
+#ifdef VIOLET_BOARD_HOOKS
+  board_map_devices();
 #ifdef VIOLET_FOGONA
-  fogona_map_devices();
   fg_mdss_frame_irq();
+#endif
 #else
   for (unsigned i = 0; i < sizeof(devices) / sizeof(*devices); i++) {
     struct device_page d = devices[i];
@@ -2986,8 +2993,8 @@ static void wire(void) {
   }
   first = 65536;
 #endif
-#ifdef VIOLET_FOGONA
-  fogona_display_map();
+#ifdef VIOLET_BOARD_HOOKS
+  board_display_map();
 #else
   device_attrs = seL4_ARM_PageCacheable;
   for (unsigned off = first; off < 720 * 1600 * 4; off += 65536)
@@ -3000,8 +3007,8 @@ static void wire(void) {
 #endif
 }
 static void dismantle(void) {
-#ifdef VIOLET_FOGONA
-  fogona_usb_stop();
+#ifdef VIOLET_BOARD_HOOKS
+  board_usb_stop();
 #endif
   timekeeper_stop();
 #if defined(VIOLET_MOTO) && VM_AARCH64
@@ -3704,8 +3711,10 @@ void root_main(seL4_BootInfo *bi) {
 #if defined(VIOLET_MOTO) && VM_AARCH64
     watch_map();
 #endif
+#ifdef VIOLET_BOARD_HOOKS
+    board_usb_start();
+#endif
 #ifdef VIOLET_FOGONA
-    fogona_usb_start();
 #ifdef FOGONA_WLAN_LOADER
     fogona_start_modem();
 #endif
@@ -3769,8 +3778,8 @@ void root_main(seL4_BootInfo *bi) {
       }
 #endif
       if (!badge) {
-#ifdef VIOLET_FOGONA
-        fogona_watchdog_tick();
+#ifdef VIOLET_BOARD_HOOKS
+        board_watchdog_tick();
 #endif
 #ifdef VIOLET_MOTO
         // Never 0, which Touch reads as no heartbeat at all.

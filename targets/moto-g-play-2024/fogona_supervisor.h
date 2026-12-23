@@ -3,6 +3,17 @@
 #include "gpu_handoff.h"
 #include "usb_schedule.h"
 #include "usb_access.h"
+/* Board-neutral names used by supervisor.c. fogona_config.h supplies the
+ * early constants and board_on_stop before platform/sel4/board/memory.h. */
+#define board_wire_devices fogona_wire_devices
+#define board_map_devices fogona_map_devices
+#define board_open_memory fogona_open_memory
+#define board_camera_frame fogona_camera_frame
+#define board_display_map fogona_display_map
+#define board_usb_start fogona_usb_start
+#define board_usb_stop fogona_usb_stop
+#define board_fp_attach fogona_fp_attach
+#define board_watchdog_tick fogona_watchdog_tick
 #ifdef FOGONA_WLAN_LOADER
 #include "wlan/memory.h"
 #ifdef FOGONA_WLAN_LOADER
