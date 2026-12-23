@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Build the pinned seL4 17.0.0 kernel for the Pixel 9 (tokay).
+
+    python3 targets/pixel-9/kernel.py [--cores 1] [--out DIR]
+
+This is a host kernel build only; it does not package or boot a handset image.
+The source is cached by the pinned archive and ordered patch contents.
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import hashlib
+import importlib.util
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+if str(REPO / "tools") not in sys.path:
+    sys.path.insert(0, str(REPO / "tools"))
+import violet_toolchain as tc  # noqa: E402
+
+
+def module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    loaded = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loaded)
+    return loaded
+
+
+def cmake_cache_matches(cache, expected):
+    """Return True if CMakeCache.txt exists and every watched option matches."""
+    if not cache.is_file():
+        return False
+    text = cache.read_text()
+    for key, value in expected.items():
+        match = re.search(rf"^{re.escape(key)}:[^=]*=(.*)$", text, re.M)
+        if not match or match.group(1).strip() != value:
+            return False
+    return True
+
+
+def kernel_source(parent, out):
+    """Fetch and patch seL4, publishing only a completely patched source tree."""
+    patch_paths = (
+        REPO / "kernel/sel4/aarch64/linux-svc.patch",
+        REPO / "kernel/sel4/aarch64/ellis-timer.patch",
+        HERE / "tokay.patch",
+    )
+    patches = [path.read_bytes() for path in patch_paths]
+    key = hashlib.sha256(parent.KERNEL[2].encode("ascii"))
+    for patch in patches:
+        key.update(hashlib.sha256(patch).digest())
+    cache = out / f"sel4-{key.hexdigest()}"
+    cache.mkdir(parents=True, exist_ok=True)
+    src = cache / "upstream"
+    with (cache / "source.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not src.is_dir():
+            with tempfile.TemporaryDirectory(dir=cache) as staging:
+                fresh = Path(staging) / "upstream"
+                parent.source(parent.KERNEL, fresh)
+                git_env = {**os.environ, "GIT_CEILING_DIRECTORIES": staging}
+                for patch in patches:
+                    subprocess.run(["git", "apply"], input=patch, cwd=fresh, env=git_env, check=True)
+                fresh.rename(src)
+    return src
+
+
+def build_kernel(out: Path, cores: int = 1) -> Path:
+    """Build tokay's kernel. Return the CMake build directory containing kernel.elf."""
+    if not 1 <= cores <= 8:
+        raise ValueError("tokay has eight cores; --cores must be between 1 and 8")
+    out = out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    parent = module("violet_kernel_build", REPO / "kernel/sel4/build.py")
+    clang_bin = tc.find_llvm_bin("clang", repo=REPO)
+    if clang_bin is None:
+        sys.exit("Install the hermetic toolchain or set ANDROID_NDK_HOME to the Android NDK directory.")
+    py = parent._kernel_python()
+    env = os.environ.copy()
+    cmake_bin = tc.find_cmake(repo=REPO, env=env)
+    ninja_bin = tc.find_ninja(repo=REPO, env=env)
+    tool_dirs = [str(p.parent) for p in (py, clang_bin, cmake_bin, ninja_bin) if p is not None]
+    env.update(
+        PATH=os.pathsep.join([*dict.fromkeys(tool_dirs), env.get("PATH", "")]),
+        CMAKE_POLICY_VERSION_MINIMUM="3.5",
+    )
+    src = kernel_source(parent, out)
+
+    plat = src / "src/plat/tokay"
+    plat.mkdir(parents=True, exist_ok=True)
+    parent.update(plat / "board.dts", (HERE / "board.dts").read_bytes())
+    parent.update(plat / "config.cmake", (HERE / "config.cmake").read_bytes())
+    parent.update(
+        src / "include/arch/arm/arch/object/ellis_timer.h",
+        (REPO / "kernel/sel4/aarch64/ellis_timer.h").read_bytes(),
+    )
+    constants = Path("sel4/plat/api/constants.h")
+    headers = src / "libsel4/sel4_plat_include"
+    (headers / "tokay" / constants).parent.mkdir(parents=True, exist_ok=True)
+    parent.update(headers / "tokay" / constants, (headers / "imx8mm-evk" / constants).read_bytes())
+
+    kernel = src.parent / "kernel"
+    kernel_options = {
+        "KernelPlatform": "tokay",
+        "KernelSel4Arch": "aarch64",
+        "KernelIsMCS": "OFF",
+        "KernelPrinting": "ON",
+        "KernelDebugBuild": "OFF",
+        "KernelVerificationBuild": "OFF",
+        "KernelIRQReporting": "ON",
+        "KernelColourPrinting": "OFF",
+        "KernelArmExportVCNTUser": "ON",
+        "KernelArmExportPTMRUser": "OFF",
+        "KernelAllowSMCCalls": "ON",
+        "KernelMaxNumNodes": str(cores),
+        "KernelRootCNodeSizeBits": "16",
+        "KernelArmHypervisorSupport": "OFF",
+    }
+    watched = {key: kernel_options[key] for key in (
+        "KernelPlatform", "KernelSel4Arch", "KernelMaxNumNodes", "KernelDebugBuild",
+        "KernelPrinting", "KernelIRQReporting", "KernelColourPrinting",
+    )}
+    if kernel.joinpath("CMakeCache.txt").is_file() and not cmake_cache_matches(kernel / "CMakeCache.txt", watched):
+        shutil.rmtree(kernel)
+    subprocess.run(
+        [
+            str(cmake_bin or "cmake"), "-GNinja", "-S", src, "-B", kernel,
+            "-DCMAKE_TOOLCHAIN_FILE=" + str(src / "llvm.cmake"),
+            "-DTRIPLE=aarch64-none-elf",
+            "-DPYTHON3=" + str(py),
+            *[f"-D{key}={value}" for key, value in kernel_options.items()],
+        ],
+        env=env,
+        check=True,
+    )
+    generated = [
+        "include/sel4/" + name for name in ("shared_types_gen.h", "syscall.h", "invocation.h")
+    ] + [
+        "include/interfaces/sel4_client.h",
+        "arch_include/arm/sel4/arch/invocation.h",
+        "sel4_arch_include/aarch64/sel4/sel4_arch/invocation.h",
+        "sel4_arch_include/aarch64/sel4/sel4_arch/types_gen.h",
+    ]
+    subprocess.run(
+        [str(ninja_bin or "ninja"), "-C", kernel, "kernel.elf", *["libsel4/" + name for name in generated]],
+        env=env,
+        check=True,
+    )
+
+    devices = (kernel / "gen_headers/plat/machine/devices_gen.h").read_text()
+    frames = {int(pa, 16) for pa in re.findall(r"\.paddr = (0x[0-9a-fA-F]+),", devices)}
+    for address in (0x10400000, 0x10440000, 0x10870000):
+        if address not in frames:
+            sys.exit(f"Tokay kernel is missing its {address:#x} device mapping")
+    elf = kernel / "kernel.elf"
+    print(f"tokay: built {elf} ({elf.stat().st_size:,} bytes, cores {cores})")
+    print(f"tokay: sha256 {hashlib.sha256(elf.read_bytes()).hexdigest()}")
+    return kernel
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--cores", type=int, default=1)
+    parser.add_argument("--out", type=Path, default=REPO / "build/sel4/tokay")
+    args = parser.parse_args()
+    build_kernel(args.out, args.cores)
+
+
+if __name__ == "__main__":
+    main()

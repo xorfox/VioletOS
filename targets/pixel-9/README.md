@@ -15,6 +15,10 @@ The build refuses an image that carries relocations, since the bootloader choose
 
 `--entry-hold` and `--stop-after N` build variants that wait ten seconds at a chosen point and reset, for finding by timing where a trial dies. Time them from USB enumeration (`ioreg -p IOUSB`), not by sending another Fastboot command.
 
+## seL4 kernel
+
+`python3 targets/pixel-9/kernel.py` builds the pinned seL4 17.0.0 kernel for `tokay` on one core (use `--cores N` for up to eight). It needs the Android NDK, CMake, Ninja and `make setup`'s Python environment, and writes `build/sel4/tokay/sel4-*/kernel/kernel.elf`. This is a host kernel build, not yet a bootable handset package. The generated GIC and UART mappings and a byte-identical clean rebuild are recorded in [the Phase 2 result](../../docs/pixel9/phase-2-kernel.md#result-december-23-2026).
+
 ## What the probe does
 
 In order, logging each step before it happens:

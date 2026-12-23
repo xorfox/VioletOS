@@ -32,6 +32,14 @@ Files: `targets/pixel-9/config.cmake`, `targets/pixel-9/board.dts`, `targets/pix
 
 **Done when:** `python3 targets/pixel-9/kernel.py` builds on a clean checkout and the hand-off lists the kernel options that differ from fogona's and why.
 
+### Result, December 23, 2026
+
+Done. `dtc` accepts [board.dts](../../targets/pixel-9/board.dts), and `python3 targets/pixel-9/kernel.py` builds a 199,992-byte `kernel.elf` with SHA-256 `582cfa9d939000385f446aad45bfd16ff8ace3f4c395bcb5e68eb6c51237c7be`. A second build with `--out build/sel4/tokay-repro` is byte-for-byte identical. The generated `devices_gen.h` names `PHYS_BASE_RAW 0xa0000000`, the GIC distributor at `0x10400000`, its redistributor at `0x10440000`, and the UART at `0x10870000`. The kernel has not run on the handset.
+
+The CMake options match fogona's except for the board identity and one-core default. The important board differences are the 24.576 MHz timer (fogona 19.2 MHz), GIC addresses and ranges, eight MPIDR values `0x000` through `0x700`, Exynos UART instead of fogona's RAM console, and provisional 256 MiB at `0xa0000000`. MCS is off, so no `CLK_MAGIC` or `CLK_SHIFT` is needed. [tokay.patch](../../targets/pixel-9/tokay.patch) only adds Pixel's `samsung,exynos-uart` compatible string to the existing Exynos driver and hardware map; it does not take fogona's reset, timeout or GIC changes.
+
+seL4 17 offers no ARMv9.2 CPU. `KernelArmCortexA53` restricts generated code to the older ARMv8 subset, which is backward-compatible with these cores; the build shows no A53-specific runtime workaround. It also selects PA40 and VIPT instruction-cache behavior. Those hardware assumptions, not the instruction-set compatibility, remain unconfirmed until the probe reports `ID_AA64MMFR0` and cache state. `KernelArchArmV8a`, `KernelArmGicV3`, `KernelEllisTimerGrant`, `KernelAllowSMCCalls` and printing are on; hypervisor support and userspace physical-timer access are off, matching fogona.
+
 ## 2.2 Kernel console (host)
 
 Two outputs, because the UART may be unusable on a retail unit:
