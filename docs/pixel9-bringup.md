@@ -1,6 +1,6 @@
 # Pixel 9 bring-up plan: first milestone
 
-Draft, December 23, 2026. No VioletOS code has been run on a Pixel 9; the "Measured on a handset" section is read-only data from one stock phone. Hardware facts marked **(DT)** were read from Google's published kernel device trees; everything marked **(verify)** is an assumption that Phase 0 must confirm on a handset.
+Draft, December 23, 2026, updated after the first RAM trials. The Pixel 9 has executed the probe loader's raw arm64 entry code, proven by the entry-hold/control timing in [findings](pixel9/findings.md); the full probe's report has not been retrieved. The "Measured on a handset" section is read-only data from one stock phone. Hardware facts marked **(DT)** were read from Google's published kernel device trees; everything marked **(verify)** is an assumption that Phase 0 must confirm on a handset.
 
 ## Milestone
 
@@ -36,6 +36,8 @@ Source: `kernel/devices/google/zumapro` and `kernel/devices/google/caimito` on a
 | Entry state | EL2 (the stock kernel runs protected KVM, confirmed on the handset), x0 = FDT | EL2 measured indirectly; x0 verify |
 | Bootloader framebuffer | Not described in the published device trees | verify |
 | Serial access | USB-C SBU debug cable; off by default on the retail unit measured | verify |
+
+Update, December 23, 2026: the [extracted stock tree](pixel9/stock-device-tree.md) gives the exact fixed reservations, including a 32 MiB ABL region and additional logging and DMA ranges not in this summary table. Its memory node is only a 2 GiB placeholder, and it has no framebuffer node; the live FDT is still required.
 
 ## Measured on a handset (December 23, 2026)
 
@@ -117,7 +119,7 @@ For this milestone the system keeps its 720 × 1600 surfaces and the board's dis
 
 Needs an unlocked, non-carrier Pixel 9 and, ideally, a debug serial cable. Each item decides a later design choice.
 
-**Prerequisite on the test handset:** its bootloader is locked. Every remaining item below needs it unlocked, and unlocking factory-resets the phone. The unit permits it (`get_unlock_ability: 1`). Back up the phone and repair slot `a` first.
+**Prerequisite on the test handset:** the bootloader is now unlocked; unlocking factory-reset it. Slot `a` remains unbootable, so trials remain RAM-only. Android is at its setup wizard and ADB shell/bugreport access is unavailable until setup and USB debugging are completed. See [findings](pixel9/findings.md) for the current state and manual Fastboot sequence.
 
 | Question | How to answer | Why it matters |
 | --- | --- | --- |

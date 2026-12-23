@@ -1,0 +1,57 @@
+fdt: totalsize 0x83aa0 version 17
+fdt: /model "ZUMA PRO TOKAY MP board based on ZUMA PRO"
+fdt: /compatible "google,ZUMA PRO TOKAY", "google,ZUMA PRO"
+fdt: reserved ect_binary [0x90000000 +0x60000] "exynos,ect_rmem"
+fdt: reserved gsa@90200000 [0x90200000 +0x3ff000] no-map
+fdt: reserved gsa@905FF000 [0x905ff000 +0x1000] no-map
+fdt: reserved gxp_scratchpad@91300000 [0x91300000 +0x60000] no-map
+fdt: reserved iif_wait_table@91360000 [0x91360000 +0x20000] no-map
+fdt: reserved iif_signal_table@91380000 [0x91380000 +0x20000] no-map
+fdt: reserved gxp_secure_data@91400000 [0x91400000 +0x900000] no-map
+fdt: reserved gxp_fw@91D00000 [0x91d00000 +0x300000] no-map
+fdt: reserved gxp_mcu_fw@92000000 [0x92000000 +0x400000] no-map
+fdt: reserved tpu_fw@93000000 [0x93000000 +0x1000000] no-map
+fdt: reserved aoc@94000000 [0x94000000 +0x3000000] no-map
+fdt: reserved abl@f8800000 [0xf8800000 +0x2000000] no-map
+fdt: reserved dss_log_reserved@fd3f0000 [0xfd3f0000 +0xe000] no-map
+fdt: reserved debug_kinfo_reserved@fd3fe000 [0xfd3fe000 +0x1000] no-map
+fdt: reserved ramoops_mem@fd3ff000 [0xfd3ff000 +0x400000] "ramoops"
+fdt: ramoops ramoops_mem@fd3ff000 [0xfd3ff000 +0x400000] console-size 0x200000 record-size 0x0 ecc-size 0x0
+fdt: reserved bldr_log_reserved@fd800000 [0xfd800000 +0x100000] no-map
+fdt: reserved cp_rmem [0xea400000 +0xc00000] "exynos,modem_if"
+fdt: reserved cp_msi_rmem [0xf6200000 +0x1000] "exynos,modem_if"
+fdt: reserved cp_rmem_1 [0xe8000000 +0x2000000] "exynos,modem_if"
+fdt: reserved cp_aoc_rmem [0x197fd000 +0x3000] "exynos,modem_if"
+fdt: reserved header [0xd8100000 +0x10000] no-map
+fdt: reserved log_kevents [0xd8110000 +0x700000] no-map
+fdt: reserved log_bcm [0xdd610000 +0x400000] no-map
+fdt: reserved log_s2d [0xd8810000 +0x1800000] no-map
+fdt: reserved log_array_reset [0xda010000 +0xa00000] no-map
+fdt: reserved log_array_panic [0xdaa10000 +0xa00000] no-map
+fdt: reserved log_slcdump [0xdb410000 +0x1100000] no-map
+fdt: reserved log_preslcdump [0xdc510000 +0x1100000] no-map
+fdt: reserved log_itmon [0xdda10000 +0x10000] no-map
+fdt: reserved log_s2d_extract [0xdda20000 +0x600000] no-map
+fdt: reserved seclog_mem [0xc3000000 +0x90000] "exynos,seclog"
+fdt: reserved xhci_dma_buffer@17BB5000 [0x17bb5000 +0xb000] no-map "xhci-dma-pool"
+fdt: reserved xhci_dma@17BC0000 [0x17bc0000 +0x40000] no-map "xhci-dma-pool"
+fdt: reserved xhci_dma_dram@97000000 [0x97000000 +0x400000] no-map "xhci-dma-pool"
+fdt: reserved vstream reg <none> reusable "shared-dma-pool"
+fdt: reserved vframe reg <none> reusable "shared-dma-pool"
+fdt: reserved vscaler reg <none> reusable "shared-dma-pool"
+fdt: reserved tui reg <none>
+fdt: reserved gcma_camera reg <none>
+fdt: reserved faceauth_dsp reg <none>
+fdt: reserved faceauth_tpu reg <none>
+fdt: reserved famodel reg <none>
+fdt: reserved faimg reg <none> reusable "shared-dma-pool"
+fdt: reserved farawimg reg <none>
+fdt: reserved faeval reg <none>
+fdt: reserved faprev reg <none> reusable "shared-dma-pool"
+fdt: reserved mfc_fw reg <none>
+fdt: reserved dpado-rmem reg <none> "exynos,dp_ado_rmem"
+fdt: memory memory@80000000 [0x80000000 +0x80000000]
+fdt: chosen bootargs "earlycon=exynos4210,mmio32,0x10870000 console=ttySAC0,115200n8 root=/dev/ram0 rw clocksource=arch_sys_counter androidboot.hardware=zuma androidboot.hardware.platform=zuma androidboot.debug_level=0x4948 clk_ignore_unused loop.max_part=7 loop.hw_queue_depth=31 coherent_pool=4M firmware_class.path=/vendor/firmware irqaffinity=0 androidboot.slot_suffix=_a androidboot.secure_boot=NONE no_console_suspend softlockup_panic=1 kasan_multi_shot kvm-arm.protected_modules=exynos-pd,pkvm_s2mpu-v9"
+fdt: chosen phandle <0x385>
+fdt: walked 2324 nodes
+fdt: no framebuffer node

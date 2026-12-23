@@ -68,6 +68,18 @@ Checked on December 23, 2026: both runs behaved as described.
 cc -std=c11 -Wall -Wextra -Werror -O2 targets/pixel-9/test_loader.c -o /tmp/tokay-loader && /tmp/tokay-loader
 ```
 
+## Stock device tree
+
+[stock_dt.py](stock_dt.py) extracts the eight vendor-kernel-boot DTBs, applies a selected DTBO overlay with `fdtoverlay`, decompiles the trees with `dtc`, and reports the merged tree through the loader's own `fdt.h` via [report_dt.c](report_dt.c). For the tested handset use vendor tree 0 and overlay 59:
+
+```sh
+python3 targets/pixel-9/stock_dt.py \
+  build/tokay/stock/vendor_kernel_boot.img build/tokay/stock/dtbo.img \
+  --vendor-index 0 --index 59 --out build/tokay/dt
+```
+
+[docs/pixel9/stock-device-tree.md](../../docs/pixel9/stock-device-tree.md) records the input hashes, the 2,324-node result, the 2 GiB placeholder memory node, every fixed reservation, and the absence of a framebuffer node. The full redacted `fdt.h` output is in [logs/stock-fdt-report-2026-12-23.txt](logs/stock-fdt-report-2026-12-23.txt). `python3 targets/pixel-9/test_stock_dt.py` tests malformed synthetic images and repeats the real extraction when the fetched stock files are present.
+
 ## Handset record
 
 December 23, 2026, retail Pixel 9 (`tokay`), factory build `CP4A.261205.008.B2`. Three RAM-only trials were timed from Fastboot's USB disconnect (product `0x4ee0`) to Android's USB enumeration (product `0x4ee7`), using macOS `ioreg`; no partition was written.

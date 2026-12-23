@@ -60,7 +60,7 @@ Verified: QEMU `virt` at EL2 and EL1 (entry, QEMU's own device tree, fault guard
 **Build:**
 
 - Keep the probe as it is, selected by `build.py --probe` (make it the default until 2.3 passes). Add the staging path in a second file, `loader/stage.c`, and a payload file the build generates with `.incbin` for `kernel.elf`, `root.bin` and the initfs, as `link_loader_image` in the fogona builder does.
-- Put the placement arithmetic in a header a host test can include (`loader/layout.h`): given RAM ranges, reservations and the sizes of the three payloads, return their physical addresses or an error. The test must cover overlap with each reserved range in the plan's table and a payload too large for its window.
+- Put the placement arithmetic in a header a host test can include (`loader/layout.h`): given RAM ranges, reservations and the sizes of the three payloads, return their physical addresses or an error. The test must cover overlap with each fixed reserved range in [the stock tree report](stock-device-tree.md#fixed-reservations-for-the-layout-tests), including the ABL region absent from the plan's original table, and a payload too large for its window.
 - Constants until 1.3 answers: kernel RAM 256 MiB at 0xa0000000, root task at +4 MiB (as fogona's `ROOT_PA` is to its base), marked unconfirmed.
 - The loader must refuse to enter the kernel, with a logged reason, if the live device tree's memory or reservations contradict the layout. fogona's loader does the same against its live memory map.
 - Drop from EL2 to EL1 before entering seL4. The kernel is configured for EL1 (see 2.1).
