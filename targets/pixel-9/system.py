@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a complete, RAM-only Pixel 9 VioletOS trial image.
 
-    python3 targets/pixel-9/system.py [--cores 1] [--timeout-sec 60] [--out DIR]
+    python3 targets/pixel-9/system.py [--cores 1] [--timeout-sec 60] [--console ramoops|uart] [--out DIR]
 
 Builds seL4, all components, the Supervisor and /apps, then stages them with
 build.py. No partition is flashed and no display, touch or USB hardware is used.
@@ -41,12 +41,12 @@ def find_rustc(target):
     return str(found)
 
 
-def build(out: Path, timeout_sec: int = 60, cores: int = 1) -> Path:
+def build(out: Path, timeout_sec: int = 60, cores: int = 1, console: str = "ramoops") -> Path:
     if timeout_sec < 0:
         raise ValueError("timeout_sec must not be negative")
     out = out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    kernel = build_kernel(out / "kernel", cores=cores, timeout_sec=timeout_sec)
+    kernel = build_kernel(out / "kernel", cores=cores, timeout_sec=timeout_sec, console=console)
     qemu64 = module("qemu64_image_build", REPO / "targets/qemu64/build.py")
     packages = module("violet_package_build", REPO / "image/packages/build.py")
     stack = module("qemu64_stack_build", REPO / "targets/qemu64/stack.py")
@@ -155,16 +155,17 @@ def build(out: Path, timeout_sec: int = 60, cores: int = 1) -> Path:
         if saved_skip is None:
             os.environ.pop("VIOLET_OPEN_SKIP", None)
     return stage_boot(out, timeout_sec, False, None, None, True,
-                      kernel / "kernel.elf", out / "root.bin", initfs_path)
+                      kernel / "kernel.elf", out / "root.bin", initfs_path, console)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--cores", type=int, default=1)
     parser.add_argument("--timeout-sec", type=int, default=60)
+    parser.add_argument("--console", choices=("ramoops", "uart"), default="ramoops")
     parser.add_argument("--out", type=Path, default=REPO / "build/sel4/tokay-system")
     args = parser.parse_args()
-    build(args.out, args.timeout_sec, args.cores)
+    build(args.out, args.timeout_sec, args.cores, args.console)
 
 
 if __name__ == "__main__":
