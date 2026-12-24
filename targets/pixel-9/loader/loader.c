@@ -23,6 +23,7 @@ int probe_write32(u64 addr, u32 value);
 void read_cpu_state(u64 out[10]);
 u64 read_counter(void);
 void cache_flush(u64 addr, u64 bytes);
+void cache_sync(u64 addr, u64 bytes);
 void psci_reset(void);
 
 // Written by head.S: x0..x3 and the counter at entry; the probe guard.
@@ -105,7 +106,7 @@ void loader_fault(u64 el, u64 esr, u64 elr, u64 far) {
 
 // Read `words` registers at `base + from`, announced first. Rows that are all
 // zero are left out. Returns 0 if the first read faulted (block unreachable).
-static int dump(const char *what, u64 base, u32 from, u32 words) {
+__attribute__((unused)) static int dump(const char *what, u64 base, u32 from, u32 words) {
     out_str("probe: "); out_str(what); out_str(" at "); out_hex(base + from); out_str(" ...\n");
     u32 v;
     if (probe_read32(base + from, &v)) {
@@ -210,11 +211,37 @@ __attribute__((unused)) static void fb_banner(const struct fdt_found *f) {
     out_str("fb: banner painted\n");
 }
 
+#ifdef TOKAY_USB
+static void tokay_usb_poll(void);
+#endif
+
 static void hold(u64 seconds) {
     u64 s[10];
     read_cpu_state(s);
     u64 hz = s[3] ? s[3] : 24576000ul, until = read_counter() + seconds * hz;
-    while (read_counter() < until) {}
+    while (read_counter() < until) {
+#ifdef TOKAY_USB
+        tokay_usb_poll();
+#endif
+    }
+}
+
+static void reset_now(void) {
+#ifdef TOKAY_FASTBOOT_LOG
+    static const char marker[] = "VIOLET ramoops-fallback marker\n";
+    volatile u8 *log = (volatile u8 *)0xfd800000ul;
+    for (u32 i = 0; marker[i]; i++) log[i] = (u8)marker[i];
+    log[sizeof marker - 1] = 0;
+    cache_flush((u64)log, 4096);
+#endif
+#ifdef TOKAY_FASTBOOT_RESET
+    u32 old;
+    if (!probe_read32(0x15460810ul, &old)) out_kv("reboot: mode was ", old);
+    if (!probe_write32(0x15460810ul, 0xfc)) out_str("reboot: wrote mode 0xfc\n");
+    else out_str("reboot: mode write faulted\n");
+#endif
+    if (plog.zone) cache_flush((u64)plog.zone, (u64)plog.cap + PLOG_HEADER);
+    psci_reset();
 }
 
 // Bisecting a trial that resets early, by timing alone: built with
@@ -222,20 +249,27 @@ static void hold(u64 seconds) {
 // reaches checkpoint n. A reset that comes sooner means it died before n.
 #ifdef TOKAY_STOP_AFTER
 static int checkpoints;
+#endif
 static void checkpoint(const char *reached) {
+#ifdef TOKAY_USB
+    tokay_usb_poll();
+#endif
+#ifdef TOKAY_STOP_AFTER
     if (checkpoints++ != TOKAY_STOP_AFTER) return;
     out_str("checkpoint: stopping after "); out_str(reached); out_char('\n');
     hold(10);
-    if (plog.zone) cache_flush((u64)plog.zone, (u64)plog.cap + PLOG_HEADER);
-    psci_reset();
+    reset_now();
     for (;;) __asm__ volatile("wfe");
-}
 #else
-#define checkpoint(reached) ((void)0)
+    (void)reached;
 #endif
+}
 
 #ifdef TOKAY_STAGE
 #include "stage.c"
+#endif
+#ifdef TOKAY_USB
+#include "usb.c"
 #endif
 
 void loader_main(u64 image, u64 image_end) {
@@ -258,6 +292,14 @@ void loader_main(u64 image, u64 image_end) {
         found = fdt_report((const void *)boot_regs[0], 0x01000000u);
     } else {
         out_str("fdt: x0 is not a readable, aligned address\n");
+#ifdef TOKAY_QEMU
+        // QEMU's generic loader sets the PC but not x0. Its virt machine places
+        // the generated FDT at the start of RAM in this configuration.
+        if (!probe_read32(0x40000000ul, &magic)) {
+            out_kv("fdt: QEMU start-of-RAM word ", magic);
+            found = fdt_report((const void *)0x40000000ul, 0x01000000u);
+        }
+#endif
     }
     if (found.ramoops && found.ramoops_addr && found.ramoops_addr != RAMOOPS_DEFAULT) {
         // The published layout puts the console zone first when record-size is 0.
@@ -302,11 +344,22 @@ void loader_main(u64 image, u64 image_end) {
     if (found.fb) fb_banner(&found);
     checkpoint("framebuffer");                             // 12
 
+#ifdef TOKAY_USB
+    out_str("usb: starting read-only DWC3 diagnostics\n");
+    int usb_result = tokay_usb_init(USB_DWC3, S2MPU_HSI0, &plog);
+    if (usb_result) {
+        out_str("usb: initialization stopped at step "); out_dec((u64)-usb_result);
+        out_str("; command error "); out_hex(usb_command_error); out_char('\n');
+    } else {
+        out_str("usb: 1209:0002, request 0x52 returns this log\n");
+    }
+    checkpoint("USB diagnostics");                         // 13
+#endif
+
     out_str("log: "); out_dec(plog.total); out_str(" bytes; holding "); out_dec(TOKAY_HOLD_SEC);
     out_str(" s, then PSCI SYSTEM_RESET\n=== end ===\n");
     hold(TOKAY_HOLD_SEC);
-    if (plog.zone) cache_flush((u64)plog.zone, (u64)plog.cap + PLOG_HEADER);
-    psci_reset();
+    reset_now();
     out_str("reset: PSCI SYSTEM_RESET returned; waiting for the watchdog or a long power press\n");
     for (;;) __asm__ volatile("wfe");
 #endif

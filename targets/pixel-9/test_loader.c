@@ -310,15 +310,25 @@ static void test_layout(void) {
     struct fdt_found found = {0};
     found.ok = 1;
     found.memory_ranges = 1;
+#ifdef TOKAY_QEMU
+    found.memory[0].addr = 0x40000000ul;
+    found.memory[0].size = 0x40000000ul;
+#else
     found.memory[0].addr = 0x80000000ul;
     found.memory[0].size = 0x80000000ul;
+#endif
     found.reserved_ranges = sizeof stock / sizeof stock[0];
     for (uint32_t i = 0; i < found.reserved_ranges; i++) found.reserved[i] = stock[i];
 
     struct tokay_layout layout;
     CHECK(tokay_layout_compute(&found, 0x100000ul, &layout) == TOKAY_LAYOUT_OK);
+#ifdef TOKAY_QEMU
+    CHECK(layout.kernel_base == 0x40000000ul && layout.kernel_end == 0x50000000ul);
+    CHECK(layout.root_pa == 0x40400000ul && layout.initfs_pa == 0x4a000000ul);
+#else
     CHECK(layout.kernel_base == 0xa0000000ul && layout.kernel_end == 0xb0000000ul);
     CHECK(layout.root_pa == 0xa0400000ul && layout.initfs_pa == 0xa0800000ul);
+#endif
 
     // Every stock range, when moved into the provisional window, is refused.
     for (uint32_t i = 0; i < sizeof stock / sizeof stock[0]; i++) {

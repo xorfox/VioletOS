@@ -9,7 +9,10 @@ build/sel4/tokay/Image-qemu, for the smoke run in the README.
 """
 import argparse
 import hashlib
+import json
+import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -87,13 +90,16 @@ def pack_boot_v4(image_bytes, out_path):
 
 
 def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
-          stage=False, kernel=None, root=None, initfs=None, console="ramoops"):
+          stage=False, kernel=None, root=None, initfs=None, console="ramoops",
+          fastboot_reset=False, fastboot_log=False, usb=False):
     out.mkdir(parents=True, exist_ok=True)
-    if stage and qemu:
-        sys.exit("pixel-9: --stage has no QEMU variant")
+    if usb and (qemu or stage):
+        sys.exit("pixel-9: --usb currently supports only the on-handset probe")
     if stage and (root is None or initfs is None):
         sys.exit("pixel-9: --stage needs --root ROOT.bin and --initfs INITFS.cpio")
     if stage and kernel is None:
+        if qemu:
+            sys.exit("pixel-9: --stage --qemu needs the qemu64 --kernel KERNEL.elf")
         from kernel import build_kernel as build_sel4_kernel
         kernel = build_sel4_kernel(out / "kernel-build", console=console, timeout_sec=hold_sec) / "kernel.elf"
     if stage:
@@ -124,6 +130,12 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         flags.append(f"-DTOKAY_STOP_AFTER={stop_after}")
     if stage:
         flags.append("-DTOKAY_STAGE")
+    if fastboot_reset or fastboot_log:
+        flags.append("-DTOKAY_FASTBOOT_RESET")
+    if fastboot_log:
+        flags.append("-DTOKAY_FASTBOOT_LOG")
+    if usb:
+        flags.append("-DTOKAY_USB")
     tag = "-qemu" if qemu else ""
     objects = []
     for source in ("loader/head.S", "loader/loader.c"):
@@ -147,7 +159,18 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
     if "R_AARCH64_" in relocs:
         sys.exit("pixel-9: the loader has dynamic relocations and is not position independent")
     if qemu:
-        print(f"tokay: built {image} ({len(data):,} bytes, extent {extent:#x}) for QEMU")
+        if stage:
+            apps_out = out / "initfs.cpio"
+            if Path(initfs).resolve() != apps_out.resolve():
+                shutil.copyfile(initfs, apps_out)
+            staging = 0x44000000
+            plan = {
+                "board": "qemu64", "image": image.name, "load": staging, "entry": staging,
+                "cores": int(os.environ.get("VIOLET_CORES", "4")),
+            }
+            (out / "qemu64.json").write_text(json.dumps(plan, indent=2) + "\n")
+        print(f"tokay: built {image} ({len(data):,} bytes, extent {extent:#x}) for QEMU"
+              f"{' staged' if stage else ''}")
         return image
     boot = pack_boot_v4(data, out / "boot.img")
     digest = hashlib.sha256(boot.read_bytes()).hexdigest()
@@ -168,9 +191,13 @@ def main():
     p.add_argument("--root", type=Path, help="root-task binary (required with --stage)")
     p.add_argument("--initfs", type=Path, help="initfs CPIO (required with --stage)")
     p.add_argument("--console", choices=("ramoops", "uart"), default="ramoops")
+    p.add_argument("--fastboot-reset", action="store_true", help="write reboot mode 0xfc before resetting")
+    p.add_argument("--fastboot-log", action="store_true", help="also write a marker in the bootloader log at 0xfd800000")
+    p.add_argument("--usb", action="store_true", help="expose the probe log over read-only DWC3 USB request 0x52")
     args = p.parse_args()
     build(args.out.resolve(), args.hold_sec, args.qemu, args.stop_after, args.entry_hold,
-          args.stage, args.kernel, args.root, args.initfs, args.console)
+          args.stage, args.kernel, args.root, args.initfs, args.console,
+          args.fastboot_reset, args.fastboot_log, args.usb)
 
 
 if __name__ == "__main__":

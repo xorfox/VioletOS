@@ -18,7 +18,7 @@ static void stage_die(const char *why) {
     out_str("stage: FATAL "); out_str(why); out_char('\n');
     if (plog.zone) cache_flush((u64)plog.zone, (u64)plog.cap + PLOG_HEADER);
     hold(2);
-    psci_reset();
+    reset_now();
     for (;;) __asm__ volatile("wfe");
 }
 
@@ -124,7 +124,11 @@ static const char *stage_load_kernel(void) {
 #define STAGE_PTE_ATTR(i)  ((u64)(i) << 2)
 #define STAGE_PTE_PXN      (1ul << 53)
 #define STAGE_PTE_UXN      (1ul << 54)
+#ifdef TOKAY_QEMU
+#define STAGE_MAIR         0x0000aaff440c0400ul // exactly targets/qemu64/entry.S
+#else
 #define STAGE_MAIR         0x0000bbff440c0400ul
+#endif
 
 static u64 stage_lo_l0[512] __attribute__((aligned(4096)));
 static u64 stage_lo_l1[512] __attribute__((aligned(4096)));
@@ -134,6 +138,15 @@ static u64 stage_hi_l2[512] __attribute__((aligned(4096)));
 
 static void stage_el1_main(u64 unused) {
     (void)unused;
+#ifdef TOKAY_QEMU
+    // QEMU starts its GIC with SPIs and the boot core's private interrupts in
+    // secure Group 0. Match targets/qemu64/entry.S: seL4 expects non-secure
+    // Group 1. The Pixel firmware's handoff is handled separately on hardware.
+    *(volatile u32 *)0x080b0080ul = 0xffffffffu; // GICR_IGROUPR0 (SGI/PPI)
+    u32 lines = *(volatile u32 *)0x08000004ul & 0x1fu; // GICD_TYPER
+    for (u32 i = 1; i <= lines; i++) *(volatile u32 *)(0x08000080ul + 4ul * i) = 0xffffffffu;
+    __asm__ volatile("dsb sy" ::: "memory");
+#endif
     for (u64 i = 0; i < 512; i++) {
         u64 pa = i << 30, attr;
         if (pa == (stage_loader_base & ~((1ul << 30) - 1)))
@@ -160,7 +173,10 @@ static void stage_el1_main(u64 unused) {
     if (ips > 5) ips = 5;
     u64 tcr = 16ul | (1ul << 8) | (1ul << 10) | (3ul << 12) |
               (16ul << 16) | (1ul << 24) | (1ul << 26) | (3ul << 28) | (2ul << 30) |
-              (ips << 32) | ((((mmfr0 >> 4) & 0xf) == 2) ? (1ul << 36) : 0);
+              (ips << 32);
+#ifndef TOKAY_QEMU
+    if (((mmfr0 >> 4) & 0xf) == 2) tcr |= 1ul << 36;
+#endif
 
     stage_invalidate(stage_k_pbase, stage_ui_end);
     stage_invalidate(stage.initfs_pa, stage_apps_end);

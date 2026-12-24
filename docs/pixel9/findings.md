@@ -4,11 +4,11 @@ What has been observed on the test handset, in the order it was learned. Read th
 
 Handset: retail Pixel 9 (`tokay`), build `CP4A.261205.008.B2`, bootloader `ripcurrentpro-17.0-16433847`, hardware MP1.0. All of this is from December 23, 2026.
 
-## State of the handset right now
+## State of the handset after the December 24 trials
 
-- **Bootloader unlocked** (`fastboot getvar unlocked` says yes). The phone was factory-reset by the unlock.
-- After the last trial it booted Android's **setup wizard**. `adb devices` lists it as `device`, but `adb shell` and `adb reboot` answer `error: closed`, and `adb bugreport` cannot reach its service. Until setup is completed and ADB works, the only way into the bootloader is by hand: Power + Volume Up opens the power menu; after power-off, hold Volume Down + Power to enter Fastboot.
-- Slot `a` is still marked unbootable. Nothing has been written to any partition.
+- **Bootloader unlocked** (`fastboot getvar unlocked` says yes). The phone was factory-reset by the earlier unlock.
+- Android setup and USB debugging are now complete. A normal installed boot on slot `b` reports `ro.product.device = tokay` and `sys.boot_completed = 1`; ADB shell and reboot work.
+- All trials remain RAM-only. No partition, slot or userdata write was requested. Do not select Recovery's **Factory data reset** item after a failed RAM boot.
 
 ## What is established
 
@@ -52,15 +52,29 @@ Handset: retail Pixel 9 (`tokay`), build `CP4A.261205.008.B2`, bootloader `ripcu
 ### 5. The stock boot image, for comparison
 
 - Fetched from Google's factory zip for this exact build with [fetch_stock.py](../../targets/pixel-9/fetch_stock.py) (15 MB of a 4.3 GB file). Its AVB digest equals the `ro.boot.vbmeta.boot.digest` the phone reported, so it is the image the phone runs.
-- Boot header v4, `ramdisk_size` 0, `os_version` 0, empty command line: the same header [build.py](../../targets/pixel-9/build.py) writes.
+- Boot header v4, `ramdisk_size` 0, `os_version` 0, `header_size` 1584, four zero reserved words, empty command line. [build.py](../../targets/pixel-9/build.py) writes the same required fields for the VioletOS image, whose ramdisk is also empty.
 - Kernel: **LZ4 legacy frame** (magic `02 21 4c 18`), 16.7 MB.
 - AVB footer signed SHA256_RSA4096, with properties for OS version, fingerprint and patch level.
-- The same zip holds `vendor_kernel_boot.img` and `dtbo.img`, which carry the device tree the bootloader hands to the kernel, and `kernel_16k`. The first two are now extracted and overlay 59 is applied; see [the stock device-tree report](stock-device-tree.md) for the memory map, reservations and absence of a framebuffer node.
+- The same zip holds `init_boot.img`, `vendor_kernel_boot.img` and `dtbo.img`. The generic Android first-stage ramdisk belongs to `init_boot`, not the empty ramdisk area in `boot.img`; the vendor tree carries the device tree. The latter two are extracted and overlay 59 is applied; see [the stock device-tree report](stock-device-tree.md) for the memory map, reservations and absence of a framebuffer node.
+
+### 6. December 24 log-retrieval attempts did not prove seL4 execution
+
+- Production Android still refuses `/sys/fs/pstore`, `dmesg` and `adb root`. Two bugreports had no VioletOS marker and reported `PSTORE unable to get a real pram`.
+- A stock-kernel diagnostic image was intended to run a static `/dev/mem` reader from a modified first-stage ramdisk. The attempts reached Android Recovery's generic **Cannot load Android system** screen. Recovery ran as the unprivileged `shell` user, had no `/dev/mem`, and denied `/tmp/recovery.log`; it could not retrieve the memory regions. A normal `adb reboot` then restored the installed Android system with `sys.boot_completed = 1`. No factory reset was done.
+- Host inspection found faults in that diagnostic package: its added CPIO records used filename-only rather than absolute record alignment, and its v4 header had `header_size = 0` with nonzero reserved words. The local builder was corrected. `cpio` then parsed all 39 records, including `bin/dumpmem` and `system/etc/init/dumpmem.rc`, and the header matched the stock v4 layout. The corrected image, SHA-256 `b28e0f34d7eb00cfb2fbffa9f42297e858c6b9bbb5dbaf70b8d61d60da873343`, was **not booted**. This host validation is not evidence that the diagnostic route works.
+- A new opt-in probe (`--usb --hold-sec 60`, image SHA-256 `07df104d4481a729b0d3cb95d4664546c36a8140b786484fd46ad4bd5e6c6f61`) attempted to expose the existing probe log through a read-only DWC3 vendor request. Its fake-register host tests passed and the normal QEMU probe still completed. On the handset no `1209:0002` device appeared during the 60-second host listen, and the phone was not enumerating as Fastboot, ADB or the VioletOS device afterward. This suggests a hang in or before USB initialization, not a successful diagnostics channel. A roughly 30-second Power hold restarted the handset through the normal unlocked-bootloader warning into installed Android; ADB then confirmed slot `b`, `sys.boot_completed = 1` and verified-boot state `orange`. Do not repeat that image; the controller/PHY/S2MPU initialization needs further host analysis first.
+
+### 7. QEMU-first validation of the complete staged system
+
+- With the native Rust 1.91.1 toolchain, the ordinary AArch64 system test reached four-core seL4 startup, the Supervisor and Open Runtime, **Home ready/shown** and a drawn 720 × 1600 screen. The run later failed in the separate `abi64` phase, so the full system suite is not recorded as green.
+- The Pixel staging loader was then run around the known-good one-core qemu64 kernel, Supervisor and apps. Its first boot stopped after `stage: MMU on, entering seL4` only because the observer waited on the wrong console: QEMU's exception log showed seL4 traps and Supervisor SVCs, while the full system log lives in shared RAM. The existing `targets/qemu/test_system.py` harness now has an opt-in `--tokay-stage IMAGE` mode with the correct shared-log and framebuffer checks.
+- `python3 targets/qemu/test_system.py --tokay-stage build/sel4/tokay-qemu-stage-1core` passes: process manager, Open Runtime ready, Home started/ready/shown and 11,406 nonblack sampled pixels. This proves the Pixel loader's live-FDT checks, ELF placement, EL1 page tables and entry convention with the real seL4/Supervisor/Open Runtime/Home software **in QEMU**. It does not model Pixel MMIO or prove execution on the handset.
+- The two experimental USB images did not enumerate as `1209:0002`. The first had an implementation bug (DWC3 registers based at `0xc100` instead of `0xc000`) and needed a manual Power hold. The second corrected those offsets, used Google's documented S2MPU-v9 bypass and bounded waits; it returned to Android by itself but still produced no USB device. No further USB-register variant has been tried.
 
 ## What is not established
 
-- **Whether the full probe reaches its report and reset, and whether the ramoops log survives.** The full footed probe returned to Android, but the setup wizard prevented every attempt to read its log.
-- Everything the probe was written to report: entry level, x0, live memory map, framebuffer, watchdog, UART and USB state.
+- **Whether the full probe reaches its report and reset on the Pixel, and whether the ramoops log survives.** The full footed probe returned to Android, but direct pstore access is denied and bugreports contain no probe marker.
+- Everything the probe was written to report on the handset: entry level, x0, live memory map, framebuffer, watchdog, UART and USB state. The QEMU staged pass is not handset evidence.
 
 ## Corrections to earlier documents
 
@@ -69,7 +83,7 @@ Handset: retail Pixel 9 (`tokay`), build `CP4A.261205.008.B2`, bootloader `ripcu
 
 ## Next, in order
 
-1. **Finish Android's setup wizard and get `adb` working** (including USB debugging). Until then entering Fastboot requires the hardware key sequence documented above.
-2. **Run the full probe again** (`python3 targets/pixel-9/build.py`, then `fastboot boot build/sel4/tokay/boot.img`), wait for Android, and retrieve the log with `adb bugreport tokay-probe.zip` followed by `python3 tools/tokay_log.py extract tokay-probe.zip`. The extractor also accepts bugreport text or a raw pstore console file and redacts serial numbers by default.
-3. **If no log appears,** follow package 1.3's fallback order: a debug serial cable, a long-hold framebuffer attempt, then a log in the published bootloader-log region. Entry execution and raw arm64 acceptance are already proven; do not repeat the timing or LZ4 experiments.
+1. **Run one QEMU-validated complete handset image from RAM** and record every observable result. Do not repeat the stock diagnostic images, either experimental USB image, raw-entry timing or LZ4 experiments. A successful `fastboot boot` transfer or an Android fallback alone is not evidence of seL4 execution.
+2. **Get a VioletOS-owned handset execution log.** If the complete image leaves no readable log, use a debug serial cable rather than more memory-write or USB-register guesses. The other possible channel is a format-correct writer for the published bootloader-log reservation, not another marker at its first byte.
+3. **Only after the handset log is retrieved,** validate the live FDT layout and proceed to display/touch backend work. The one-core staged system has already passed in QEMU; further software changes should follow that same QEMU-first sequence.
 4. **Display:** with command mode, DSC and no stock framebuffer node confirmed, package 3.4's "stop and report" branch is the expected one. The open question for a new display package is whether the bootloader leaves window 5, the DSC encoders and the hardware trigger running at hand-off, so that writing pixels into the window's buffer still reaches the glass on the next tearing-effect pulse. The probe's live FDT, `DECON` and `DSIM` dumps are the evidence to collect. The stock tree and its reservations are in [stock-device-tree.md](stock-device-tree.md).

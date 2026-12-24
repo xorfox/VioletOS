@@ -840,6 +840,77 @@ def serial_boot(image, until, seconds=20):
     return out.decode(errors="replace")
 
 
+TOKAY_STAGE_SCRIPT = r"""#!/usr/bin/env python3
+import mmap, struct, sys, time
+ram = open(sys.argv[1], "r+b")
+log = mmap.mmap(ram.fileno(), 0x10000, offset=0x49220000 - 0x40000000)
+screen = mmap.mmap(ram.fileno(), 720 * 1600 * 4 + 4096,
+                   offset=0x79450000 - 0x40000000, prot=mmap.PROT_READ)
+def text():
+    n = struct.unpack_from("<I", log, 4)[0]
+    data = bytes(log[8:4096])
+    if n <= len(data):
+        return data[:n].decode(errors="replace")
+    start = n % len(data)
+    return (data[start:] + data[:start]).decode(errors="replace")
+seen = ""
+def everything():
+    global seen
+    current = text()
+    for count in range(min(len(seen), len(current)), 0, -1):
+        if seen.endswith(current[:count]):
+            seen += current[count:]
+            return seen
+    seen += current
+    return seen
+required = [
+    "[open] memory: the process manager holds the pool",
+    "[open] ready: ",
+    "[open] started /apps/home as pid ",
+    "home: ready",
+    "home: shown",
+]
+deadline = time.monotonic() + 120
+while "home: shown" not in everything() and time.monotonic() < deadline:
+    time.sleep(0.05)
+console = everything()
+position = 0
+for line in required:
+    found = console.find(line, position)
+    if found < 0:
+        print(f"staged tokay QEMU failed: missing {line!r}\n{console[-8000:]}", file=sys.stderr)
+        sys.exit(1)
+    print(f"staged tokay QEMU: {line}: ok", file=sys.stderr)
+    position = found
+frame = screen[:]
+drawn = sum(1 for i in range(0, len(frame), 4 * 101) if frame[i:i + 3] != b"\0\0\0")
+if drawn < (len(frame) // (4 * 101)) // 2:
+    print(f"staged tokay QEMU failed: only {drawn} nonblack sampled pixels\n{console[-8000:]}", file=sys.stderr)
+    sys.exit(1)
+print(f"staged tokay QEMU: Home draws the screen ({drawn} nonblack sampled pixels): ok", file=sys.stderr)
+"""
+
+
+def aarch64_tokay_stage(original):
+    """The Pixel loader's real staging/page-table path around the known-good
+    one-core qemu64 kernel, Supervisor and apps. This is an opt-in boot in this
+    existing harness, not another QEMU suite or a default CI/local-loop boot."""
+    if not (original / "qemu64.json").is_file() or not (original / "Image-qemu").is_file():
+        fail(f"build the staged Pixel QEMU image first (targets/pixel-9/README.md): {original}")
+    plan = json.loads((original / "qemu64.json").read_text())
+    if plan.get("board") != "qemu64" or plan.get("cores") != 1:
+        fail("the staged tokay test needs its one-core qemu64 image (VIOLET_CORES=1)")
+    with TemporaryDirectory() as tmp:
+        viewer = Path(tmp) / "input.py"
+        viewer.write_text(TOKAY_STAGE_SCRIPT)
+        viewer.chmod(0o755)
+        run.IMAGES["aarch64"] = original
+        if run.main(str(viewer)) != 0:
+            fail("the staged tokay QEMU boot failed (above)")
+    print("Staged tokay QEMU checked: live FDT and ELF placement, EL1 page tables, seL4, Supervisor, "
+          "Open Runtime and Home on the 720 x 1600 screen", file=sys.stderr)
+
+
 def aarch64_verified_boot(original):
     """Verified boot on AArch64 (targets/qemu64/verify.c in the entry stub): the
     image as built starts, and one changed byte in the kernel or the root task,
@@ -1002,5 +1073,7 @@ if __name__ == "__main__":
         aarch64_layers()
     elif sys.argv[1:] == ["--arch", "aarch32"]:
         main()
+    elif len(sys.argv) == 3 and sys.argv[1] == "--tokay-stage":
+        aarch64_tokay_stage(Path(sys.argv[2]).resolve())
     else:
-        sys.exit("usage: test_system.py [--arch aarch64|aarch32] | --prepare")
+        sys.exit("usage: test_system.py [--arch aarch64|aarch32] | --prepare | --tokay-stage IMAGE")

@@ -1,6 +1,6 @@
 # Pixel 9 (tokay)
 
-Experimental. Not a supported handset. This directory holds a **probe loader** that boots from `fastboot boot`, reports what the bootloader hands over, and resets, plus the `tokay` seL4 platform and kernel build. The probe runs in QEMU. On the handset, a ten-second entry-hold image and an otherwise identical immediate-reset control proved that the raw arm64 image **does execute**. The full probe's ramoops log has not been read back because Android is at its setup wizard and closes ADB shell and bugreport requests; see [findings](../../docs/pixel9/findings.md). The plan and the work packages are in [docs/pixel9](../../docs/pixel9/README.md).
+Experimental. Not a supported handset. This directory holds a **probe loader** that boots from `fastboot boot`, reports what the bootloader hands over, and resets, plus the `tokay` seL4 platform and kernel build. The probe runs in QEMU. On the handset, a ten-second entry-hold image and an otherwise identical immediate-reset control proved that the raw arm64 image **does execute**. The full probe's ramoops log has not been read back: production Android denies direct pstore access and the retrieved bugreports contain no probe marker. An opt-in, read-only USB retrieval path is implemented for the probe; see below and [findings](../../docs/pixel9/findings.md). The plan and the work packages are in [docs/pixel9](../../docs/pixel9/README.md).
 
 ## Build
 
@@ -9,6 +9,7 @@ Needs clang, `ld.lld` and `llvm-objcopy`: the Android NDK the main README asks f
 ```sh
 python3 targets/pixel-9/build.py            # build/sel4/tokay/boot.img, for the handset
 python3 targets/pixel-9/build.py --qemu     # build/sel4/tokay/Image-qemu, for the smoke run
+python3 targets/pixel-9/build.py --usb --hold-sec 60 --out build/sel4/tokay-usb
 ```
 
 The build refuses an image that carries relocations, since the bootloader chooses the load address. The boot image is padded to the 64 MiB partition size and ends in an unsigned verified-boot footer: without one the bootloader returns to Fastboot without running the kernel, even unlocked.
@@ -23,6 +24,20 @@ The build refuses an image that carries relocations, since the bootloader choose
 
 For a complete trial, `python3 targets/pixel-9/system.py --timeout-sec 60` builds seL4, all components, the Supervisor and /apps, then stages them with a 60-second reset. The first image uses a RAM scanout and no-hardware touch fixture; it does not drive the panel, Synaptics controller or USB. See [the provisional backend result](../../docs/pixel9/phase-3-supervisor-display.md#provisional-backend-result-december-23-2026).
 
+Before a handset trial, run the **same staging loader** around the known-good one-core QEMU kernel, Supervisor and apps. This checks live-FDT handling, ELF placement, the EL1 page tables and entry convention, seL4, the Supervisor, Open Runtime and Home. It does not model Pixel MMIO:
+
+```sh
+VIOLET_CORES=1 python3 targets/qemu64/stack.py --out build/sel4/qemu-aarch64-1core
+VIOLET_CORES=1 python3 targets/pixel-9/build.py --stage --qemu \
+  --kernel build/sel4/qemu-aarch64-1core/kernel/kernel.elf \
+  --root build/sel4/qemu-aarch64-1core/root.bin \
+  --initfs build/sel4/qemu-aarch64-1core/initfs.cpio \
+  --out build/sel4/tokay-qemu-stage-1core
+python3 targets/qemu/test_system.py --tokay-stage build/sel4/tokay-qemu-stage-1core
+```
+
+Pass: the existing harness reports the process manager, Open Runtime, Home ready/shown and a drawn 720 × 1600 screen. This opt-in boot adds no default CI or local-loop boot.
+
 ## What the probe does
 
 In order, logging each step before it happens:
@@ -33,13 +48,14 @@ In order, logging each step before it happens:
 4. If the device tree describes a 32-bit framebuffer, paints the Violet band into it.
 5. Waits `--hold-sec` seconds (default 5) and makes a PSCI `SYSTEM_RESET`.
 
-It writes to three places only: the ramoops console zone, the UART transmitter if the bootloader left it enabled, and a framebuffer the device tree describes.
+By default it writes to three places only: the ramoops console zone, the UART transmitter if the bootloader left it enabled, and a framebuffer the device tree describes. The experimental `--usb` variant additionally resets and configures the generic DWC3 device core; it does not implement Samsung PHY or S2MPU setup.
 
 ## Where the log goes
 
 - **ramoops.** The log is written as a Linux persistent-RAM console zone at 0xfd3ff000 ([loader/plog.h](loader/plog.h)), so the Android boot that follows the reset should present it as the previous boot's console. Read it back with `adb bugreport` (the "LAST KMSG" section) or, on a rooted build, `/sys/fs/pstore/console-ramoops-0`. Whether the bootloader preserves that memory across the reset on this phone is **not yet known**.
 - **Extraction.** `python3 tools/tokay_log.py extract tokay-probe.zip` accepts an `adb bugreport` ZIP, its text equivalent, or a raw pstore console file, prints the last complete probe log, and redacts serial numbers by default. It accepts and labels a truncated log; `--raw` disables redaction. `python3 tools/tokay_log.py redact [FILE]` redacts an arbitrary text file or standard input.
 - **UART.** Only if the bootloader left the transmitter enabled. The retail unit measured has the serial console off.
+- **USB (experimental, not working on the handset yet).** `--usb` adds a generic DWC3 endpoint with USB ID `1209:0002`; vendor request `0x52` returns the probe log in 256-byte chunks and no host write request is accepted. Build the Mac reader with `cc -arch x86_64 -O2 targets/pixel-9/tokay_host.c $(pkg-config --cflags --libs libusb-1.0) -o build/tokay/tokay-host` when the installed libusb is x86_64, then run `build/tokay/tokay-host > build/tokay/usb-probe.txt`. The December 24 trial did not enumerate and appeared to hang before its timed reset; **do not repeat that image**. Details and the image hash are in [findings](../../docs/pixel9/findings.md).
 
 ## Trial on a handset
 
@@ -70,10 +86,11 @@ Checked on December 23, 2026: both runs behaved as described.
 
 ## Host test
 
-`make test-unit` runs [test_loader.c](test_loader.c): the ramoops header rules Linux checks, the device tree report against a tree shaped like the published one, and truncated and corrupted trees. Alone:
+`make test-unit` runs [test_loader.c](test_loader.c) for both handset and QEMU layouts (the ramoops header rules Linux checks, the device tree report against a tree shaped like the published one, and truncated and corrupted trees) and [test_usb.c](test_usb.c) (the generic DWC3 endpoint against a fake register file, descriptors, read-only log chunks and control events). Alone:
 
 ```sh
 cc -std=c11 -Wall -Wextra -Werror -O2 targets/pixel-9/test_loader.c -o /tmp/tokay-loader && /tmp/tokay-loader
+cc -std=c11 -Wall -Wextra -Werror -O2 targets/pixel-9/test_usb.c -o /tmp/tokay-usb && /tmp/tokay-usb
 ```
 
 ## Stock device tree

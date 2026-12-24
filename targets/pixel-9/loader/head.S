@@ -274,6 +274,21 @@ cache_flush:
 1:  dsb     sy
     ret
 
+// void cache_sync(u64 addr, u64 bytes): clean and invalidate DMA buffers.
+// Cleaning publishes CPU-written TRBs and data; invalidating prevents stale
+// cache lines from hiding controller-written events and SETUP packets.
+    .globl cache_sync
+cache_sync:
+    add     x1, x0, x1
+    bic     x0, x0, #63
+0:  cmp     x0, x1
+    b.hs    1f
+    dc      civac, x0
+    add     x0, x0, #64
+    b       0b
+1:  dsb     sy
+    ret
+
 // PSCI SYSTEM_RESET through the secure monitor. Returns only if it failed,
 // including when the SMC itself is undefined at this level (the probe guard
 // catches that, so a failed reset cannot fault in a loop).
