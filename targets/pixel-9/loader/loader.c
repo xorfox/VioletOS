@@ -17,6 +17,7 @@ typedef uint32_t u32;
 typedef uint8_t u8;
 
 #include "plog.h"
+#include "display.h"
 
 int probe_read32(u64 addr, u32 *out);
 int probe_write32(u64 addr, u32 value);
@@ -24,6 +25,7 @@ void read_cpu_state(u64 out[10]);
 u64 read_counter(void);
 void cache_flush(u64 addr, u64 bytes);
 void cache_sync(u64 addr, u64 bytes);
+u64 el3_write_reg(u64 addr, u32 value);
 void psci_reset(void);
 
 // Written by head.S: x0..x3 and the counter at entry; the probe guard.
@@ -211,6 +213,48 @@ __attribute__((unused)) static void fb_banner(const struct fdt_found *f) {
     out_str("fb: banner painted\n");
 }
 
+#ifdef TOKAY_DISPLAY_PROBE
+// Use only the bootloader's existing DPP scanout. Do not touch DECON, DSIM,
+// clocks or power domains. The active window supplies the RAM address, stride
+// and pixel format; only that RAM is written.
+static void display_probe(void) {
+    static const u64 dpp_bases[] = {
+        0x19900000ul, 0x19901000ul, 0x19902000ul, 0x19903000ul,
+        0x19904000ul, 0x19905000ul, 0x19906000ul,
+    };
+    u32 windows[7 * DPP_REGISTERS] = {0};
+    for (u32 i = 0; i < 7; i++) {
+        out_str("display: reading DPP "); out_dec(i); out_char('\n');
+        for (u32 j = 0; j < DPP_REGISTERS; j++)
+            if (probe_read32(dpp_bases[i] + 4ul * j, &windows[i * DPP_REGISTERS + j]))
+                break;
+        // dma_reg_get_shd_addr uses RDMA_BASEADDR_P0 + 0x400. If the
+        // operating base was not published, the shadow may hold the scanout.
+        u32 shadow = 0;
+        if (!windows[i * DPP_REGISTERS + DPP_REG_BASEADDR] &&
+            !probe_read32(dpp_bases[i] + 0x440, &shadow))
+            windows[i * DPP_REGISTERS + DPP_REG_BASEADDR] = shadow;
+    }
+    struct dpp_window window;
+    int index = dpp_find(windows, 7, 1080, 2424, &window);
+    if (index < 0) {
+        out_str("display: no usable uncompressed 1080x2424 window\n");
+        return;
+    }
+    out_str("display: DPP "); out_dec((u32)index); out_str(" framebuffer ");
+    out_hex(window.base); out_str(" stride "); out_dec(window.stride);
+    out_str(" format "); out_dec(window.format); out_char('\n');
+    for (u32 y = 0; y < 2424; y++) {
+        volatile u32 *row = (volatile u32 *)(window.base + (u64)y * window.stride);
+        u32 rgb = y < 300 ? 0x7b4bc4 : y < 324 ? 0xf5eedc : 0x1e1828;
+        u32 pixel = dpp_pixel(window.format, rgb);
+        for (u32 x = 0; x < 1080; x++) row[x] = pixel;
+    }
+    cache_flush(window.base, (u64)window.stride * 2424);
+    out_str("display: Violet banner painted\n");
+}
+#endif
+
 #ifdef TOKAY_USB
 static void tokay_usb_poll(void);
 #endif
@@ -235,10 +279,9 @@ static void reset_now(void) {
     cache_flush((u64)log, 4096);
 #endif
 #ifdef TOKAY_FASTBOOT_RESET
-    u32 old;
-    if (!probe_read32(0x15460810ul, &old)) out_kv("reboot: mode was ", old);
-    if (!probe_write32(0x15460810ul, 0xfc)) out_str("reboot: wrote mode 0xfc\n");
-    else out_str("reboot: mode write faulted\n");
+    // pixel-zuma-reboot.c uses SMC_CMD_PRIV_REG for this protected PMU register.
+    u64 result = el3_write_reg(0x15460810ul, 0xfc);
+    out_kv("reboot: EL3 mode write result ", result);
 #endif
     if (plog.zone) cache_flush((u64)plog.zone, (u64)plog.cap + PLOG_HEADER);
     psci_reset();
@@ -313,6 +356,14 @@ void loader_main(u64 image, u64 image_end) {
 #ifdef TOKAY_STAGE
     stage_boot(image, (u64)(initfs_cpio_end - initfs_cpio), &found);
     return;
+#elif defined(TOKAY_DISPLAY_PROBE)
+    display_probe();
+    out_str("log: "); out_dec(plog.total); out_str(" bytes; holding "); out_dec(TOKAY_HOLD_SEC);
+    out_str(" s, then PSCI SYSTEM_RESET\n=== end ===\n");
+    hold(TOKAY_HOLD_SEC);
+    reset_now();
+    out_str("reset: PSCI SYSTEM_RESET returned; waiting for the watchdog or a long power press\n");
+    for (;;) __asm__ volatile("wfe");
 #else
     // Devices, least risky first. Each line is logged before its read.
 #ifdef TOKAY_QEMU

@@ -1667,6 +1667,7 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
         ("tokay_loader", ["targets/pixel-9/test_loader.c"], "build/tests/tokay-loader", [*wlan_c_flags, "-Werror"]),
         ("tokay_loader_qemu", ["targets/pixel-9/test_loader.c"], "build/tests/tokay-loader-qemu", [*wlan_c_flags, "-Werror", "-DTOKAY_QEMU"]),
         ("tokay_usb", ["targets/pixel-9/test_usb.c"], "build/tests/tokay-usb", [*wlan_c_flags, "-Werror"]),
+        ("tokay_display", ["targets/pixel-9/test_display.c"], "build/tests/tokay-display", [*wlan_c_flags, "-Werror"]),
         ("fogona_scan_timing", ["targets/moto-g-play-2024/wlan/test_scan_timing.c"], "build/tests/fogona-scan-timing", wlan_c_flags),
         ("fogona_scan_request", ["targets/moto-g-play-2024/wlan/test_scan_request.c"], "build/tests/fogona-scan-request", wlan_c_flags),
         ("fogona_htt_tx", ["targets/moto-g-play-2024/wlan/test_htt_tx.c"], "build/tests/fogona-htt-tx", wlan_c_flags),

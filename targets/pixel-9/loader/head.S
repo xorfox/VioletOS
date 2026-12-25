@@ -289,6 +289,25 @@ cache_sync:
 1:  dsb     sy
     ret
 
+// u64 el3_write_reg(u64 addr, u32 value): Google's SMC_CMD_PRIV_REG service.
+// x0 is the result. Used for the protected reboot-mode register; unlike an
+// ordinary MMIO store, this is the path pixel-zuma-reboot.c takes.
+    .globl el3_write_reg
+el3_write_reg:
+    adr     x9, 9f
+    adrp    x10, probe_resume
+    add     x10, x10, :lo12:probe_resume
+    str     x9, [x10]
+    mov     x3, x1
+    mov     x1, x0
+    ldr     x0, =0x82000504
+    mov     x2, #1                  // PRIV_REG_OPTION_WRITE
+    smc     #0
+    adrp    x10, probe_resume
+    add     x10, x10, :lo12:probe_resume
+    str     xzr, [x10]
+9:  ret
+
 // PSCI SYSTEM_RESET through the secure monitor. Returns only if it failed,
 // including when the SMC itself is undefined at this level (the probe guard
 // catches that, so a failed reset cannot fault in a loop).

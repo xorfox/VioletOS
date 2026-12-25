@@ -48,7 +48,7 @@ In order, logging each step before it happens:
 4. If the device tree describes a 32-bit framebuffer, paints the Violet band into it.
 5. Waits `--hold-sec` seconds (default 5) and makes a PSCI `SYSTEM_RESET`.
 
-By default it writes to three places only: the ramoops console zone, the UART transmitter if the bootloader left it enabled, and a framebuffer the device tree describes. The experimental `--usb` variant additionally resets and configures the generic DWC3 device core; it does not implement Samsung PHY or S2MPU setup.
+By default it writes to three places only: the ramoops console zone, the UART transmitter if the bootloader left it enabled, and a framebuffer the device tree describes. The experimental `--usb` variant additionally resets and configures the generic DWC3 device core; it does not implement Samsung PHY or S2MPU setup. The standalone `--display-probe` variant instead reads only the seven candidate DPP windows and paints into an existing uncompressed 1080 × 2424 framebuffer; it does not touch DECON, DSIM, clocks or storage. No banner was visible in the first handset trial, so do not repeat that path without the actual descriptor state.
 
 ## Where the log goes
 
@@ -86,11 +86,12 @@ Checked on December 23, 2026: both runs behaved as described.
 
 ## Host test
 
-`make test-unit` runs [test_loader.c](test_loader.c) for both handset and QEMU layouts (the ramoops header rules Linux checks, the device tree report against a tree shaped like the published one, and truncated and corrupted trees) and [test_usb.c](test_usb.c) (the generic DWC3 endpoint against a fake register file, descriptors, read-only log chunks and control events). Alone:
+`make test-unit` runs [test_loader.c](test_loader.c) for both handset and QEMU layouts (the ramoops header rules Linux checks, the device tree report against a tree shaped like the published one, and truncated and corrupted trees), [test_usb.c](test_usb.c) (the generic DWC3 endpoint against a fake register file, descriptors, read-only log chunks and control events), and [test_display.c](test_display.c) (DPP descriptor validation, cropping, compression rejection and pixel packing). Alone:
 
 ```sh
 cc -std=c11 -Wall -Wextra -Werror -O2 targets/pixel-9/test_loader.c -o /tmp/tokay-loader && /tmp/tokay-loader
 cc -std=c11 -Wall -Wextra -Werror -O2 targets/pixel-9/test_usb.c -o /tmp/tokay-usb && /tmp/tokay-usb
+cc -std=c11 -Wall -Wextra -Werror -O2 targets/pixel-9/test_display.c -o /tmp/tokay-display && /tmp/tokay-display
 ```
 
 ## Stock device tree

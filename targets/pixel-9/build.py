@@ -91,10 +91,12 @@ def pack_boot_v4(image_bytes, out_path):
 
 def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           stage=False, kernel=None, root=None, initfs=None, console="ramoops",
-          fastboot_reset=False, fastboot_log=False, usb=False):
+          fastboot_reset=False, fastboot_log=False, usb=False, display_probe=False):
     out.mkdir(parents=True, exist_ok=True)
     if usb and (qemu or stage):
         sys.exit("pixel-9: --usb currently supports only the on-handset probe")
+    if display_probe and (qemu or stage or usb):
+        sys.exit("pixel-9: --display-probe is a standalone on-handset probe")
     if stage and (root is None or initfs is None):
         sys.exit("pixel-9: --stage needs --root ROOT.bin and --initfs INITFS.cpio")
     if stage and kernel is None:
@@ -136,6 +138,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         flags.append("-DTOKAY_FASTBOOT_LOG")
     if usb:
         flags.append("-DTOKAY_USB")
+    if display_probe:
+        flags.append("-DTOKAY_DISPLAY_PROBE")
     tag = "-qemu" if qemu else ""
     objects = []
     for source in ("loader/head.S", "loader/loader.c"):
@@ -194,10 +198,11 @@ def main():
     p.add_argument("--fastboot-reset", action="store_true", help="write reboot mode 0xfc before resetting")
     p.add_argument("--fastboot-log", action="store_true", help="also write a marker in the bootloader log at 0xfd800000")
     p.add_argument("--usb", action="store_true", help="expose the probe log over read-only DWC3 USB request 0x52")
+    p.add_argument("--display-probe", action="store_true", help="paint into the bootloader's existing DPP framebuffer")
     args = p.parse_args()
     build(args.out.resolve(), args.hold_sec, args.qemu, args.stop_after, args.entry_hold,
           args.stage, args.kernel, args.root, args.initfs, args.console,
-          args.fastboot_reset, args.fastboot_log, args.usb)
+          args.fastboot_reset, args.fastboot_log, args.usb, args.display_probe)
 
 
 if __name__ == "__main__":
