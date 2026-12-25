@@ -15,9 +15,17 @@ static u64 stage_loader_base, stage_k_entry, stage_k_vbase, stage_k_pbase;
 static u64 stage_ui_p, stage_ui_end, stage_pv_off, stage_ui_entry, stage_apps_end;
 
 static void stage_die(const char *why) {
+    u32 color = 0xd05050;
+    if (str_starts(why, "live FDT")) color = 0xd00000;
+    else if (str_starts(why, "root.bin")) color = 0xd06000;
+    else if (str_starts(why, "empty initfs")) color = 0xd0a000;
+    else if (str_starts(why, "kernel") || str_starts(why, "bad")) color = 0x3040d0;
+    else if (str_starts(why, "drop_to_el1")) color = 0xa040c0;
+    else if (str_starts(why, "seL4 returned")) color = 0x40c0c0;
+    display_stage(color);
     out_str("stage: FATAL "); out_str(why); out_char('\n');
     if (plog.zone) cache_flush((u64)plog.zone, (u64)plog.cap + PLOG_HEADER);
-    hold(2);
+    hold(10);
     reset_now();
     for (;;) __asm__ volatile("wfe");
 }
@@ -201,11 +209,13 @@ static void stage_el1_main(u64 unused) {
         "isb\n" ::"r"(STAGE_MAIR), "r"(tcr), "r"((u64)stage_lo_l0), "r"((u64)stage_hi_l0)
         : "x9", "memory");
     out_str("stage: MMU on, entering seL4\n");
+    display_stage(0x40c080);
     enter_kernel(stage_ui_p, stage_ui_end, stage_pv_off, stage_ui_entry, 0, 0, stage_k_entry);
     stage_die("seL4 returned");
 }
 
 static void stage_boot(u64 image, u64 initfs_bytes, const struct fdt_found *found) {
+    display_stage(0x7b4bc4);
     stage_loader_base = image;
     int layout_result = tokay_layout_compute(found, initfs_bytes, &stage);
     if (layout_result != TOKAY_LAYOUT_OK) {

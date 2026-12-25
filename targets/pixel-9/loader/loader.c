@@ -213,6 +213,25 @@ __attribute__((unused)) static void fb_banner(const struct fdt_found *f) {
     out_str("fb: banner painted\n");
 }
 
+#if defined(TOKAY_DISPLAY_PROBE) || defined(TOKAY_STAGE)
+static void display_stage(u32 rgb) {
+#ifdef TOKAY_QEMU
+    (void)rgb;
+#else
+    u32 base;
+    if (probe_read32(DPP0_LIVE_FB, &base) || !dpp_live_base_valid(base)) return;
+    for (u32 y = 0; y < 2424; y++) {
+        volatile u32 *row = (volatile u32 *)(base + (u64)y * 4320u);
+        u32 pixel = dpp_pixel(0, y < 300 ? rgb : y < 324 ? 0xf5eedc : 0x1e1828);
+        for (u32 x = 0; x < 1080; x++) row[x] = pixel;
+    }
+    cache_flush(base, 4320ul * 2424);
+    (void)probe_write32(DECON0_TRIG_CON, DECON0_TRIG_UNMASK);
+    __asm__ volatile("dsb sy" ::: "memory");
+#endif
+}
+#endif
+
 #ifdef TOKAY_DISPLAY_PROBE
 // Follow caiman-xnu's freestanding framebuffer handoff: DPP0's live base
 // register supplies the actual CMA framebuffer, then DECON0's trigger is
