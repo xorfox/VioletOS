@@ -44,6 +44,17 @@ static inline int dpp_find(const uint32_t *windows, uint32_t count,
     return -1;
 }
 
+// caiman-xnu's zumapro framebuffer handoff uses DPP0's live base and an
+// unmasked DECON0 trigger. DPP0_BASEADDR is 0x19900000 + 0x40; trigger is
+// DECON0 + 0x30. The masked value is 0x3070; 0x3061 enables TE-driven refresh.
+#define DPP0_LIVE_FB       0x19900040u
+#define DECON0_TRIG_CON    0x19470030u
+#define DECON0_TRIG_UNMASK 0x3061u
+
+static inline int dpp_live_base_valid(uint32_t base) {
+    return base >= 0x80000000u && !(base & 63u);
+}
+
 static inline uint32_t dpp_pixel(uint32_t format, uint32_t rgb) {
     uint32_t r = (rgb >> 16) & 255u, g = (rgb >> 8) & 255u, b = rgb & 255u;
     switch (format) {

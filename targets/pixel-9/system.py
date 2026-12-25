@@ -4,7 +4,8 @@
     python3 targets/pixel-9/system.py [--cores 1] [--timeout-sec 60] [--console ramoops|uart] [--out DIR]
 
 Builds seL4, all components, the Supervisor and /apps, then stages them with
-build.py. No partition is flashed and no display, touch or USB hardware is used.
+build.py. No partition is flashed. Display uses the DPP0 live framebuffer;
+touch and USB remain disabled.
 """
 from __future__ import annotations
 

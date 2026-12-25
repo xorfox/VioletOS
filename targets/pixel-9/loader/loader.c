@@ -214,44 +214,32 @@ __attribute__((unused)) static void fb_banner(const struct fdt_found *f) {
 }
 
 #ifdef TOKAY_DISPLAY_PROBE
-// Use only the bootloader's existing DPP scanout. Do not touch DECON, DSIM,
-// clocks or power domains. The active window supplies the RAM address, stride
-// and pixel format; only that RAM is written.
+// Follow caiman-xnu's freestanding framebuffer handoff: DPP0's live base
+// register supplies the actual CMA framebuffer, then DECON0's trigger is
+// unmasked. The panel, clocks, DSIM and DSC stay exactly as the bootloader set
+// them. This is not the earlier, incorrect DPP5 replacement-window attempt.
 static void display_probe(void) {
-    static const u64 dpp_bases[] = {
-        0x19900000ul, 0x19901000ul, 0x19902000ul, 0x19903000ul,
-        0x19904000ul, 0x19905000ul, 0x19906000ul,
-    };
-    u32 windows[7 * DPP_REGISTERS] = {0};
-    for (u32 i = 0; i < 7; i++) {
-        out_str("display: reading DPP "); out_dec(i); out_char('\n');
-        for (u32 j = 0; j < DPP_REGISTERS; j++)
-            if (probe_read32(dpp_bases[i] + 4ul * j, &windows[i * DPP_REGISTERS + j]))
-                break;
-        // dma_reg_get_shd_addr uses RDMA_BASEADDR_P0 + 0x400. If the
-        // operating base was not published, the shadow may hold the scanout.
-        u32 shadow = 0;
-        if (!windows[i * DPP_REGISTERS + DPP_REG_BASEADDR] &&
-            !probe_read32(dpp_bases[i] + 0x440, &shadow))
-            windows[i * DPP_REGISTERS + DPP_REG_BASEADDR] = shadow;
-    }
-    struct dpp_window window;
-    int index = dpp_find(windows, 7, 1080, 2424, &window);
-    if (index < 0) {
-        out_str("display: no usable uncompressed 1080x2424 window\n");
+    u32 base;
+    if (probe_read32(DPP0_LIVE_FB, &base) || base < 0x80000000ul) {
+        out_str("display: no live DPP0 framebuffer\n");
         return;
     }
-    out_str("display: DPP "); out_dec((u32)index); out_str(" framebuffer ");
-    out_hex(window.base); out_str(" stride "); out_dec(window.stride);
-    out_str(" format "); out_dec(window.format); out_char('\n');
+    out_str("display: live DPP0 framebuffer "); out_hex(base); out_char('\n');
     for (u32 y = 0; y < 2424; y++) {
-        volatile u32 *row = (volatile u32 *)(window.base + (u64)y * window.stride);
+        volatile u32 *row = (volatile u32 *)(base + (u64)y * 4320u);
         u32 rgb = y < 300 ? 0x7b4bc4 : y < 324 ? 0xf5eedc : 0x1e1828;
-        u32 pixel = dpp_pixel(window.format, rgb);
+        u32 pixel = dpp_pixel(0, rgb);
         for (u32 x = 0; x < 1080; x++) row[x] = pixel;
     }
-    cache_flush(window.base, (u64)window.stride * 2424);
-    out_str("display: Violet banner painted\n");
+    cache_flush(base, 4320ul * 2424);
+    // caiman-xnu fb_decon_trigger: masked 0x3070 holds the old image;
+    // 0x3061 enables the TE-driven refresh that scans the new framebuffer.
+    if (probe_write32(DECON0_TRIG_CON, DECON0_TRIG_UNMASK)) {
+        out_str("display: trigger write faulted\n");
+        return;
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+    out_str("display: Violet banner programmed\n");
 }
 #endif
 
@@ -316,6 +304,14 @@ static void checkpoint(const char *reached) {
 #endif
 
 void loader_main(u64 image, u64 image_end) {
+#ifdef TOKAY_DISPLAY_PROBE
+    // Isolate the display path from every other bring-up assumption. No FDT,
+    // ramoops, UART, USB or other MMIO is touched before this point.
+    display_probe();
+    hold(TOKAY_HOLD_SEC);
+    reset_now();
+    for (;;) __asm__ volatile("wfe");
+#endif
     checkpoint("entry");                                   // 0
     log_to_ramoops(RAMOOPS_DEFAULT, RAMOOPS_CONSOLE, "published address");
     checkpoint("ramoops attach");                          // 1

@@ -47,6 +47,14 @@ int main(void) {
     descriptor(bad);
     bad[DPP_REG_HEIGHT] = 0;
     assert(dpp_parse(bad, 1080, 0, &out) == 0);
+
+    assert(DPP0_LIVE_FB == 0x19900040u);
+    assert(DECON0_TRIG_CON == 0x19470030u);
+    assert(DECON0_TRIG_UNMASK == 0x3061u);
+    assert(dpp_live_base_valid(0x90000000));
+    assert(!dpp_live_base_valid(0));
+    assert(!dpp_live_base_valid(0x1000));
+    assert(!dpp_live_base_valid(0x90000003));
     puts("tokay display descriptor tests: all passed");
     return 0;
 }
