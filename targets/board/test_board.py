@@ -13,7 +13,7 @@ import board as boards
 
 class Descriptions(unittest.TestCase):
     def test_every_board_is_valid_and_matches_the_code(self):
-        self.assertEqual(boards.names(), ["qemu", "qemu64", "xt2163dl"])
+        self.assertEqual(boards.names(), ["qemu", "qemu64", "tokay", "xt2163dl"])
         for name in boards.names():
             self.assertEqual(boards.drift(boards.load(name)), [], name)
 

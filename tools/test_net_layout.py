@@ -182,13 +182,17 @@ def main():
     loop = re.search(r"for \(unsigned off = 0; off < NET_EXTENT;\) \{\n\s*if \(off == (0x[0-9a-f]+)\) off = (0x[0-9a-f]+);(.*?)\n  \}", supervisor, re.S)
     assert loop, "the handset's socket mapping loop was not found"
     extents = re.search(
-        r"#ifdef VIOLET_FOGONA\n#define NET_EXTENT (0x[0-9a-f]+)u\n"
+        r"#ifdef BOARD_NET_EXTENT\n#define NET_EXTENT BOARD_NET_EXTENT\n"
         r"#elif defined\(VIOLET_MOTO\) && VM_AARCH64\n#define NET_EXTENT (0x[0-9a-f]+)u\n"
         r"#else\n#define NET_EXTENT (0x[0-9a-f]+)u\n#endif",
         supervisor,
     )
-    assert extents, "the supervisor's NET_EXTENT was not found"
-    fogona_limit, wide_limit, limit = int(extents.group(1), 16), int(extents.group(2), 16), int(extents.group(3), 16)
+    assert extents, "the supervisor's BOARD_NET_EXTENT override was not found"
+    fogona_config = (ROOT / "targets/moto-g-play-2024/fogona_config.h").read_text()
+    fogona_override = re.search(r"#define BOARD_NET_EXTENT (0x[0-9a-f]+)u", fogona_config)
+    assert fogona_override, "Fogona's BOARD_NET_EXTENT was not found"
+    fogona_limit = int(fogona_override.group(1), 16)
+    wide_limit, limit = int(extents.group(1), 16), int(extents.group(2), 16)
     skip_from, skip_to = (int(loop.group(i), 16) for i in (1, 2))
     body = loop.group(3)
     assert f"0x{0x0B000000:08x} + off" in body and f"0x{net['BASE']:08x} + off" in body
