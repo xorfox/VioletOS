@@ -59,6 +59,15 @@ entry:
     mov     x21, x2
     mov     x22, x3
     mrs     x23, cntpct_el0
+    // Match the proven freestanding handoff: ABL is expected to enter with
+    // MMU/caches off, but do not depend on that for page-table addresses or
+    // the copies below. The macro selects the current exception level.
+    mrs_el  x0, sctlr
+    bic     x0, x0, #(1 << 0)
+    bic     x0, x0, #(1 << 2)
+    bic     x0, x0, #(1 << 12)
+    msr_el  sctlr, x0
+    isb
     adrp    x1, _bss_start
     add     x1, x1, :lo12:_bss_start
     adrp    x2, _bss_end
@@ -214,6 +223,8 @@ read_cpu_state:
 // Enter a C function at EL1, preserving the current stack and vector table.
     .globl drop_to_el1
 drop_to_el1:
+    mov     x2, #3                  // CNTKCTL_EL1: root reads CNTVCT/CNTPCT/CNTFRQ
+    msr     cntkctl_el1, x2         // Required for both EL1 and EL2 loader entries.
     mrs     x2, CurrentEL
     cmp     x2, #(2 << 2)
     b.ne    6f
@@ -254,6 +265,14 @@ enter_kernel:
     dsb     sy
     isb
     br      x6
+
+    // u64 stage_translate(u64 va): EL1 read translation and the resulting PAR.
+    .globl stage_translate
+stage_translate:
+    at      s1e1r, x0
+    isb
+    mrs     x0, par_el1
+    ret
 
     .globl read_counter
 read_counter:

@@ -12,7 +12,7 @@
 #define TOKAY_INITFS_OFFSET   0x0a000000ul
 #else
 #define TOKAY_KERNEL_RAM_BASE 0xa0000000ul
-#define TOKAY_INITFS_OFFSET   0x00800000ul
+#define TOKAY_INITFS_OFFSET   0x08000000ul
 #endif
 #define TOKAY_KERNEL_RAM_SIZE 0x10000000ul  // 256 MiB, unconfirmed until 1.3 on the handset
 #define TOKAY_ROOT_OFFSET     0x00400000ul

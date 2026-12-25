@@ -18,6 +18,7 @@ typedef uint8_t u8;
 
 #include "plog.h"
 #include "display.h"
+#include "text.h"
 
 int probe_read32(u64 addr, u32 *out);
 int probe_write32(u64 addr, u32 value);
@@ -58,6 +59,12 @@ volatile u64 probe_resume, probe_esr;
 static struct plog plog;
 static int uart_on;
 
+#if defined(TOKAY_DISPLAY_PROBE) || defined(TOKAY_STAGE)
+static void display_log_char(char c);
+#else
+static void display_log_char(char c) { (void)c; }
+#endif
+
 // clang may emit calls to these for struct copies and zeroing.
 void *memset(void *d, int c, unsigned long n) {
     u8 *p = d;
@@ -84,6 +91,7 @@ static void uart_char(char c) {
 
 static void out_char(char c) {
     plog_char(&plog, c);
+    display_log_char(c);
     if (uart_on) {
         if (c == '\n') uart_char('\r');
         uart_char(c);
@@ -163,6 +171,10 @@ static void log_to_ramoops(u64 addr, u64 bytes, const char *why) {
     out_str(" ("); out_str(why); out_str(")\n");
 }
 
+static void flush_logs(void) {
+    if (plog.zone) cache_flush((u64)plog.zone, (u64)plog.cap + PLOG_HEADER);
+}
+
 #ifndef TOKAY_QEMU
 // Turn the UART on only if the bootloader left its transmitter configured:
 // UCON bits 3:2 are the transmit mode, 0 meaning disabled.
@@ -214,20 +226,75 @@ __attribute__((unused)) static void fb_banner(const struct fdt_found *f) {
 }
 
 #if defined(TOKAY_DISPLAY_PROBE) || defined(TOKAY_STAGE)
-static void display_stage(u32 rgb) {
+static u32 display_base __attribute__((unused));
+static u32 display_x, display_y, display_live __attribute__((unused));
+
+__attribute__((unused)) static void display_present(void) {
+#ifndef TOKAY_QEMU
+    if (!display_live) return;
+    cache_flush(display_base, 4320ul * 2424);
+    (void)probe_write32(DECON0_TRIG_CON, DECON0_TRIG_UNMASK);
+    __asm__ volatile("dsb sy" ::: "memory");
+#endif
+}
+
+__attribute__((unused)) static void display_clear_text(void) {
+#ifndef TOKAY_QEMU
+    u32 pixel = dpp_pixel(0, 0x1e1828);
+    for (u32 y = 336; y < 2424; y++) {
+        volatile u32 *row = (volatile u32 *)(display_base + (u64)y * 4320u);
+        for (u32 x = 0; x < 1080; x++) row[x] = pixel;
+    }
+#endif
+    display_x = 24;
+    display_y = 360;
+}
+
+static void display_log_char(char c) {
+#ifndef TOKAY_QEMU
+    if (!display_live) return;
+    if (c == '\r') { display_x = 24; return; }
+    if (c == '\n' || display_x > 1080 - 36) {
+        display_x = 24;
+        display_y += 18;
+        if (display_y > 2424 - 42) display_clear_text();
+        if (c == '\n') { display_present(); return; }
+    }
+    u8 glyph[7];
+    tokay_text_glyph((u8)c, glyph);
+    u32 pixel = dpp_pixel(0, 0xf5eedc);
+    for (u32 gy = 0; gy < 7; gy++) {
+        for (u32 gx = 0; gx < 5; gx++) {
+            if (!(glyph[gy] & (1u << gx))) continue;
+            for (u32 dy = 0; dy < 2; dy++) {
+                volatile u32 *row = (volatile u32 *)(display_base + (u64)(display_y + gy * 2 + dy) * 4320u);
+                for (u32 dx = 0; dx < 2; dx++) row[display_x + gx * 2 + dx] = pixel;
+            }
+        }
+    }
+    display_x += 12;
+#else
+    (void)c;
+#endif
+}
+
+__attribute__((unused)) static void display_stage(u32 rgb) {
 #ifdef TOKAY_QEMU
     (void)rgb;
 #else
+    display_live = 0;
     u32 base;
     if (probe_read32(DPP0_LIVE_FB, &base) || !dpp_live_base_valid(base)) return;
+    display_base = base;
     for (u32 y = 0; y < 2424; y++) {
         volatile u32 *row = (volatile u32 *)(base + (u64)y * 4320u);
         u32 pixel = dpp_pixel(0, y < 300 ? rgb : y < 324 ? 0xf5eedc : 0x1e1828);
         for (u32 x = 0; x < 1080; x++) row[x] = pixel;
     }
-    cache_flush(base, 4320ul * 2424);
-    (void)probe_write32(DECON0_TRIG_CON, DECON0_TRIG_UNMASK);
-    __asm__ volatile("dsb sy" ::: "memory");
+    display_live = 1;
+    display_clear_text();
+    for (u32 i = 0; i < plog.kept; i++) display_log_char(plog.keep[i]);
+    display_present();
 #endif
 }
 #endif
@@ -287,10 +354,13 @@ static void reset_now(void) {
 #endif
 #ifdef TOKAY_FASTBOOT_RESET
     // pixel-zuma-reboot.c uses SMC_CMD_PRIV_REG for this protected PMU register.
-    u64 result = el3_write_reg(0x15460810ul, 0xfc);
+#ifndef TOKAY_REBOOT_MODE
+#define TOKAY_REBOOT_MODE 0xfc
+#endif
+    u64 result = el3_write_reg(0x15460810ul, TOKAY_REBOOT_MODE);
     out_kv("reboot: EL3 mode write result ", result);
 #endif
-    if (plog.zone) cache_flush((u64)plog.zone, (u64)plog.cap + PLOG_HEADER);
+    flush_logs();
     psci_reset();
 }
 
@@ -332,7 +402,7 @@ void loader_main(u64 image, u64 image_end) {
     for (;;) __asm__ volatile("wfe");
 #endif
     checkpoint("entry");                                   // 0
-    log_to_ramoops(RAMOOPS_DEFAULT, RAMOOPS_CONSOLE, "published address");
+    log_to_ramoops(RAMOOPS_DEFAULT, RAMOOPS_CONSOLE, "published console address");
     checkpoint("ramoops attach");                          // 1
 #ifdef TOKAY_QEMU
     uart_on = 1;
@@ -360,10 +430,9 @@ void loader_main(u64 image, u64 image_end) {
 #endif
     }
     if (found.ramoops && found.ramoops_addr && found.ramoops_addr != RAMOOPS_DEFAULT) {
-        // The published layout puts the console zone first when record-size is 0.
         u64 bytes = found.ramoops_console ? found.ramoops_console : found.ramoops_size;
-        if (found.ramoops_record) out_str("log: ramoops has dump records; the console zone is not first, not moving the log\n");
-        else log_to_ramoops(found.ramoops_addr, bytes, "from the device tree");
+        if (found.ramoops_record) out_str("log: ramoops has dump records; not moving the console\n");
+        else log_to_ramoops(found.ramoops_addr, bytes, "console from the device tree");
     }
     if (found.ramoops && found.ramoops_ecc) out_str("log: ramoops uses ECC; Linux may reject this log\n");
     checkpoint("device tree");                             // 3

@@ -51,6 +51,9 @@ static void stop(void) { for (;;) seL4_Yield(); }
 // The line of the first failed check() and its error, for a debugger or a
 // test reading the supervisor's memory (the AArch64 port's bring-up aid).
 volatile unsigned check_failed[2];
+// Last physical window device_index() tried to locate, for board stop reports.
+volatile seL4_Word device_request_pa;
+volatile unsigned device_request_bits;
 static void check_at(int error, unsigned line) {
     if(!error) return;
     if(!check_failed[0]) check_failed[0]=line, check_failed[1]=(unsigned)error;
@@ -94,6 +97,8 @@ static void skip_to(unsigned i,seL4_Word pa) {
 }
 // The device untyped holding [pa, pa + 2^bits) whose cursor has not passed pa.
 static unsigned device_index(seL4_Word pa,unsigned bits) {
+    device_request_pa=pa;
+    device_request_bits=bits;
     seL4_Word size=(seL4_Word)1<<bits;
     for(unsigned i=0;i<boot->untyped.end-boot->untyped.start;i++) {
         seL4_UntypedDesc d=boot->untypedList[i];

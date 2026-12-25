@@ -5,6 +5,7 @@
 
 void drop_to_el1(void (*entry)(u64), u64 arg);
 void enter_kernel(u64, u64, u64, u64, u64, u64, u64 entry);
+u64 stage_translate(u64 va);
 
 extern const u8 kernel_elf[], kernel_elf_end[];
 extern const u8 root_bin[], root_bin_end[];
@@ -14,9 +15,20 @@ static struct tokay_layout stage;
 static u64 stage_loader_base, stage_k_entry, stage_k_vbase, stage_k_pbase;
 static u64 stage_ui_p, stage_ui_end, stage_pv_off, stage_ui_entry, stage_apps_end;
 
+static int stage_layout_error;
+
 static void stage_die(const char *why) {
     u32 color = 0xd05050;
-    if (str_starts(why, "live FDT")) color = 0xd00000;
+    if (str_starts(why, "live FDT")) {
+        switch (stage_layout_error) {
+        case TOKAY_LAYOUT_BAD_FDT: color = 0xd00000; break;
+        case TOKAY_LAYOUT_NO_RAM: color = 0xd06000; break;
+        case TOKAY_LAYOUT_RESERVED: color = 0xd0a000; break;
+        case TOKAY_LAYOUT_TOO_BIG: color = 0x3040d0; break;
+        case TOKAY_LAYOUT_OVERFLOW: color = 0xa040c0; break;
+        default: color = 0xd05050; break;
+        }
+    }
     else if (str_starts(why, "root.bin")) color = 0xd06000;
     else if (str_starts(why, "empty initfs")) color = 0xd0a000;
     else if (str_starts(why, "kernel") || str_starts(why, "bad")) color = 0x3040d0;
@@ -24,7 +36,7 @@ static void stage_die(const char *why) {
     else if (str_starts(why, "seL4 returned")) color = 0x40c0c0;
     display_stage(color);
     out_str("stage: FATAL "); out_str(why); out_char('\n');
-    if (plog.zone) cache_flush((u64)plog.zone, (u64)plog.cap + PLOG_HEADER);
+    flush_logs();
     hold(10);
     reset_now();
     for (;;) __asm__ volatile("wfe");
@@ -57,8 +69,10 @@ static void stage_zero(u64 dst, u64 n) {
 }
 
 static void stage_invalidate(u64 start, u64 end) {
+    // ABL may leave the data cache enabled. Clean as well as invalidate so
+    // freshly copied kernel pages and boot page tables cannot be discarded.
     for (u64 at = start & ~63ul; at < end; at += 64)
-        __asm__ volatile("dc ivac, %0" ::"r"(at) : "memory");
+        __asm__ volatile("dc civac, %0" ::"r"(at) : "memory");
 }
 
 static u64 stage_rd(const u8 *p, int n) {
@@ -143,9 +157,13 @@ static u64 stage_lo_l1[512] __attribute__((aligned(4096)));
 static u64 stage_hi_l0[512] __attribute__((aligned(4096)));
 static u64 stage_hi_l1[512] __attribute__((aligned(4096)));
 static u64 stage_hi_l2[512] __attribute__((aligned(4096)));
+static u64 stage_hi_l3[512] __attribute__((aligned(4096)));
 
 static void stage_el1_main(u64 unused) {
     (void)unused;
+#ifndef TOKAY_QEMU
+    __asm__ volatile("msr S3_0_C12_C12_5, %0; isb" ::"r"(7ul) : "memory");
+#endif
 #ifdef TOKAY_QEMU
     // QEMU starts its GIC with SPIs and the boot core's private interrupts in
     // secure Group 0. Match targets/qemu64/entry.S: seL4 expects non-secure
@@ -154,6 +172,10 @@ static void stage_el1_main(u64 unused) {
     u32 lines = *(volatile u32 *)0x08000004ul & 0x1fu; // GICD_TYPER
     for (u32 i = 1; i <= lines; i++) *(volatile u32 *)(0x08000080ul + 4ul * i) = 0xffffffffu;
     __asm__ volatile("dsb sy" ::: "memory");
+    /* RAM-backed Tokay display fakes used by the host integration boot. */
+    *(volatile u32 *)0x48000040ul = 0x79450000ul;
+    *(volatile u32 *)0x48020000ul = 0;
+    *(volatile u32 *)0x48030000ul = 0;
 #endif
     for (u64 i = 0; i < 512; i++) {
         u64 pa = i << 30, attr;
@@ -169,11 +191,21 @@ static void stage_el1_main(u64 unused) {
     }
     stage_lo_l0[0] = (u64)stage_lo_l1 | STAGE_PTE_TABLE;
 
-    u64 vgb = stage_k_vbase & ~((1ul << 30) - 1), pgb = stage_k_pbase & ~((1ul << 30) - 1);
+    u64 vgb = stage_k_vbase & ~((1ul << 30) - 1), pgb = stage_k_pbase;
+    // vbase is 1 GiB-aligned but the Pixel physical base is only 2 MiB-aligned.
+    // Do not round the physical base down: this table starts at the ELF's exact
+    // virtual-to-physical pair, not at independent 1 GiB boundaries.
+    if (pgb & ((1ul << 21) - 1)) stage_die("kernel physical base is not 2 MiB aligned");
     stage_hi_l0[(vgb >> 39) & 511] = (u64)stage_hi_l1 | STAGE_PTE_TABLE;
     stage_hi_l1[(vgb >> 30) & 511] = (u64)stage_hi_l2 | STAGE_PTE_TABLE;
     for (u64 i = 0; i < 512; i++)
-        stage_hi_l2[i] = (pgb + (i << 21)) | STAGE_PTE_ATTR(4) | STAGE_PTE_AF | STAGE_PTE_BLOCK;
+        stage_hi_l2[i] = (pgb + (i << 21)) | STAGE_PTE_ATTR(4) | STAGE_PTE_SH_INNER |
+                         STAGE_PTE_AF | STAGE_PTE_BLOCK;
+    u64 first = (vgb >> 21) & 511;
+    stage_hi_l2[first] = (u64)stage_hi_l3 | STAGE_PTE_TABLE;
+    for (u64 i = 0; i < 512; i++)
+        stage_hi_l3[i] = (pgb + (first << 21) + (i << 12)) | STAGE_PTE_ATTR(4) |
+                         STAGE_PTE_SH_INNER | STAGE_PTE_AF | STAGE_PTE_TABLE;
 
     u64 mmfr0;
     __asm__ volatile("mrs %0, id_aa64mmfr0_el1" : "=r"(mmfr0));
@@ -182,13 +214,11 @@ static void stage_el1_main(u64 unused) {
     u64 tcr = 16ul | (1ul << 8) | (1ul << 10) | (3ul << 12) |
               (16ul << 16) | (1ul << 24) | (1ul << 26) | (3ul << 28) | (2ul << 30) |
               (ips << 32);
-#ifndef TOKAY_QEMU
     if (((mmfr0 >> 4) & 0xf) == 2) tcr |= 1ul << 36;
-#endif
 
     stage_invalidate(stage_k_pbase, stage_ui_end);
     stage_invalidate(stage.initfs_pa, stage_apps_end);
-    stage_invalidate((u64)stage_lo_l0, (u64)stage_hi_l2 + 4096);
+    stage_invalidate((u64)stage_lo_l0, (u64)stage_hi_l3 + 4096);
     __asm__ volatile(
         "dsb sy\n"
         "msr mair_el1, %0\n"
@@ -208,6 +238,11 @@ static void stage_el1_main(u64 unused) {
         "msr sctlr_el1, x9\n"
         "isb\n" ::"r"(STAGE_MAIR), "r"(tcr), "r"((u64)stage_lo_l0), "r"((u64)stage_hi_l0)
         : "x9", "memory");
+    u64 entry_par = stage_translate(stage_k_entry);
+    out_str("stage: entry translation PAR "); out_hex(entry_par); out_char('\n');
+    if (entry_par & 1) stage_die("upper kernel translation failed");
+    if ((entry_par & 0x0000fffffffff000ul) != stage_k_pbase)
+        stage_die("upper kernel translation has the wrong physical base");
     out_str("stage: MMU on, entering seL4\n");
     display_stage(0x40c080);
     enter_kernel(stage_ui_p, stage_ui_end, stage_pv_off, stage_ui_entry, 0, 0, stage_k_entry);
@@ -218,7 +253,21 @@ static void stage_boot(u64 image, u64 initfs_bytes, const struct fdt_found *foun
     display_stage(0x7b4bc4);
     stage_loader_base = image;
     int layout_result = tokay_layout_compute(found, initfs_bytes, &stage);
+#ifndef TOKAY_QEMU
+    if (layout_result == TOKAY_LAYOUT_BAD_FDT) {
+        // The measured retail tokay tree reserves nothing in a0000000..b0000000.
+        // Keep the other layout failures fatal, but let this handset continue
+        // when its ABL handoff tree is unreadable by the small loader parser.
+        stage.kernel_base = TOKAY_KERNEL_RAM_BASE;
+        stage.kernel_end = TOKAY_KERNEL_RAM_BASE + TOKAY_KERNEL_RAM_SIZE;
+        stage.root_pa = TOKAY_KERNEL_RAM_BASE + TOKAY_ROOT_OFFSET;
+        stage.initfs_pa = TOKAY_KERNEL_RAM_BASE + TOKAY_INITFS_OFFSET;
+        layout_result = TOKAY_LAYOUT_OK;
+        out_str("stage: live FDT rejected; using the measured stock RAM window\n");
+    }
+#endif
     if (layout_result != TOKAY_LAYOUT_OK) {
+        stage_layout_error = layout_result;
         out_str("stage: layout error "); out_dec((u64)(-layout_result)); out_char('\n');
         stage_die("live FDT contradicts the provisional layout");
     }
@@ -243,6 +292,13 @@ static void stage_boot(u64 image, u64 initfs_bytes, const struct fdt_found *foun
     stage_ui_entry = 0x100000ul;
     out_str("stage: root bytes "); out_hex(root_len); out_str(" initfs bytes ");
     out_hex(initfs_bytes); out_str(" entry "); out_hex(stage_ui_entry); out_char('\n');
+#ifndef TOKAY_QEMU
+    if (probe_write32(0x101f0054ul, 0xffu)) {
+        out_str("stage: GIC S2MPU protection clear faulted\n");
+    } else {
+        out_str("stage: GIC S2MPU protection cleared\n");
+    }
+#endif
     drop_to_el1(stage_el1_main, 0);
     stage_die("drop_to_el1 returned");
 }

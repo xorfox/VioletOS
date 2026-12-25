@@ -1,0 +1,72 @@
+/dts-v1/;
+/ {
+    #address-cells = <2>;
+    #size-cells = <2>;
+    interrupt-parent = <&gic>;
+    compatible = "google,tokay", "google,zumapro";
+    chosen {
+        seL4,kernel-devices = &gic, &timer, &console, &qemu_uart, &dpp, &decon, &wdt0, &wdt1;
+        stdout-path = &console;
+    };
+    cpus {
+        #address-cells = <2>;
+        #size-cells = <0>;
+        cpu@0   { device_type = "cpu"; compatible = "arm,armv8"; enable-method = "psci"; reg = <0x0 0x000>; };
+        cpu@100 { device_type = "cpu"; compatible = "arm,armv8"; enable-method = "psci"; reg = <0x0 0x100>; };
+        cpu@200 { device_type = "cpu"; compatible = "arm,armv8"; enable-method = "psci"; reg = <0x0 0x200>; };
+        cpu@300 { device_type = "cpu"; compatible = "arm,armv8"; enable-method = "psci"; reg = <0x0 0x300>; };
+        cpu@400 { device_type = "cpu"; compatible = "arm,armv8"; enable-method = "psci"; reg = <0x0 0x400>; };
+        cpu@500 { device_type = "cpu"; compatible = "arm,armv8"; enable-method = "psci"; reg = <0x0 0x500>; };
+        cpu@600 { device_type = "cpu"; compatible = "arm,armv8"; enable-method = "psci"; reg = <0x0 0x600>; };
+        cpu@700 { device_type = "cpu"; compatible = "arm,armv8"; enable-method = "psci"; reg = <0x0 0x700>; };
+    };
+    psci {
+        compatible = "arm,psci-1.0";
+        method = "smc";
+    };
+    console: ramoops@48040000 {
+        compatible = "violet,ramoops-console";
+        reg = <0x0 0x48040000 0x0 0x10000>;
+    };
+    qemu_uart: serial@9000000 {
+        compatible = "violet,qemu-uart";
+        reg = <0x0 0x09000000 0x0 0x1000>;
+    };
+    uart: serial@10870000 {
+        compatible = "samsung,exynos-uart";
+        reg = <0x0 0x10870000 0x0 0x1000>;
+        reg-io-width = <4>;
+    };
+    memory@40000000 {
+        device_type = "memory";
+        reg = <0x0 0x40000000 0x0 0x08000000>;
+    };
+    gic: interrupt-controller@8000000 {
+        compatible = "arm,gic-v3";
+        #interrupt-cells = <3>;
+        interrupt-controller;
+        /* QEMU virt places the redistributors at 0x080a0000, not directly
+         * after the distributor. Map only the first core's two 64 KiB banks. */
+        reg = <0x0 0x08000000 0x0 0x10000>, <0x0 0x080a0000 0x0 0x20000>;
+    };
+    wdt0: watchdog@48020000 {
+        compatible = "violet,tokay-wdt0";
+        reg = <0x0 0x48020000 0x0 0x1000>;
+    };
+    wdt1: watchdog@48030000 {
+        compatible = "violet,tokay-wdt1";
+        reg = <0x0 0x48030000 0x0 0x1000>;
+    };
+    dpp: dpp@48000000 {
+        compatible = "google,dpp";
+        reg = <0x0 0x48000000 0x0 0x1000>;
+    };
+    decon: decon@48010000 {
+        compatible = "google,decon";
+        reg = <0x0 0x48010000 0x0 0x1000>;
+    };
+    timer: timer {
+        compatible = "arm,armv8-timer";
+        interrupts = <1 13 0xf08>, <1 14 0xf08>, <1 11 0xf08>, <1 10 0xf08>;
+    };
+};

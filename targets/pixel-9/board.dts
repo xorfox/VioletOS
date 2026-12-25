@@ -5,7 +5,7 @@
     interrupt-parent = <&gic>;
     compatible = "google,tokay", "google,zumapro";
     chosen {
-        seL4,kernel-devices = &gic, &timer, &console;
+        seL4,kernel-devices = &gic, &timer, &console, &dpp, &decon, &wdt0, &wdt1;
         stdout-path = &console;
     };
     cpus {
@@ -29,25 +29,41 @@
      * kernel.py --console uart selects the Exynos node below instead. */
     console: ramoops@fd3ff000 {
         compatible = "violet,ramoops-console";
-        reg = <0x0 0xfd3ff000 0x0 0x200000>;
+        reg = <0x0 0xfd3ff000 0x0 0x10000>;
     };
     uart: serial@10870000 {
         compatible = "samsung,exynos-uart";
         reg = <0x0 0x10870000 0x0 0x1000>;
         reg-io-width = <4>;
     };
-    /* UNCONFIRMED until package 1.3 reads the live FDT: provisional 256 MiB
-     * kernel RAM at 0xa0000000. The stock tree's 2 GiB node is a placeholder;
-     * its exact fixed reservations are in docs/pixel9/stock-device-tree.md. */
+    /* Only the kernel, root objects and initial root task are seL4 free RAM.
+     * Starting at 0xa8000000, initfs, surfaces, app pools and the camera
+     * fixture are static device-backed RAM for device_untyped(). */
     memory@a0000000 {
         device_type = "memory";
-        reg = <0x0 0xa0000000 0x0 0x10000000>;
+        reg = <0x0 0xa0000000 0x0 0x08000000>;
     };
     gic: interrupt-controller@10400000 {
         compatible = "arm,gic-v3";
         #interrupt-cells = <3>;
         interrupt-controller;
-        reg = <0x0 0x10400000 0x0 0x10000>, <0x0 0x10440000 0x0 0x200000>;
+        reg = <0x0 0x10400000 0x0 0x10000>, <0x0 0x10440000 0x0 0x20000>;
+    };
+    wdt0: watchdog@10060000 {
+        compatible = "violet,tokay-wdt0";
+        reg = <0x0 0x10060000 0x0 0x1000>;
+    };
+    wdt1: watchdog@10070000 {
+        compatible = "violet,tokay-wdt1";
+        reg = <0x0 0x10070000 0x0 0x1000>;
+    };
+    dpp: dpp@19900000 {
+        compatible = "google,dpp";
+        reg = <0x0 0x19900000 0x0 0x1000>;
+    };
+    decon: decon@19470000 {
+        compatible = "google,decon";
+        reg = <0x0 0x19470000 0x0 0x1000>;
     };
     /* Zumapro ARM generic timer: secure physical, non-secure physical,
      * virtual, hypervisor PPIs. Non-secure physical INTID 30 was seen live. */

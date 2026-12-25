@@ -64,7 +64,13 @@ def build(out: Path, timeout_sec: int = 60, cores: int = 1, console: str = "ramo
     platform_include = REPO / "platform/sel4/include"
     loader_dir = REPO / "platform/sel4/loader"
     defines = ["-DNDEBUG", f"-DROOT_BYTES={ROOT_BYTES:#x}", f"-DVIOLET_CORES={cores}",
-               "-DVIOLET_QEMU", "-DVIOLET_TOKAY"]
+               "-DVIOLET_QEMU", "-DVIOLET_TOKAY", "-Dboard_on_stop=tokay_on_stop"]
+    qemu = os.environ.get("VIOLET_TOKAY_QEMU") == "1"
+    if qemu:
+        defines.append("-DTOKAY_QEMU=1")
+    for checkpoint in ("WIRE_DEVICES", "AFTER_WIRE", "ON_STOP"):
+        if os.environ.get(f"VIOLET_TOKAY_RESET_{checkpoint}") == "1":
+            defines.append(f"-DVIOLET_TOKAY_RESET_{checkpoint}=1")
 
     def run(cmd, **kwargs):
         subprocess.run([str(c) for c in cmd], cwd=out, check=True, **kwargs)
@@ -155,7 +161,9 @@ def build(out: Path, timeout_sec: int = 60, cores: int = 1, console: str = "ramo
     finally:
         if saved_skip is None:
             os.environ.pop("VIOLET_OPEN_SKIP", None)
-    return stage_boot(out, timeout_sec, False, None, None, True,
+    if initfs_path.stat().st_size > 0x01000000:
+        raise SystemExit(f"tokay initfs exceeds its 16 MiB device window: {initfs_path.stat().st_size} bytes")
+    return stage_boot(out, timeout_sec, qemu, None, None, True,
                       kernel / "kernel.elf", out / "root.bin", initfs_path, console)
 
 

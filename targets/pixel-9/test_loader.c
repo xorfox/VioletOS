@@ -15,6 +15,7 @@ static void out_char(char c) { if (text_len + 1 < sizeof text) text[text_len++] 
 
 #include "loader/fdt.h"
 #include "loader/layout.h"
+#include "loader/text.h"
 
 static int failures;
 #define CHECK(cond) do { if (!(cond)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
@@ -229,7 +230,8 @@ static void test_fdt_report(void) {
     CHECK(f.fb_width == 1080 && f.fb_height == 2424 && f.fb_stride == 4320);
     CHECK(!strcmp(f.fb_format, "a8r8g8b8"));
     CHECK(f.ramoops && f.ramoops_addr == 0xfd3ff000u && f.ramoops_size == 0x400000u);
-    CHECK(f.ramoops_console == 0x200000u && f.ramoops_record == 0 && f.ramoops_ecc == 0);
+    CHECK(f.ramoops_console == 0x200000u && f.ramoops_pmsg == 0x200000u);
+    CHECK(f.ramoops_record == 0 && f.ramoops_ecc == 0);
     CHECK(strstr(text, "fdt: /model \"Test Tokay\""));
     CHECK(strstr(text, "fdt: /compatible \"google,tokay\", \"google,zumapro\""));
     CHECK(strstr(text, "fdt: memreserve [0x90000000 +0x60000]"));
@@ -290,6 +292,55 @@ static void test_fdt_damage(void) {
     CHECK(!fdt_report(blob, sizeof blob).ok);
 }
 
+static void test_fdt_many_ranges(void) {
+    s_len = str_len = 0;
+    begin("");
+    prop_cells("#address-cells", 1, 2u);
+    prop_cells("#size-cells", 1, 2u);
+#ifdef TOKAY_QEMU
+    uint32_t memory_base = 0x40000000u;
+#else
+    uint32_t memory_base = 0x80000000u;
+#endif
+    begin("memory@80000000");
+    prop_str("device_type", "memory");
+    prop_cells("reg", 4, 0u, memory_base, 0u, 0x80000000u);
+    end();
+    begin("reserved-memory");
+    prop_cells("#address-cells", 1, 2u);
+    prop_cells("#size-cells", 1, 2u);
+    for (uint32_t i = 0; i < 80; i++) {
+        char name[16];
+        snprintf(name, sizeof name, "r%u", i);
+        begin(name);
+        prop_cells("reg", 4, 0u, 0x90000000u + i * 0x100000u, 0u, 0x100000u);
+        end();
+    }
+    end();
+    end();
+    finish();
+    struct fdt_found found = fdt_report(blob, sizeof blob);
+    CHECK(found.ok);
+    CHECK(found.memory_ranges == 1);
+    CHECK(found.reserved_ranges == 81);
+    struct tokay_layout layout;
+    CHECK(tokay_layout_compute(&found, 0x1000, &layout) == TOKAY_LAYOUT_OK);
+}
+
+static void test_text(void) {
+    uint8_t upper[7], lower[7], digit[7], punctuation[7];
+    tokay_text_glyph('A', upper);
+    tokay_text_glyph('a', lower);
+    tokay_text_glyph('0', digit);
+    tokay_text_glyph(':', punctuation);
+    CHECK(!memcmp(upper, lower, sizeof upper));
+    CHECK(!memcmp(digit, tokay_text_alnum[0], sizeof digit));
+    CHECK(!memcmp(upper, tokay_text_alnum[10], sizeof upper));
+    CHECK(punctuation[1] && punctuation[4]);
+    tokay_text_glyph(' ', punctuation);
+    for (int i = 0; i < 7; i++) CHECK(!punctuation[i]);
+}
+
 static void test_layout(void) {
     // Every fixed reg range in the extracted stock tree (the 14 reg <none>
     // shared pools are deliberately not fixed reservations).
@@ -327,7 +378,7 @@ static void test_layout(void) {
     CHECK(layout.root_pa == 0x40400000ul && layout.initfs_pa == 0x4a000000ul);
 #else
     CHECK(layout.kernel_base == 0xa0000000ul && layout.kernel_end == 0xb0000000ul);
-    CHECK(layout.root_pa == 0xa0400000ul && layout.initfs_pa == 0xa0800000ul);
+    CHECK(layout.root_pa == 0xa0400000ul && layout.initfs_pa == 0xa8000000ul);
 #endif
 
     // Every stock range, when moved into the provisional window, is refused.
@@ -355,6 +406,8 @@ int main(void) {
     test_plog_continue();
     test_fdt_report();
     test_fdt_damage();
+    test_fdt_many_ranges();
+    test_text();
     test_layout();
     if (failures) { printf("tokay loader: %d failure(s)\n", failures); return 1; }
     printf("tokay loader: ok\n");

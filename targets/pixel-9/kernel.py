@@ -100,13 +100,48 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
 
     plat = src / "src/plat/tokay"
     plat.mkdir(parents=True, exist_ok=True)
-    board = (HERE / "board.dts").read_text()
+    qemu = os.environ.get("VIOLET_TOKAY_QEMU") == "1"
+    board = (HERE / ("board-qemu.dts" if qemu else "board.dts")).read_text()
     if console == "uart":
         board = board.replace("&console;", "&uart;")
     parent.update(plat / "board.dts", board.encode())
     parent.update(plat / "config.cmake", (HERE / "config.cmake").read_bytes())
+    parent.update(src / "tools/hardware.yml", (HERE / "hardware.yml").read_bytes())
+    parent.update(src / "include/arch/arm/arch/64/mode/hardware.h", (HERE / "hardware64.h").read_bytes())
+    parent.update(src / "src/arch/arm/machine/gic_v3.c", (HERE / "gic_v3.c").read_bytes())
+    parent.update(src / "src/arch/arm/kernel/boot.c", (HERE / "boot.c").read_bytes())
+    parent.update(src / "src/arch/arm/64/kernel/vspace.c", (HERE / "vspace.c").read_bytes())
+    parent.update(src / "src/arch/arm/64/head.S", (HERE / "head.S").read_bytes())
     parent.update(src / "src/drivers/serial/tokay-ramoops.c", (HERE / "tokay-ramoops.c").read_bytes())
     parent.update(src / "include/tokay-plog.h", (HERE / "loader/plog.h").read_bytes())
+    parent.update(src / "include/tokay-text.h", (HERE / "loader/text.h").read_bytes())
+    parent.update(src / "include/tokay-display.h", (HERE / "loader/display.h").read_bytes())
+    diagnostic = "#pragma once\n"
+    if qemu:
+        diagnostic += "#define TOKAY_QEMU 1\n"
+    if os.environ.get("VIOLET_TOKAY_WDT_MAINTENANCE") == "1":
+        diagnostic += "#define TOKAY_WDT_MAINTENANCE 1\n"
+    if os.environ.get("VIOLET_TOKAY_FB_CONSOLE") == "1":
+        diagnostic += "#define TOKAY_FB_CONSOLE 1\n"
+    if os.environ.get("VIOLET_TOKAY_WDT_RESET_AT_ENTRY") == "1":
+        diagnostic += "#define TOKAY_WDT_RESET_AT_ENTRY 1\n"
+    if os.environ.get("VIOLET_TOKAY_WDT_RELOAD_AT_ENTRY") == "1":
+        diagnostic += "#define TOKAY_WDT_RELOAD_AT_ENTRY 1\n"
+    if os.environ.get("VIOLET_TOKAY_WDT_RESET_AFTER_INIT") == "1":
+        diagnostic += "#define TOKAY_WDT_RESET_AFTER_INIT 1\n"
+    if os.environ.get("VIOLET_TOKAY_WDT_KEEPALIVE_AFTER_INIT") == "1":
+        diagnostic += "#define TOKAY_WDT_KEEPALIVE_AFTER_INIT 1\n"
+    if os.environ.get("VIOLET_TOKAY_WDT_KEEPALIVE_EARLY") == "1":
+        diagnostic += "#define TOKAY_WDT_KEEPALIVE_EARLY 1\n"
+    if os.environ.get("VIOLET_TOKAY_HOLD_KERNEL_ENTRY") == "1":
+        diagnostic += "#define TOKAY_HOLD_AT_ENTRY 1\n"
+    if os.environ.get("VIOLET_TOKAY_HOLD_AFTER_INIT") == "1":
+        diagnostic += "#define TOKAY_HOLD_AFTER_INIT 1\n"
+    if os.environ.get("VIOLET_TOKAY_RESET_AFTER_WIRE") == "1":
+        diagnostic += '#define TOKAY_HOLD_MARKER "TOKAY-WIRE\\n"\n'
+    elif os.environ.get("VIOLET_TOKAY_HOLD_BEFORE_RESTORE") == "1":
+        diagnostic += '#define TOKAY_HOLD_MARKER "TOKAY-RESTORE\\n"\n#define TOKAY_EMIT_RESTORE_MARKER 1\n'
+    parent.update(src / "include/tokay-diagnostic.h", diagnostic.encode())
     parent.update(
         src / "include/arch/arm/arch/object/ellis_timer.h",
         (REPO / "kernel/sel4/aarch64/ellis_timer.h").read_bytes(),
@@ -173,12 +208,25 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
 
     devices = (kernel / "gen_headers/plat/machine/devices_gen.h").read_text()
     frames = {int(pa, 16) for pa in re.findall(r"\.paddr = (0x[0-9a-fA-F]+),", devices)}
-    console_address = 0x10870000 if console == "uart" else 0xfd3ff000
-    for address in (0x10400000, 0x10440000, console_address):
+    console_address = 0x10870000 if console == "uart" else 0x48040000 if qemu else 0xfd3ff000
+    mappings = (0x08000000, 0x080a0000, 0x09000000, 0x48000000, 0x48010000, 0x48020000, 0x48030000) if qemu else (
+        0x10060000, 0x10070000, 0x10400000, 0x10440000, 0x19470000, 0x19900000
+    )
+    for address in (*mappings, console_address):
         if address not in frames:
             sys.exit(f"Tokay kernel is missing its {address:#x} device mapping")
-    if console == "ramoops" and not all(pa in frames for pa in range(0xfd3ff000, 0xfd5ff000, 4096)):
-        sys.exit("Tokay kernel must map the full 2 MiB ramoops console")
+    ramoops_start = 0x48040000 if qemu else 0xfd3ff000
+    if console == "ramoops" and not all(pa in frames for pa in range(ramoops_start, ramoops_start + 0x10000, 4096)):
+        sys.exit("Tokay kernel must map the 64 KiB ramoops console")
+    avail = re.search(r"avail_p_regs\[\]\s*=\s*\{(.*?)\n\};", devices, re.S)
+    regions = set() if avail is None else {
+        (int(start, 16), int(end, 16)) for start, end in re.findall(
+            r"\.start\s*=\s*(0x[0-9a-fA-F]+),\s*\.end\s*=\s*(0x[0-9a-fA-F]+)", avail.group(1)
+        )
+    }
+    expected_ram = (0x40000000, 0x48000000) if qemu else (0xa0000000, 0xa8000000)
+    if expected_ram not in regions:
+        sys.exit("Tokay free RAM must be exactly the 128 MiB kernel/root window")
     elf = kernel / "kernel.elf"
     print(f"tokay: built {elf} ({elf.stat().st_size:,} bytes, cores {cores}, console {console})")
     print(f"tokay: sha256 {hashlib.sha256(elf.read_bytes()).hexdigest()}")

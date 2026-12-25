@@ -100,7 +100,11 @@ static uint64_t fdt_cells(const uint8_t *p, unsigned cells) {
 // 1 if `blob` is a device tree no larger than `max_total` whose blocks lie inside it.
 static int fdt_open(struct fdt *f, const void *blob, uint32_t max_total) {
     const uint8_t *b = (const uint8_t *)blob;
-    if (!b || fdt_be32(b) != FDT_MAGIC) return 0;
+    if (!b) { out_str("fdt: OPEN null pointer\n"); return 0; }
+    if (fdt_be32(b) != FDT_MAGIC) {
+        out_str("fdt: OPEN bad magic "); out_hex(fdt_be32(b)); out_char('\n');
+        return 0;
+    }
     f->blob = b;
     f->total = fdt_be32(b + 4);
     f->off_struct = fdt_be32(b + 8);
@@ -109,10 +113,19 @@ static int fdt_open(struct fdt *f, const void *blob, uint32_t max_total) {
     f->version = fdt_be32(b + 20);
     f->size_strings = fdt_be32(b + 32);
     f->size_struct = fdt_be32(b + 36);
-    if (f->version < 17 || f->total < 40 || f->total > max_total) return 0;
-    if (f->off_struct > f->total || f->size_struct > f->total - f->off_struct) return 0;
-    if (f->off_strings > f->total || f->size_strings > f->total - f->off_strings) return 0;
-    if (f->off_rsvmap > f->total - 16) return 0;
+    if (f->version < 17 || f->total < 40 || f->total > max_total) {
+        out_str("fdt: OPEN bad total/version "); out_hex(f->total);
+        out_str(" limit "); out_hex(max_total); out_str(" version "); out_dec(f->version); out_char('\n');
+        return 0;
+    }
+    if (f->off_struct > f->total || f->size_struct > f->total - f->off_struct ||
+        f->off_strings > f->total || f->size_strings > f->total - f->off_strings ||
+        f->off_rsvmap > f->total - 16) {
+        out_str("fdt: OPEN bad blocks struct "); out_hex(f->off_struct); out_str(" +"); out_hex(f->size_struct);
+        out_str(" strings "); out_hex(f->off_strings); out_str(" +"); out_hex(f->size_strings);
+        out_str(" rsv "); out_hex(f->off_rsvmap); out_str(" total "); out_hex(f->total); out_char('\n');
+        return 0;
+    }
     return 1;
 }
 
@@ -122,19 +135,28 @@ static int fdt_strnlen(const uint8_t *p, uint32_t limit) {
     return -1;
 }
 
+static int fdt_walk_error(const struct fdt *f, const struct fdt_cursor *c, const char *why) {
+    out_str("fdt: WALK "); out_str(why); out_str(" at "); out_hex(c->off);
+    out_str(" depth "); out_dec((uint64_t)c->depth);
+    out_str(" struct-size "); out_hex(f->size_struct); out_char('\n');
+    return -1;
+}
+
 // The next node start, node end or property. 1 with *ev filled, 0 at the end
 // of the tree, -1 if the structure block is malformed.
 static int fdt_next(const struct fdt *f, struct fdt_cursor *c, struct fdt_event *ev) {
     const uint8_t *s = f->blob + f->off_struct;
     for (;;) {
-        if (c->off > f->size_struct || f->size_struct - c->off < 4) return -1;
+        if (c->off > f->size_struct || f->size_struct - c->off < 4)
+            return fdt_walk_error(f, c, "truncated tag");
         uint32_t tag = fdt_be32(s + c->off);
         c->off += 4;
         if (tag == FDT_NOP) continue;
-        if (tag == FDT_END) return c->depth == 0 ? 0 : -1;
+        if (tag == FDT_END) return c->depth == 0 ? 0 : fdt_walk_error(f, c, "unclosed node");
         if (tag == FDT_BEGIN_NODE) {
             int n = fdt_strnlen(s + c->off, f->size_struct - c->off);
-            if (n < 0 || c->depth >= FDT_MAX_DEPTH) return -1;
+            if (n < 0) return fdt_walk_error(f, c, "unterminated node name");
+            if (c->depth >= FDT_MAX_DEPTH) return fdt_walk_error(f, c, "depth limit");
             ev->kind = tag; ev->depth = c->depth; ev->name = (const char *)(s + c->off);
             ev->data = 0; ev->len = 0;
             c->off += ((uint32_t)n + 1 + 3) & ~3u;
@@ -142,31 +164,35 @@ static int fdt_next(const struct fdt *f, struct fdt_cursor *c, struct fdt_event 
             return 1;
         }
         if (tag == FDT_END_NODE) {
-            if (c->depth == 0) return -1;
+            if (c->depth == 0) return fdt_walk_error(f, c, "extra end node");
             c->depth--;
             ev->kind = tag; ev->depth = c->depth; ev->name = ""; ev->data = 0; ev->len = 0;
             return 1;
         }
         if (tag == FDT_PROP) {
-            if (c->depth == 0 || f->size_struct - c->off < 8) return -1;
+            if (c->depth == 0) return fdt_walk_error(f, c, "property outside node");
+            if (f->size_struct - c->off < 8) return fdt_walk_error(f, c, "truncated property");
             uint32_t len = fdt_be32(s + c->off), nameoff = fdt_be32(s + c->off + 4);
             c->off += 8;
-            if (len > f->size_struct - c->off || nameoff >= f->size_strings) return -1;
+            if (len > f->size_struct - c->off) return fdt_walk_error(f, c, "property beyond structure");
+            if (nameoff >= f->size_strings) return fdt_walk_error(f, c, "property name offset");
             const uint8_t *name = f->blob + f->off_strings + nameoff;
-            if (fdt_strnlen(name, f->size_strings - nameoff) < 0) return -1;
+            if (fdt_strnlen(name, f->size_strings - nameoff) < 0)
+                return fdt_walk_error(f, c, "unterminated property name");
             ev->kind = tag; ev->depth = c->depth - 1; ev->name = (const char *)name;
             ev->data = s + c->off; ev->len = len;
             c->off += (len + 3) & ~3u;
             return 1;
         }
-        return -1;
+        out_str("fdt: WALK tag "); out_hex(tag); out_char('\n');
+        return fdt_walk_error(f, c, "unknown tag");
     }
 }
 
 // ---- the report ------------------------------------------------------------
 
-#define FDT_MAX_MEMORY_RANGES 8
-#define FDT_MAX_RESERVED_RANGES 64
+#define FDT_MAX_MEMORY_RANGES 16
+#define FDT_MAX_RESERVED_RANGES 128
 
 struct fdt_range {
     uint64_t addr, size;
@@ -186,7 +212,7 @@ struct fdt_found {
     // A node compatible "ramoops".
     int ramoops;
     uint64_t ramoops_addr, ramoops_size;
-    uint32_t ramoops_console, ramoops_record, ramoops_ecc;
+    uint32_t ramoops_console, ramoops_pmsg, ramoops_record, ramoops_ecc;
 };
 
 // One node's properties, gathered until its first child or its end.
@@ -194,7 +220,7 @@ struct fdt_node_note {
     int live, depth, is_fb, is_ramoops, no_map, reusable;
     const char *name;
     const uint8_t *reg, *compatible, *format;
-    uint32_t reg_len, compatible_len, format_len, width, height, stride, console, record, ecc;
+    uint32_t reg_len, compatible_len, format_len, width, height, stride, console, pmsg, record, ecc;
     int has_width, has_height, has_stride;
 };
 
@@ -282,10 +308,12 @@ static void fdt_note_finish(struct fdt_node_note *n, struct fdt_found *found,
         found->ramoops_addr = has_reg ? fdt_cells(n->reg, ac) : 0;
         found->ramoops_size = has_reg ? fdt_cells(n->reg + 4 * ac, sc) : 0;
         found->ramoops_console = n->console;
+        found->ramoops_pmsg = n->pmsg;
         found->ramoops_record = n->record;
         found->ramoops_ecc = n->ecc;
         out_str("fdt: ramoops "); out_str(n->name); fdt_out_reg(n->reg, n->reg_len, ac, sc);
         out_str(" console-size "); out_hex(n->console);
+        out_str(" pmsg-size "); out_hex(n->pmsg);
         out_str(" record-size "); out_hex(n->record);
         out_str(" ecc-size "); out_hex(n->ecc); out_char('\n');
     }
@@ -380,6 +408,7 @@ static struct fdt_found fdt_report(const void *blob, uint32_t max_total) {
                 if (str_eq(p, "height")) note.height = v, note.has_height = 1;
                 if (str_eq(p, "stride")) note.stride = v, note.has_stride = 1;
                 if (str_eq(p, "console-size")) note.console = v;
+                if (str_eq(p, "pmsg-size")) note.pmsg = v;
                 if (str_eq(p, "record-size")) note.record = v;
                 if (str_eq(p, "ecc-size")) note.ecc = v;
             }

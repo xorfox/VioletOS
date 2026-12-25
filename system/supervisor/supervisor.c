@@ -1022,7 +1022,12 @@ static void reset_allocator(void) {
   for (unsigned i = 0; i < boot->untyped.end - boot->untyped.start; i++) {
     seL4_UntypedDesc d = boot->untypedList[i];
     cursor[i] = d.paddr;
-    if (!d.isDevice && d.sizeBits > largest) {
+    bool shared = !d.isDevice;
+#ifdef VIOLET_TOKAY
+    // Keep the 64 MiB app-kernel untyped spare; services share at most 32 MiB.
+    shared = shared && d.sizeBits <= 25;
+#endif
+    if (shared && d.sizeBits > largest) {
       largest = d.sizeBits;
       ram = boot->untyped.start + i;
     }
