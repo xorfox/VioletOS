@@ -38,6 +38,7 @@ void read_cpu_state(u64 out[10]);
 #define MODE_BUS_TSZ_MASK (3u << 17)
 #define MODE_CH_TSZ_MASK (3u << 29)
 
+#ifndef TOKAY_HANDOFF_ONLY
 static int rd(u32 off, u32 *value) { return probe_read32(SPI20 + off, value); }
 static int wr(u32 off, u32 value) { return probe_write32(SPI20 + off, value); }
 
@@ -86,25 +87,25 @@ static int spi_transfer(const u8 *tx, u32 tx_len, u8 *rx, u32 rx_len) {
         result = -8;
         goto out;
     }
-    for (u32 i = 0; i < tx_len; i += 4) {
-        u32 word = 0;
-        for (u32 j = 0; j < 4 && i + j < tx_len; j++) word |= (u32)tx[i + j] << (8 * j);
-        if (wr(TX_DATA, word)) { result = -9; goto out; }
+    // Google's 8-bit writesb_32() path writes one byte per FIFO register.
+    for (u32 i = 0; i < tx_len; i++) {
+        if (wr(TX_DATA, tx[i])) { result = -9; goto out; }
     }
     if (wr(CH_CFG, ch)) { result = -10; goto out; }
     result = spi_wait_rx(count);
     if (result) goto out;
-    for (u32 i = 0; i < rx_len; i += 4) {
+    // And its readsb_32() path reads one byte per FIFO register.
+    for (u32 i = 0; i < rx_len; i++) {
         u32 word;
         if (rd(RX_DATA, &word)) { result = -11; goto out; }
-        for (u32 j = 0; j < 4 && i + j < rx_len; j++) rx[i + j] = word >> (8 * j);
+        rx[i] = word;
     }
     if (!rx_len) {
         u8 discard[128];
-        for (u32 i = 0; i < count; i += 4) {
+        for (u32 i = 0; i < count; i++) {
             u32 word;
             if (rd(RX_DATA, &word)) { result = -12; goto out; }
-            for (u32 j = 0; j < 4 && i + j < count; j++) discard[i + j] = word >> (8 * j);
+            discard[i] = word;
         }
     }
 out:
@@ -121,6 +122,12 @@ static void delay_ms(u32 ms) {
     while (read_counter() < until) {}
 }
 
+#endif
+
+#ifndef TOKAY_HANDOFF_ONLY
+#ifndef TOKAY_TOUCH_PROBE_STAGE
+#define TOKAY_TOUCH_PROBE_STAGE 5
+#endif
 // Return one only for a complete IDENTIFY report. The caller uses a longer
 // failure hold so an automated handset trial can distinguish the result by time.
 int tokay_touch_probe(void) {
@@ -135,6 +142,10 @@ int tokay_touch_probe(void) {
         out_str("touch: clock is off; IDENTIFY not attempted\n");
         return 0;
     }
+#if TOKAY_TOUCH_PROBE_STAGE == 1
+    out_str("touch: stage 1 clock read complete\n");
+    return 1;
+#endif
     if (wr(SLAVE_SEL, SLAVE_SIG_INACT) || wr(INT_EN, 0) || wr(MODE_CFG, 0) ||
         wr(PACKET_CNT, 0) || wr(PENDING_CLR, 0x1f) || wr(PENDING_CLR, 0) ||
         wr(SWAP_CFG, 0) || wr(FB_CLK, 0)) {
@@ -142,14 +153,27 @@ int tokay_touch_probe(void) {
         return 0;
     }
     spi_flush();
+#if TOKAY_TOUCH_PROBE_STAGE == 2
+    out_str("touch: stage 2 SPI configuration complete\n");
+    return 1;
+#endif
     // syna_tcm_write_message(): command, little-endian payload length, payload.
-    // The 0xa5 marker belongs to reads, not command writes.
+    // The 0xa5 marker belongs to reads, not command writes. Keep the alternate
+    // form behind an explicit probe option to resolve this handset's behavior.
+#ifdef TOKAY_TOUCH_PROBE_MARKER
+    const u8 identify[4] = {0xa5, 0x02, 0, 0};
+#else
     const u8 identify[3] = {0x02, 0, 0};
+#endif
     int result = spi_transfer(identify, sizeof identify, 0, 0);
     if (result) {
         out_kv("touch: IDENTIFY write failed ", (u32)(-result));
         return 0;
     }
+#if TOKAY_TOUCH_PROBE_STAGE == 3
+    out_str("touch: stage 3 IDENTIFY write complete\n");
+    return 1;
+#endif
     delay_ms(2);
     u8 reply[28];
     result = spi_transfer(0, 0, reply, sizeof reply);
@@ -164,6 +188,10 @@ int tokay_touch_probe(void) {
         out_char(hex[reply[i] & 15]);
     }
     out_char('\n');
+#if TOKAY_TOUCH_PROBE_STAGE == 4
+    out_str("touch: stage 4 reply read complete\n");
+    return 1;
+#endif
     if (reply[0] != 0xa5 || reply[1] != 0x10) {
         out_str("touch: no IDENTIFY report (bad marker/code)\n");
         return 0;
@@ -182,3 +210,48 @@ int tokay_touch_probe(void) {
     out_str("touch: IDENTIFY valid\n");
     return 1;
 }
+#else
+// Read-only GIC/timer handoff check. This uses the same result hold as the
+// Touch probe, but never writes a device register.
+int tokay_touch_probe(void) {
+    u64 sre, ctlr, pmr, igrpen, cpacr, cntkctl, cntvctl;
+    __asm__ volatile("mrs %0, S3_0_C12_C12_5" : "=r"(sre));      // ICC_SRE_EL1
+    __asm__ volatile("mrs %0, S3_0_C12_C12_4" : "=r"(ctlr));     // ICC_CTLR_EL1
+    __asm__ volatile("mrs %0, S3_0_C4_C6_0" : "=r"(pmr));        // ICC_PMR_EL1
+    __asm__ volatile("mrs %0, S3_0_C12_C12_7" : "=r"(igrpen));   // ICC_IGRPEN1_EL1
+    __asm__ volatile("mrs %0, S3_0_C1_C0_2" : "=r"(cpacr));      // CPACR_EL1
+    __asm__ volatile("mrs %0, S3_0_C14_C1_0" : "=r"(cntkctl));   // CNTKCTL_EL1
+    __asm__ volatile("mrs %0, S3_3_C14_C3_1" : "=r"(cntvctl));   // CNTV_CTL_EL0
+    u32 gicd, waker, group;
+    if (probe_read32(0x10400000ul, &gicd) ||
+        probe_read32(0x10440014ul, &waker) ||
+        probe_read32(0x10450080ul, &group)) {
+        out_str("handoff: GIC register read faulted\n");
+        return 0;
+    }
+    out_kv("handoff: ICC_SRE_EL1 ", sre);
+    out_kv("handoff: ICC_CTLR_EL1 ", ctlr);
+    out_kv("handoff: ICC_PMR_EL1 ", pmr);
+    out_kv("handoff: ICC_IGRPEN1_EL1 ", igrpen);
+    out_kv("handoff: CPACR_EL1 ", cpacr);
+    out_kv("handoff: CNTKCTL_EL1 ", cntkctl);
+    out_kv("handoff: CNTV_CTL_EL0 ", cntvctl);
+    out_kv("handoff: GICD_CTLR ", gicd);
+    out_kv("handoff: GICR_WAKER ", waker);
+    out_kv("handoff: GICR_IGROUPR0 ", group);
+    int cpu_ok = (sre & 1) && (igrpen & 1) && (pmr & 0xff) && (ctlr & 2);
+    int gic_ok = (gicd & 2) && (group & (1u << 27));
+    (void)cpu_ok;
+    (void)gic_ok;
+#if TOKAY_HANDOFF_CHECK == 1
+    int ok = cpu_ok;
+#elif TOKAY_HANDOFF_CHECK == 2
+    int ok = gic_ok;
+#else
+    int ok = cpu_ok && gic_ok;
+#endif
+    out_str(ok ? "handoff: virtual timer delivery state compatible\n" :
+                 "handoff: virtual timer delivery state incomplete\n");
+    return ok;
+}
+#endif

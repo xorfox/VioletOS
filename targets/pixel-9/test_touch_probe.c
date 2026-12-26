@@ -20,13 +20,23 @@ static struct transfer transfers[2];
 static uint32_t rx_offsets[2];
 static uint32_t regs[0x30 / 4];
 static int current, next_transfer, cs_asserts, cs_inactive = 1;
-static uint32_t tx_count, last_tx;
+static uint32_t tx_count, tx_values[8];
 static uint64_t counter;
 static int failures;
 
 #define CHECK(cond) do { if (!(cond)) { \
     printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); failures++; \
 } } while (0)
+
+static void check_identify_write(void) {
+#ifdef TOKAY_TOUCH_PROBE_MARKER
+    static const uint32_t expected[] = {0xa5, 0x02, 0, 0};
+#else
+    static const uint32_t expected[] = {0x02, 0, 0};
+#endif
+    CHECK(tx_count == sizeof expected / sizeof *expected);
+    for (uint32_t i = 0; i < sizeof expected / sizeof *expected; i++) CHECK(tx_values[i] == expected[i]);
+}
 
 int probe_read32(u64 addr, u32 *out) {
     u32 off = (u32)(addr - SPI20);
@@ -38,10 +48,9 @@ int probe_read32(u64 addr, u32 *out) {
     if (off == RX_DATA) {
         struct transfer *t = &transfers[current];
         u32 offset = rx_offsets[current];
-        *out = 0;
-        for (u32 i = 0; i < 4 && offset + i < 28; i++) *out |= (u32)t->data[offset + i] << (8 * i);
-        rx_offsets[current] += 4;
-        t->count = t->count > 4 ? t->count - 4 : 0;
+        *out = offset < 28 ? t->data[offset] : 0;
+        rx_offsets[current]++;
+        if (t->count) t->count--;
         return 0;
     }
     if (off > FB_CLK) return 1;
@@ -66,8 +75,8 @@ int probe_write32(u64 addr, u32 value) {
         transfers[current].count = value & 0xffffu;
     } else if (off == TX_DATA) {
         CHECK(!cs_inactive);
+        if (tx_count < sizeof tx_values / sizeof *tx_values) tx_values[tx_count] = value;
         tx_count++;
-        last_tx = value;
     }
     return 0;
 }
@@ -86,7 +95,8 @@ static void reset_model(uint32_t clock) {
     current = -1;
     next_transfer = cs_asserts = tx_count = 0;
     cs_inactive = 1;
-    last_tx = counter = 0;
+    memset(tx_values, 0, sizeof tx_values);
+    counter = 0;
 }
 
 static void valid_identify(uint8_t marker) {
@@ -105,7 +115,7 @@ static void test_valid_identify(void) {
     valid_identify(0xa5);
     CHECK(tokay_touch_probe() == 1);
     CHECK(cs_asserts == 2 && cs_inactive);
-    CHECK(tx_count == 1 && last_tx == 0x00000002);
+    check_identify_write();
 }
 
 static void test_bad_marker_releases_chip_select(void) {
@@ -113,7 +123,7 @@ static void test_bad_marker_releases_chip_select(void) {
     valid_identify(0);
     CHECK(tokay_touch_probe() == 0);
     CHECK(cs_asserts == 2 && cs_inactive);
-    CHECK(tx_count == 1 && last_tx == 0x00000002);
+    check_identify_write();
 }
 
 static void test_clock_off_does_no_transfer(void) {

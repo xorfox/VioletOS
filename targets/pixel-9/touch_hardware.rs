@@ -5,6 +5,8 @@
 mod spi;
 #[path = "tcm.rs"]
 mod tcm;
+#[path = "scale.rs"]
+mod scale;
 
 use spi::{Bus, PortConfig, RegisterIo, SLAVE_SEL, SLAVE_SIG_INACT};
 use tcm::{ApplicationInfo, Identify, ReportLayout, TouchReport};
@@ -178,14 +180,6 @@ pub extern "C" fn touch_initialize(error: *mut u8) {
     initialize(error);
 }
 
-fn scale(value: u32, maximum: u16, logical: u32) -> u32 {
-    let maximum = maximum as u32;
-    if maximum == 0 {
-        return 0;
-    }
-    (value.min(maximum) as u64 * logical as u64 / maximum as u64) as u32
-}
-
 fn sample() -> Option<TouchReport> {
     let mut io = Mmio;
     let touch = unsafe { TOUCH.as_ref()? };
@@ -222,10 +216,12 @@ pub extern "C" fn touch_sample(x: *mut u32, y: *mut u32, down: *mut bool) -> boo
     let Some(report) = sample() else {
         return false;
     };
-    let app = unsafe { TOUCH.as_ref().unwrap().app };
     let contact = report.contacts[..report.count].iter().find(|contact| contact.down);
     let (sx, sy, is_down) = match contact {
-        Some(contact) => (scale(contact.x, app.max_x, 720), scale(contact.y, app.max_y, 1600), true),
+        Some(contact) => {
+            let (sx, sy) = scale::touch_to_logical(contact.x, contact.y)?;
+            (sx, sy, true)
+        }
         None => (0, 0, false),
     };
     unsafe {

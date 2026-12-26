@@ -144,18 +144,18 @@ impl Bus {
     }
 
     fn write_chunk(&self, io: &mut impl RegisterIo, bytes: &[u8]) -> Result<(), SpiError> {
-        for chunk in bytes.chunks(4) {
-            let mut word = [0u8; 4];
-            word[..chunk.len()].copy_from_slice(chunk);
-            Self::write(io, TX_DATA, u32::from_le_bytes(word))?;
+        // Google's 8-bit path uses writesb_32(): one byte per 32-bit FIFO
+        // register write, not four bytes packed into one word.
+        for &byte in bytes {
+            Self::write(io, TX_DATA, byte as u32)?;
         }
         Ok(())
     }
 
     fn read_chunk(&self, io: &mut impl RegisterIo, out: &mut [u8]) -> Result<(), SpiError> {
-        for chunk in out.chunks_mut(4) {
-            let word = Self::read(io, RX_DATA)?.to_le_bytes();
-            chunk.copy_from_slice(&word[..chunk.len()]);
+        // Likewise readsb_32() returns one byte per 32-bit FIFO register read.
+        for byte in out {
+            *byte = Self::read(io, RX_DATA)? as u8;
         }
         Ok(())
     }

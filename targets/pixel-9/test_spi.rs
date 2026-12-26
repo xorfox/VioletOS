@@ -31,13 +31,7 @@ impl RegisterIo for Model {
         match offset {
             CLK_CFG => Some(self.clock),
             STATUS => Some((self.rx.len() as u32) << 15),
-            RX_DATA => {
-                let mut word = [0u8; 4];
-                for byte in &mut word {
-                    *byte = self.rx.pop_front().unwrap_or(0);
-                }
-                Some(u32::from_le_bytes(word))
-            }
+            RX_DATA => Some(self.rx.pop_front().unwrap_or(0) as u32),
             _ => Some(self.regs[(offset / 4) as usize]),
         }
     }
@@ -45,7 +39,7 @@ impl RegisterIo for Model {
         self.writes.push((offset, value));
         self.regs[(offset / 4) as usize] = value;
         if offset == TX_DATA {
-            self.tx_bytes.extend_from_slice(&value.to_le_bytes());
+            self.tx_bytes.push(value as u8);
         }
         Some(())
     }
@@ -84,6 +78,7 @@ fn full_duplex_uses_packet_count_and_chip_select() {
     bus.transfer(&mut model, &[0xa5, 2, 0, 0], &mut rx).unwrap();
     assert_eq!(rx, [1, 2, 3, 4]);
     assert_eq!(model.tx_bytes, [0xa5, 2, 0, 0]);
+    assert_eq!(model.writes(TX_DATA), [0xa5, 2, 0, 0]);
     assert_eq!(model.writes(PACKET_CNT), [0, 0, 0, 4, 0x10004, 0]);
     assert_eq!(model.selects, [true, false]);
 }
