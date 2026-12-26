@@ -316,6 +316,9 @@ static void out_of_slots(void) {
 }
 
 int main(void) {
+  EXPECT(retype_block_bits(seL4_CapTableObject, 14) == 19);
+  EXPECT(retype_block_bits(seL4_CapTableObject, 20) == 25);
+  EXPECT(retype_block_bits(seL4_TCBObject, 0) == 0);
   windows();
   the_supervisors_own_space();
   skipping_device_memory();

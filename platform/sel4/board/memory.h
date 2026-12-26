@@ -70,6 +70,11 @@ static seL4_CPtr allocate(seL4_CPtr source,unsigned type,unsigned bits) {
     return next_slot++;
 }
 static seL4_CPtr create(seL4_CPtr source,unsigned type) { return allocate(source,type,0); }
+// Object-size bits are not always the untyped block-size bits needed for it.
+// A CSpace of 2^bits slots occupies 2^(bits + seL4_SlotBits) bytes.
+static unsigned retype_block_bits(seL4_Word type, unsigned bits) {
+    return type == seL4_CapTableObject ? bits + seL4_SlotBits : bits;
+}
 #if VM_AARCH64
 // vm.h: a mapping makes its own tables (vm_page_map), at every level, so
 // there is nothing to prepare per section.

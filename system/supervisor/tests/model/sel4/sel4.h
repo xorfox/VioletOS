@@ -13,6 +13,7 @@ typedef enum {
   seL4_NotEnoughMemory
 } seL4_Error;
 #define seL4_WordBits 64
+#define seL4_SlotBits 5
 #define seL4_PageBits 12
 #define seL4_LargePageBits 21
 #define seL4_HugePageBits 30

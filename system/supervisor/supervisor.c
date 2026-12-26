@@ -1432,12 +1432,15 @@ static void share_with_open(seL4_CPtr frame, unsigned va) {
 // other processes share, so its app objects never crowd them out; with
 // `shared`, the shared untyped last.
 static seL4_CPtr spare_ram_in(unsigned type, unsigned bits, bool shared) {
+  // Do not issue retypes that are guaranteed to fail: CSpace bits count
+  // slots, while the untyped's sizeBits counts their bytes in the kernel.
+  unsigned needed = retype_block_bits(type, bits);
 #if VM_AARCH64
   // AArch64 boards: the smallest spare untyped first, so the process manager's
   // 32 MiB CSpace takes a 32 MiB untyped (e.g. 0x8c000000 on Moto64, 0xc2000000
   // on Fogona) and leaves the 64 MiB one whole for the apps' kernel memory
   // (OPEN_KERNEL_BITS). 64-bit QEMU the same, for its 0x70000000 range.
-  for (unsigned size = bits; size <= seL4_MaxUntypedBits; size++)
+  for (unsigned size = needed; size <= seL4_MaxUntypedBits; size++)
     for (unsigned i = 0; i < boot->untyped.end - boot->untyped.start; i++) {
       seL4_CPtr u = boot->untyped.start + i;
       if (boot->untypedList[i].isDevice || u == ram || boot->untypedList[i].sizeBits != size) continue;
@@ -1448,7 +1451,7 @@ static seL4_CPtr spare_ram_in(unsigned type, unsigned bits, bool shared) {
 #else
   for (unsigned i = 0; i < boot->untyped.end - boot->untyped.start; i++) {
     seL4_CPtr u = boot->untyped.start + i;
-    if (boot->untypedList[i].isDevice || u == ram || boot->untypedList[i].sizeBits < bits) continue;
+    if (boot->untypedList[i].isDevice || u == ram || boot->untypedList[i].sizeBits < needed) continue;
     if (next_slot >= boot->empty.end) stop();
     if (!seL4_Untyped_Retype(u, type, bits, seL4_CapInitThreadCNode, 0, 0, next_slot, 1))
       return next_slot++;
