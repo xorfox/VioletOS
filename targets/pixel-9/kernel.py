@@ -134,6 +134,8 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
         diagnostic += "#define TOKAY_WDT_MAINTENANCE 1\n"
     if os.environ.get("VIOLET_TOKAY_FB_CONSOLE") == "1":
         diagnostic += "#define TOKAY_FB_CONSOLE 1\n"
+    if os.environ.get("VIOLET_TOKAY_FB_CONSOLE_SLOW") == "1":
+        diagnostic += "#define TOKAY_FB_CONSOLE_SLOW 1\n"
     if os.environ.get("VIOLET_TOKAY_WDT_RESET_AT_ENTRY") == "1":
         diagnostic += "#define TOKAY_WDT_RESET_AT_ENTRY 1\n"
     if os.environ.get("VIOLET_TOKAY_WDT_RELOAD_AT_ENTRY") == "1":

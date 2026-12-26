@@ -61,6 +61,11 @@ static void fb_char(unsigned char c) {
         }
     }
     fb_x += 12;
+#ifdef TOKAY_FB_CONSOLE_SLOW
+    /* Diagnostic boots must leave even a partial first line visible. The
+     * normal console presents at newlines; this variant presents every glyph. */
+    fb_trigger();
+#endif
 }
 #endif /* TOKAY_FB_CONSOLE */
 
