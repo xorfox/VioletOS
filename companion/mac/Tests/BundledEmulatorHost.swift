@@ -214,29 +214,22 @@ enum BundledEmulatorHost {
 
         // Wait for {"peer":"up"} (or send HELLO right after Mac joins).
         let phoneOffer = Offer(identity: phoneIdentity, role: Wire.phone, mode: Wire.pairing, room: room, secret: inv.secret, answering: Data(count: 32))
-        // Wait briefly for Mac's RelayLink WebSocket to connect, then send phone's HELLO.
-        var sentHello = false
-        let deadline = Date().addingTimeInterval(5)
-        while Date() < deadline {
+        // PhoneLink answers duplicate HELLOs, so keep offering until its answer
+        // arrives. A peer-up or speculative HELLO sent before the Mac joined is lost.
+        let deadline = Date().addingTimeInterval(15)
+        while pairedPhone == nil && Date() < deadline {
+            // URLSession's relay delegates also run on .main. Let the Mac join
+            // while the phone side waits, including when the suite is loaded.
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
             if let (opcode, payload) = readOneWSFrame(fd: phoneFD, timeoutMs: 250) {
-                if opcode == 1, String(decoding: payload, as: UTF8.self).contains("\"up\""), !sentHello {
+                if opcode == 1, String(decoding: payload, as: UTF8.self).contains("\"up\"") {
                     try sendMaskedWSBinary(fd: phoneFD, payload: phoneOffer.message)
-                    sentHello = true
-                } else if opcode == 2, payload.first == Wire.hello {
-                    // Mac answered our HELLO with its Offer!
-                    break
                 }
-            } else if !sentHello {
-                // Retry once if peerUp arrived before read
+            } else {
+                // Keep offering until paired: an offer sent before the Mac joined
+                // was discarded by the relay, and pairing delivery is also on .main.
                 try sendMaskedWSBinary(fd: phoneFD, payload: phoneOffer.message)
-                sentHello = true
             }
-        }
-
-        // Pump main RunLoop briefly since URLSessionWebSocketDelegate delivers on .main.
-        let waitDeadline = Date().addingTimeInterval(5)
-        while pairedPhone == nil && Date() < waitDeadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         }
         precondition(pairedPhone != nil, "Expected PhoneLink to complete pairing over LocalRelayServer")
         precondition(pairedPhone?.name == "VioletOS emulator")

@@ -179,20 +179,26 @@ def generate_test_tls(cert_dir, host):
     ca_pem, ca_key = d / "ca.pem", d / "ca-key.pem"
     server_pem, server_key = d / "server.pem", d / "server-key.pem"
     host_stamp = d / "server.host"
-    if not ca_pem.exists() or not ca_key.exists():
+    format_stamp = d / "tls-format"
+    regenerate_ca = not ca_pem.exists() or not ca_key.exists() or not format_stamp.exists() or format_stamp.read_text().strip() != "2"
+    if regenerate_ca:
         _openssl("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(ca_key))
         _openssl(
             "req", "-x509", "-new", "-sha256", "-key", str(ca_key), "-days", "3650",
             "-subj", "/CN=VioletOS Local OTA Test CA",
             "-addext", "basicConstraints=critical,CA:TRUE",
             "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+            "-addext", "subjectKeyIdentifier=hash",
             "-out", str(ca_pem),
         )
-    if not server_pem.exists() or not server_key.exists() or not host_stamp.exists() or host_stamp.read_text().strip() != host:
+    if regenerate_ca or not server_pem.exists() or not server_key.exists() or not host_stamp.exists() or host_stamp.read_text().strip() != host:
         csr, ext = d / "server.csr", d / "server.ext"
         _openssl("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(server_key))
         _openssl("req", "-new", "-key", str(server_key), "-subj", f"/CN={host}", "-out", str(csr))
-        ext.write_text(f"subjectAltName={_san_entry(host)}\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n")
+        ext.write_text(
+            f"subjectAltName={_san_entry(host)}\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n"
+            "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\n"
+        )
         # Explicit -sha256: LibreSSL defaults to ECDSA-SHA1 otherwise, which rustls rejects.
         _openssl(
             "x509", "-req", "-sha256", "-in", str(csr),
@@ -200,6 +206,7 @@ def generate_test_tls(cert_dir, host):
             "-days", "3650", "-extfile", str(ext), "-out", str(server_pem),
         )
         host_stamp.write_text(host + "\n")
+    format_stamp.write_text("2\n")
     ca_der = subprocess.run(["openssl", "x509", "-in", str(ca_pem), "-outform", "DER"], check=True, capture_output=True).stdout
     return {
         "host": host,
