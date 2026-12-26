@@ -5,7 +5,7 @@
  *   platform/sel4/include/tasks.h: 6c7ce9960e3d69f2
  *   platform/sel4/include/timekeeper.h: 36847a601cd3bd6f
  *   system/supervisor/supervisor.c: 368f37bcbce4bd63
- *   system/supervisor/timekeeper_thread.h: 50b142da52c16ef3
+ *   system/supervisor/timekeeper_thread.h: c183c11ed24d5978
  *   targets/moto-g-play-2024/fogona_config.h: 30902bb2c4494044
  *   targets/moto-g-play-2024/fogona_supervisor.h: 1bf847e3f3f67e6e
  *   targets/moto-g-play-2024/gpu_handoff.h: 9b0e1ae82f28d33d
@@ -1095,8 +1095,8 @@ caps {
     0x7: tcb_open_rt (R, W, G, GReply) /* system/supervisor/supervisor.c:1780 */
     0x8: ep_fault_ep (R, W, GReply) /* system/supervisor/supervisor.c:1640 */
     0x9: ep_sentinel (W, GReply, badge: 0x9) /* system/supervisor/supervisor.c:2364 */
-    0xa: ntfn_tk (W, badge: 0x1000000) /* system/supervisor/timekeeper_thread.h:324 */
-    0xb: ntfn_wake_21 (R, W, G, GReply) /* system/supervisor/timekeeper_thread.h:325 */
+    0xa: ntfn_tk (W, badge: 0x1000000) /* system/supervisor/timekeeper_thread.h:347 */
+    0xb: ntfn_wake_21 (R, W, G, GReply) /* system/supervisor/timekeeper_thread.h:348 */
     0xe: ep_display (W, GReply, badge: 0x18) /* system/supervisor/supervisor.c:2098 */
     0xf: ep_life (W, GReply, badge: 0x28) /* system/supervisor/supervisor.c:2352 */
     0x11: ep_net (W, GReply, badge: 0x9) /* system/supervisor/supervisor.c:2383 */
@@ -1104,7 +1104,7 @@ caps {
     0x13: ep_bt (W, GReply, badge: 0x9) /* system/supervisor/supervisor.c:2409 */
     0x1b: ep_files (W, GReply, badge: 0x9) /* system/supervisor/supervisor.c:2451 */
     0x1c: ep_gpu (W, GReply, badge: 0x9) /* system/supervisor/supervisor.c:2492 */
-    0x1d: ntfn_wake_21 (R, W, G, GReply) /* system/supervisor/timekeeper_thread.h:326 */
+    0x1d: ntfn_wake_21 (R, W, G, GReply) /* system/supervisor/timekeeper_thread.h:349 */
     0x1e: ntfn_tk (W, badge: 0x1000000) /* system/supervisor/timekeeper_thread.h:tk_attach */
     0x100: ram_open_app_pages (R, W) /* system/procmgr/server.rs (dynamic runtime model) */
     0x101: tcb_open_app (R, W, G, GReply) /* system/procmgr/server.rs (dynamic runtime model) */
