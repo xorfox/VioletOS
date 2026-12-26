@@ -57,6 +57,10 @@ Done. `--console ramoops` is the default; `--console uart` selects the upstream 
 
 [tokay-ramoops.c](../../targets/pixel-9/tokay-ramoops.c) shares [loader/plog.h](../../targets/pixel-9/loader/plog.h) with the probe and host test. Its `plog_continue` accepts a valid nonempty Linux pstore header, resumes at the correct write offset, replays old bytes chronologically, and starts a new log on an empty or malformed header. The sanitizer-backed `test_loader.c` passes normal append, wrapped append, bad signature, oversized data, start-after-size, and inconsistent unwrapped-start cases. Neither console has been observed on the handset yet.
 
+### UART mapping update, December 26, 2026
+
+A complete `--console uart` system build exposed a selection bug: `kernel.py` had replaced only `stdout-path`, leaving `seL4,kernel-devices` mapped to ramoops. `select_console` now replaces both references, and [test_kernel.py](../../targets/pixel-9/test_kernel.py) checks that behavior plus the unchanged ramoops default. The generated `devices_gen.h` now maps `/serial@10870000` at `UART_PPTR`. The one-core UART kernel builds at 200,040 bytes with SHA-256 `89c8a6cd03d21c85a6253172e913146351e9e302d9a9e8fb03ad9e378a609455`; the complete 60-second handset image builds at `build/sel4/tokay-handset-uart/boot.img` with SHA-256 `304fa11466ecbd0be4d5c1256a83c25705082c6aeb13db79379cede548f81bec`. The ramoops kernel also builds successfully, and the actual Tokay QEMU system still reaches Home with every sampled native pixel matching its logical source. Neither handset image nor either handset console has been observed on the phone.
+
 ## 2.3 First boot on the handset (person)
 
 Build with one core and a timed reset. Pass: seL4's boot lines and the Supervisor's first line in the retrieved log. Record the image SHA-256 and the log.

@@ -73,6 +73,19 @@ def kernel_source(parent, out):
     return src
 
 
+def select_console(board: str, console: str) -> str:
+    """Select the console everywhere it is referenced, including kernel mappings.
+
+    Replacing only stdout-path leaves the ramoops node in seL4,kernel-devices:
+    the UART driver then builds without a UART_PPTR mapping for its registers.
+    """
+    if console == "uart":
+        return board.replace("&console", "&uart")
+    if console == "ramoops":
+        return board
+    raise ValueError("console must be ramoops or uart")
+
+
 def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_sec: int = 0) -> Path:
     """Build tokay's kernel. Return the CMake build directory containing kernel.elf."""
     if cores != 1:
@@ -101,9 +114,7 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
     plat = src / "src/plat/tokay"
     plat.mkdir(parents=True, exist_ok=True)
     qemu = os.environ.get("VIOLET_TOKAY_QEMU") == "1"
-    board = (HERE / ("board-qemu.dts" if qemu else "board.dts")).read_text()
-    if console == "uart":
-        board = board.replace("&console;", "&uart;")
+    board = select_console((HERE / ("board-qemu.dts" if qemu else "board.dts")).read_text(), console)
     parent.update(plat / "board.dts", board.encode())
     parent.update(plat / "config.cmake", (HERE / "config.cmake").read_bytes())
     parent.update(src / "tools/hardware.yml", (HERE / "hardware.yml").read_bytes())
