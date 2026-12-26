@@ -1255,32 +1255,32 @@ impl Hardware for Board {
         }
         ok
     }
+    #[cfg(tokay_board)]
     fn clean(&mut self, y0: u32, y1: u32) {
-        #[cfg(tokay_board)]
-        {
-            // The compositor remains 720 x 1600. DPP0 scans native 1080-pixel
-            // rows, so scale into its independent framebuffer before cleaning.
-            let y1 = y1.min(scene::H);
-            if y0 < y1 {
-                unsafe {
-                    let src = core::slice::from_raw_parts(SCANOUT as *const u32, PIXELS);
-                    let dst = core::slice::from_raw_parts_mut(
-                        NATIVE_SCANOUT as *mut u32,
-                        scale::NATIVE_W * scale::NATIVE_PANEL_H,
+        // The compositor remains 720 x 1600. DPP0 scans native 1080-pixel
+        // rows, so scale into its independent framebuffer before cleaning.
+        let y1 = y1.min(scene::H);
+        if y0 < y1 {
+            unsafe {
+                let src = core::slice::from_raw_parts(SCANOUT as *const u32, PIXELS);
+                let dst = core::slice::from_raw_parts_mut(
+                    NATIVE_SCANOUT as *mut u32,
+                    scale::NATIVE_W * scale::NATIVE_PANEL_H,
+                );
+                scale::scale_rows(src, dst, scale::NATIVE_W, y0 as usize, (y1 - y0) as usize);
+                let (native_first, native_end) = scale::native_rows(y0 as usize, (y1 - y0) as usize);
+                if native_first < native_end {
+                    dcache(
+                        NATIVE_SCANOUT + native_first * scale::NATIVE_W * 4,
+                        NATIVE_SCANOUT + native_end * scale::NATIVE_W * 4,
+                        false,
                     );
-                    scale::scale_rows(src, dst, scale::NATIVE_W, y0 as usize, (y1 - y0) as usize);
-                    let (native_first, native_end) = scale::native_rows(y0 as usize, (y1 - y0) as usize);
-                    if native_first < native_end {
-                        dcache(
-                            NATIVE_SCANOUT + native_first * scale::NATIVE_W * 4,
-                            NATIVE_SCANOUT + native_end * scale::NATIVE_W * 4,
-                            false,
-                        );
-                    }
                 }
             }
-            return;
         }
+    }
+    #[cfg(not(tokay_board))]
+    fn clean(&mut self, y0: u32, y1: u32) {
         // Moto G Play 2024, scanout cached: the rows to memory, where the
         // display engine reads them, and out of this cache (the GPU writes
         // the same memory behind it: scanout_cache.rs). (The tail words, the
