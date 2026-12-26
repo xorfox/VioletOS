@@ -222,13 +222,17 @@ int tokay_touch_probe(void) {
     __asm__ volatile("mrs %0, S3_0_C1_C0_2" : "=r"(cpacr));      // CPACR_EL1
     __asm__ volatile("mrs %0, S3_0_C14_C1_0" : "=r"(cntkctl));   // CNTKCTL_EL1
     __asm__ volatile("mrs %0, S3_3_C14_C3_1" : "=r"(cntvctl));   // CNTV_CTL_EL0
-    u32 gicd, waker, group;
+    u32 gicd, waker, group, typer_lo, typer_hi;
     if (probe_read32(0x10400000ul, &gicd) ||
         probe_read32(0x10440014ul, &waker) ||
-        probe_read32(0x10450080ul, &group)) {
+        probe_read32(0x10450080ul, &group) ||
+        probe_read32(0x10440008ul, &typer_lo) ||
+        probe_read32(0x1044000cul, &typer_hi)) {
         out_str("handoff: GIC register read faulted\n");
         return 0;
     }
+    u64 mpidr;
+    __asm__ volatile("mrs %0, S3_0_C0_C0_5" : "=r"(mpidr));       // MPIDR_EL1
     out_kv("handoff: ICC_SRE_EL1 ", sre);
     out_kv("handoff: ICC_CTLR_EL1 ", ctlr);
     out_kv("handoff: ICC_PMR_EL1 ", pmr);
@@ -239,16 +243,25 @@ int tokay_touch_probe(void) {
     out_kv("handoff: GICD_CTLR ", gicd);
     out_kv("handoff: GICR_WAKER ", waker);
     out_kv("handoff: GICR_IGROUPR0 ", group);
+    out_kv("handoff: MPIDR_EL1 ", mpidr);
+    out_kv2("handoff: GICR_TYPER lo ", typer_lo, " hi ", typer_hi);
+    u32 affinity = ((u32)((mpidr >> 32) & 0xff) << 24) |
+                   ((u32)((mpidr >> 16) & 0xff) << 16) |
+                   ((u32)((mpidr >> 8) & 0xff) << 8) | (u32)(mpidr & 0xff);
     int cpu_ok = (sre & 1) && (igrpen & 1) && (pmr & 0xff) && (ctlr & 2);
     int gic_ok = (gicd & 2) && (group & (1u << 27));
+    int affinity_ok = typer_hi == affinity;
     (void)cpu_ok;
     (void)gic_ok;
+    (void)affinity_ok;
 #if TOKAY_HANDOFF_CHECK == 1
     int ok = cpu_ok;
 #elif TOKAY_HANDOFF_CHECK == 2
     int ok = gic_ok;
+#elif TOKAY_HANDOFF_CHECK == 3
+    int ok = affinity_ok;
 #else
-    int ok = cpu_ok && gic_ok;
+    int ok = cpu_ok && gic_ok && affinity_ok;
 #endif
     out_str(ok ? "handoff: virtual timer delivery state compatible\n" :
                  "handoff: virtual timer delivery state incomplete\n");

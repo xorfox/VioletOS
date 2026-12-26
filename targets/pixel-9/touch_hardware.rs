@@ -219,7 +219,9 @@ pub extern "C" fn touch_sample(x: *mut u32, y: *mut u32, down: *mut bool) -> boo
     let contact = report.contacts[..report.count].iter().find(|contact| contact.down);
     let (sx, sy, is_down) = match contact {
         Some(contact) => {
-            let (sx, sy) = scale::touch_to_logical(contact.x, contact.y)?;
+            let Some((sx, sy)) = scale::touch_to_logical(contact.x, contact.y) else {
+                return false;
+            };
             (sx, sy, true)
         }
         None => (0, 0, false),

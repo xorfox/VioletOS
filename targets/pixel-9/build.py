@@ -104,8 +104,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         sys.exit("pixel-9: --handoff-only requires --touch-probe")
     if touch_probe_marker and (not touch_probe or handoff_only):
         sys.exit("pixel-9: --touch-probe-marker requires the SPI --touch-probe")
-    if handoff_check not in ("all", "cpu", "gic"):
-        sys.exit("pixel-9: --handoff-check must be all, cpu or gic")
+    if handoff_check not in ("all", "cpu", "gic", "affinity"):
+        sys.exit("pixel-9: --handoff-check must be all, cpu, gic or affinity")
     if touch_probe_stage not in range(1, 6) or (touch_probe_stage != 5 and handoff_only):
         sys.exit("pixel-9: --touch-probe-stage must be 1..5 and applies only to the SPI probe")
     if stage and (root is None or initfs is None):
@@ -157,7 +157,7 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         flags.append("-DTOKAY_HANDOFF_ONLY")
     if touch_probe_marker:
         flags.append("-DTOKAY_TOUCH_PROBE_MARKER")
-    flags.append(f"-DTOKAY_HANDOFF_CHECK={ {'all': 0, 'cpu': 1, 'gic': 2}[handoff_check] }")
+    flags.append(f"-DTOKAY_HANDOFF_CHECK={ {'all': 0, 'cpu': 1, 'gic': 2, 'affinity': 3}[handoff_check] }")
     flags.append(f"-DTOKAY_TOUCH_PROBE_STAGE={touch_probe_stage}")
     tag = "-qemu" if qemu else ""
     objects = []
@@ -223,7 +223,7 @@ def main():
     p.add_argument("--touch-probe", action="store_true", help="send Synaptics IDENTIFY over SPI20 without reset or clock changes")
     p.add_argument("--handoff-only", action="store_true", help="with --touch-probe, check GIC/timer handoff state instead of SPI")
     p.add_argument("--touch-probe-marker", action="store_true", help="with --touch-probe, test the read-marker-prefixed command form")
-    p.add_argument("--handoff-check", choices=("all", "cpu", "gic"), default="all")
+    p.add_argument("--handoff-check", choices=("all", "cpu", "gic", "affinity"), default="all")
     p.add_argument("--touch-probe-stage", type=int, default=5, choices=range(1, 6))
     args = p.parse_args()
     build(args.out.resolve(), args.hold_sec, args.qemu, args.stop_after, args.entry_hold,
