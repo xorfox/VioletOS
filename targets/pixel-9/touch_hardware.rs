@@ -14,6 +14,9 @@ use tcm::{ApplicationInfo, Identify, ReportLayout, TouchReport};
 // Supervisor maps physical SPI20 (0x111d0000) here in Touch's VSpace.
 // A userspace driver must not dereference the physical address directly.
 const SPI20_VA: usize = 0x0900_6000;
+const USI2_QCH_VA: usize = 0x0900_a0cc;
+const USI2_RESET_VA: usize = 0x0900_80c4;
+const USI2_CONF_VA: usize = 0x0900_901c;
 const STATUS_BYTES: usize = 40;
 
 struct Mmio;
@@ -97,6 +100,22 @@ fn write_command(io: &mut Mmio, bus: &Bus, message: &tcm::Message) -> Result<(),
 fn initialize(error: *mut u8) {
     log(b"touch: init\n");
     let mut io = Mmio;
+    unsafe {
+        if (USI2_RESET_VA as *const u32).read_volatile() & 1 != 0 {
+            // The stock driver requires reset deasserted. Do not change it here.
+            status(error, b"USI RESET ACTIVE");
+            log(b"touch: USI reset active\n");
+            return;
+        }
+        let conf = (USI2_CONF_VA as *const u32).read_volatile();
+        if conf & 7 != 2 {
+            (USI2_CONF_VA as *mut u32).write_volatile((conf & !7) | 2);
+        }
+        let qch = (USI2_QCH_VA as *const u32).read_volatile();
+        if qch & 1 == 0 {
+            (USI2_QCH_VA as *mut u32).write_volatile(qch | 1);
+        }
+    }
     if let Some(clock) = io.read32(CLK_CFG) {
         if clock & ENCLK_ENABLE == 0 {
             // ABL leaves this clock disabled. Set only ENCLK_ENABLE and keep

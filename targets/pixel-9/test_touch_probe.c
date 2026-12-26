@@ -20,7 +20,7 @@ static struct transfer transfers[2];
 static uint32_t rx_offsets[2];
 static uint32_t regs[0x30 / 4];
 static int current, next_transfer, cs_asserts, cs_inactive = 1;
-static uint32_t last_cs_assert;
+static uint32_t last_cs_assert, usi2_qch, usi2_mux, usi2_reset, usi2_conf;
 static uint32_t tx_count, tx_values[8];
 static uint64_t counter;
 static int failures;
@@ -40,6 +40,10 @@ static void check_identify_write(void) {
 }
 
 int probe_read32(u64 addr, u32 *out) {
+    if (addr == 0x110030ccul) { *out = usi2_qch; return 0; }
+    if (addr == 0x1100101cul) { *out = usi2_mux; return 0; }
+    if (addr == 0x110200c4ul) { *out = usi2_reset; return 0; }
+    if (addr == 0x1102101cul) { *out = usi2_conf; return 0; }
     u32 off = (u32)(addr - SPI20);
     if (off == STATUS) {
         int level = current < 0 ? 0 : (int)transfers[current].count;
@@ -60,6 +64,10 @@ int probe_read32(u64 addr, u32 *out) {
 }
 
 int probe_write32(u64 addr, u32 value) {
+    if (addr == 0x110030ccul) { usi2_qch = value; return 0; }
+    if (addr == 0x1100101cul) { usi2_mux = value; return 0; }
+    if (addr == 0x110200c4ul) { usi2_reset = value; return 0; }
+    if (addr == 0x1102101cul) { usi2_conf = value; return 0; }
     u32 off = (u32)(addr - SPI20);
     if (off > FB_CLK) return 1;
     regs[off / 4] = value;
@@ -97,7 +105,7 @@ static void reset_model(uint32_t clock) {
     current = -1;
     next_transfer = cs_asserts = tx_count = 0;
     cs_inactive = 1;
-    last_cs_assert = 0;
+    last_cs_assert = usi2_qch = usi2_mux = usi2_reset = usi2_conf = 0;
     memset(tx_values, 0, sizeof tx_values);
     counter = 0;
 }
@@ -120,6 +128,12 @@ static void test_valid_identify(void) {
     CHECK(cs_asserts == 2 && cs_inactive);
     CHECK(last_cs_assert == (SLAVE_SIG_INACT | SLAVE_AUTO | SLAVE_NSC_CNT_2));
     CHECK(regs[MODE_CFG / 4] == MODE_TRAILCNT_MAX);
+#ifdef TOKAY_TOUCH_MUX_OSC
+    CHECK(usi2_mux & 1);
+#endif
+#ifdef TOKAY_TOUCH_CONFIG_SPI
+    CHECK((usi2_conf & 7) == 2);
+#endif
     check_identify_write();
 }
 
@@ -130,6 +144,15 @@ static void test_bad_marker_releases_chip_select(void) {
     CHECK(cs_asserts == 2 && cs_inactive);
     check_identify_write();
 }
+
+#ifdef TOKAY_TOUCH_ENABLE_QCH
+static void test_qch_disabled_is_enabled(void) {
+    reset_model(ENCLK_ENABLE);
+    valid_identify(0xa5);
+    CHECK(tokay_touch_probe() == 1);
+    CHECK(usi2_qch == 1);
+}
+#endif
 
 static void test_clock_off_does_no_transfer(void) {
     reset_model(0);
@@ -149,7 +172,12 @@ int main(void) {
     test_valid_identify();
     test_bad_marker_releases_chip_select();
     test_clock_off_does_no_transfer();
-    if (failures) return 1;
+#ifdef TOKAY_TOUCH_ENABLE_QCH
+    test_qch_disabled_is_enabled();
+    puts("tokay touch probe: 4 tests passed");
+#else
     puts("tokay touch probe: 3 tests passed");
+#endif
+    if (failures) return 1;
     return 0;
 }

@@ -131,10 +131,70 @@ static void delay_ms(u32 ms) {
 #ifndef TOKAY_TOUCH_PROBE_STAGE
 #define TOKAY_TOUCH_PROBE_STAGE 5
 #endif
+#ifdef TOKAY_TOUCH_ENABLE_GATES
+static int usi2_force_gate(u64 addr) {
+    u32 value;
+    if (probe_read32(addr, &value)) return 1;
+    value |= (1u << 20) | (1u << 21); // MANUAL=1, CG_VAL=1: force clock on
+    if (probe_write32(addr, value) || probe_read32(addr, &value)) return 1;
+    return !(value & (1u << 21));
+}
+#endif
+
 // Return one only for a complete IDENTIFY report. The caller uses a longer
 // failure hold so an automated handset trial can distinguish the result by time.
 int tokay_touch_probe(void) {
-    out_str("touch: SPI20 IDENTIFY probe, no reset or clock changes\n");
+    out_str("touch: SPI20 IDENTIFY probe, no reset, PMIC or divider changes\n");
+#ifdef TOKAY_TOUCH_CONFIG_SPI
+    u32 reset, conf;
+    if (probe_read32(0x110200c4ul, &reset) || (reset & 1)) {
+        out_str("touch: USI reset is asserted; not changing it\n");
+        return 0;
+    }
+    if (probe_read32(0x1102101cul, &conf) ||
+        ((conf & 7) != 2 && (probe_write32(0x1102101cul, (conf & ~7u) | 2u) ||
+         probe_read32(0x1102101cul, &conf) || (conf & 7) != 2))) {
+        out_str("touch: USI SPI config failed\n");
+        return 0;
+    }
+    out_str("touch: USI SPI config selected\n");
+#endif
+#ifdef TOKAY_TOUCH_ENABLE_QCH
+    u32 qch;
+    if (probe_read32(0x110030ccul, &qch) || (!(qch & 1) && probe_write32(0x110030ccul, qch | 1u)) ||
+        probe_read32(0x110030ccul, &qch) || !(qch & 1)) {
+        out_str("touch: USI2 QCH enable failed\n");
+        return 0;
+    }
+    out_str("touch: USI2 QCH enabled\n");
+#endif
+#ifdef TOKAY_TOUCH_ENABLE_GATES
+    if (usi2_force_gate(0x11002120ul) || usi2_force_gate(0x110020fcul) ||
+        usi2_force_gate(0x11002100ul) || usi2_force_gate(0x110020bcul)) {
+        out_str("touch: USI2 clock gate enable failed\n");
+        return 0;
+    }
+    out_str("touch: USI2 clock gates enabled\n");
+#endif
+#ifdef TOKAY_TOUCH_MUX_OSC
+    u32 mux;
+    if (probe_read32(0x1100101cul, &mux)) {
+        out_str("touch: USI2 mux read failed\n");
+        return 0;
+    }
+    if (probe_write32(0x1100101cul, mux | 1u)) {
+        out_str("touch: USI2 mux select failed\n");
+        return 0;
+    }
+    for (u32 spin = 0; spin < 100000; spin++) {
+        if (probe_read32(0x1100101cul, &mux) || !(mux & (1u << 16))) break;
+        if (spin == 99999) {
+            out_str("touch: USI2 mux busy timeout\n");
+            return 0;
+        }
+    }
+    out_str("touch: USI2 OSC selected\n");
+#endif
     u32 clock;
     if (rd(CLK_CFG, &clock)) {
         out_str("touch: clock register read faulted\n");
@@ -243,13 +303,26 @@ int tokay_touch_probe(void) {
     __asm__ volatile("mrs %0, S3_0_C1_C0_2" : "=r"(cpacr));      // CPACR_EL1
     __asm__ volatile("mrs %0, S3_0_C14_C1_0" : "=r"(cntkctl));   // CNTKCTL_EL1
     __asm__ volatile("mrs %0, S3_3_C14_C3_1" : "=r"(cntvctl));   // CNTV_CTL_EL0
-    u32 gicd, waker, group, modifier, typer_lo, typer_hi;
+    u32 gicd, waker, group, modifier, typer_lo, typer_hi, pd_status, usi2_qch;
+    u32 usi2_gate, usi2_ipclk, usi2_pclk, usi2_reset_clk, usi2_mux, usi2_div;
+    u32 usi2_conf, usi2_reset, usi2_option;
     if (probe_read32(0x10400000ul, &gicd) ||
         probe_read32(0x10440014ul, &waker) ||
         probe_read32(0x10450080ul, &group) ||
         probe_read32(0x10450d00ul, &modifier) ||
         probe_read32(0x10440008ul, &typer_lo) ||
-        probe_read32(0x1044000cul, &typer_hi)) {
+        probe_read32(0x1044000cul, &typer_hi) ||
+        probe_read32(0x15462a84ul, &pd_status) ||
+        probe_read32(0x110030ccul, &usi2_qch) ||
+        probe_read32(0x11002120ul, &usi2_gate) ||
+        probe_read32(0x110020fcul, &usi2_ipclk) ||
+        probe_read32(0x11002100ul, &usi2_pclk) ||
+        probe_read32(0x110020bcul, &usi2_reset_clk) ||
+        probe_read32(0x1100101cul, &usi2_mux) ||
+        probe_read32(0x1100181cul, &usi2_div) ||
+        probe_read32(0x1102101cul, &usi2_conf) ||
+        probe_read32(0x110200c4ul, &usi2_reset) ||
+        probe_read32(0x110200c8ul, &usi2_option)) {
         out_str("handoff: GIC register read faulted\n");
         return 0;
     }
@@ -266,11 +339,26 @@ int tokay_touch_probe(void) {
     out_kv("handoff: GICR_WAKER ", waker);
     out_kv("handoff: GICR_IGROUPR0 ", group);
     out_kv("handoff: GICR_IGRPMODR0 ", modifier);
+    out_kv("handoff: HSI0 power status ", pd_status);
+    out_kv("handoff: USI2 QCH ", usi2_qch);
+    out_kv("handoff: USI2 gate ", usi2_gate);
+    out_kv("handoff: USI2 IPCLK ", usi2_ipclk);
+    out_kv("handoff: USI2 PCLK ", usi2_pclk);
+    out_kv("handoff: USI2 reset clock ", usi2_reset_clk);
+    out_kv("handoff: USI2 mux ", usi2_mux);
+    out_kv("handoff: USI2 div ", usi2_div);
+    out_kv("handoff: USI2 config ", usi2_conf);
+    out_kv("handoff: USI2 reset ", usi2_reset);
+    out_kv("handoff: USI2 option ", usi2_option);
     out_kv("handoff: MPIDR_EL1 ", mpidr);
     out_kv2("handoff: GICR_TYPER lo ", typer_lo, " hi ", typer_hi);
     u32 affinity = ((u32)((mpidr >> 32) & 0xff) << 24) |
                    ((u32)((mpidr >> 16) & 0xff) << 16) |
                    ((u32)((mpidr >> 8) & 0xff) << 8) | (u32)(mpidr & 0xff);
+#define USI2_GATE_ON(v) ((v) & (1u << 20) ? !!((v) & (1u << 21)) : !((v) & (1u << 28)))
+    int usi2_gates_ok = USI2_GATE_ON(usi2_gate) && USI2_GATE_ON(usi2_ipclk) &&
+                        USI2_GATE_ON(usi2_pclk) && USI2_GATE_ON(usi2_reset_clk);
+    (void)usi2_gates_ok;
     int cpu_ok = (sre & 1) && (igrpen & 1) && (pmr & 0xff) && (ctlr & 2);
     int gic_ok = (gicd & 2) && (group & (1u << 27));
     int affinity_ok = typer_hi == affinity;
@@ -287,6 +375,20 @@ int tokay_touch_probe(void) {
     int ok = affinity_ok;
 #elif TOKAY_HANDOFF_CHECK == 4
     int ok = modifier_ok;
+#elif TOKAY_HANDOFF_CHECK == 13
+    int ok = !!(pd_status & 1);
+#elif TOKAY_HANDOFF_CHECK == 19
+    int ok = !!(usi2_qch & 1);
+#elif TOKAY_HANDOFF_CHECK == 22
+    int ok = usi2_gates_ok;
+#elif TOKAY_HANDOFF_CHECK == 23
+    int ok = (usi2_mux & 1) && !(usi2_div & (1u << 16));
+#elif TOKAY_HANDOFF_CHECK == 24
+    int ok = (usi2_conf & 7) == 2 && !(usi2_reset & 1) && !(usi2_option & 6);
+#elif TOKAY_HANDOFF_CHECK == 25
+    int ok = !(usi2_reset & 1);
+#elif TOKAY_HANDOFF_CHECK == 26
+    int ok = (usi2_conf & 7) == 2 && !(usi2_option & 6);
 #else
     int ok = cpu_ok && gic_ok && affinity_ok && modifier_ok;
 #endif
@@ -295,31 +397,51 @@ int tokay_touch_probe(void) {
     return ok;
 }
 #else
-// Program the architectural virtual timer and observe pending delivery without
-// relying on an IRQ handler, seL4 scheduling, or a console log.
+// Program an architectural timer and observe pending delivery without relying
+// on an IRQ handler, seL4 scheduling, or a console log.
+#if TOKAY_HANDOFF_CHECK >= 20
+#define TIMER_BIT (1u << 29)
+#define TIMER_PRIORITY_REG 0x1045041cul
+#define TIMER_GICD_ENABLE 1u
+#define TIMER_GROUP_VALUE(v) ((v) & ~TIMER_BIT)
+#elif TOKAY_HANDOFF_CHECK >= 15
+#define TIMER_BIT (1u << 30)
+#define TIMER_PRIORITY_REG 0x10450418ul
+#define TIMER_GICD_ENABLE 2u
+#define TIMER_GROUP_VALUE(v) ((v) | TIMER_BIT)
+#else
+#define TIMER_BIT (1u << 27)
+#define TIMER_PRIORITY_REG 0x10450418ul
+#define TIMER_GICD_ENABLE 2u
+#define TIMER_GROUP_VALUE(v) ((v) | TIMER_BIT)
+#endif
 int tokay_touch_probe(void) {
     u32 value, group, modifier;
     if (probe_write32(0x101f0054ul, 0xffu)) {
         out_str("timer: GIC S2MPU protection clear faulted\n");
         return 0;
     }
-    if (probe_read32(0x10400000ul, &value) || probe_write32(0x10400000ul, value | 2u) ||
-        probe_read32(0x10450080ul, &group) || probe_write32(0x10450080ul, group | (1u << 27)) ||
-        probe_read32(0x10450d00ul, &modifier) || probe_write32(0x10450d00ul, modifier & ~(1u << 27)) ||
+    if (probe_read32(0x10400000ul, &value) || probe_write32(0x10400000ul, value | TIMER_GICD_ENABLE) ||
+        probe_read32(0x10450080ul, &group) || probe_write32(0x10450080ul, TIMER_GROUP_VALUE(group)) ||
+        probe_read32(0x10450d00ul, &modifier) || probe_write32(0x10450d00ul, modifier & ~TIMER_BIT) ||
         probe_write32(0x10450180ul, 0xffff0000ul) ||
         probe_write32(0x10450280ul, 0xffff0000ul) ||
-        probe_write32(0x10450418ul, 0x80808080ul) ||
+        probe_write32(TIMER_PRIORITY_REG, 0x80808080ul) ||
         probe_write32(0x10450c04ul, 0) ||
-        probe_write32(0x10450100ul, 1u << 27)) {
+        probe_write32(0x10450100ul, TIMER_BIT)) {
         out_str("timer: GIC setup faulted\n");
         return 0;
     }
     u32 enabled, gicd;
-    if (probe_read32(0x10450100ul, &enabled) || !(enabled & (1u << 27)) ||
-        probe_read32(0x10400000ul, &gicd) || !(gicd & 2)) {
+    if (probe_read32(0x10450100ul, &enabled) || !(enabled & TIMER_BIT) ||
+        probe_read32(0x10400000ul, &gicd) || !(gicd & TIMER_GICD_ENABLE)) {
         out_str("timer: GIC enable/group write did not stick\n");
         return 0;
     }
+#if TOKAY_HANDOFF_CHECK == 14
+    out_str("timer: GIC enable/group setup complete\n");
+    return 1;
+#endif
     u64 ctlr, pmr = 0xff, one = 1, hppir, sre;
     __asm__ volatile("mrs %0, S3_0_C12_C12_5" : "=r"(sre));
     if (!(sre & 1)) {
@@ -331,6 +453,9 @@ int tokay_touch_probe(void) {
     __asm__ volatile("msr S3_0_C12_C12_4, %0" : : "r"(ctlr));
     __asm__ volatile("msr S3_0_C4_C6_0, %0" : : "r"(pmr));
     __asm__ volatile("msr S3_0_C12_C12_7, %0" : : "r"(one));
+#if TOKAY_HANDOFF_CHECK >= 20
+    __asm__ volatile("msr S3_0_C12_C12_6, %0" : : "r"(one)); // ICC_IGRPEN0_EL1
+#endif
     u64 wide = 0;
     __asm__ volatile("msr S3_0_C12_C12_3, %0" : : "r"(wide)); // ICC_BPR1_EL1
     __asm__ volatile("isb" ::: "memory");
@@ -338,32 +463,101 @@ int tokay_touch_probe(void) {
     u64 state[10];
     read_cpu_state(state);
     u64 hz = state[3] ? state[3] : 24576000ul;
-    u64 started = read_counter();
-    wide = hz / 100;
+    u64 started = read_counter(), counter_started = started;
+#if TOKAY_HANDOFF_CHECK != 15
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(counter_started));
+#endif
+    u64 reload = hz / 100;
+    wide = reload;
+#if TOKAY_HANDOFF_CHECK >= 15
+    __asm__ volatile("msr cntp_tval_el0, %0" : : "r"(wide));
+#else
     __asm__ volatile("msr S3_3_C14_C2_0, %0" : : "r"(wide)); // CNTV_TVAL_EL0, 10 ms
+#endif
     wide = 1;
+#if TOKAY_HANDOFF_CHECK >= 15
+    __asm__ volatile("msr cntp_ctl_el0, %0" : : "r"(wide));
+#else
     __asm__ volatile("msr S3_3_C14_C3_1, %0" : : "r"(wide)); // CNTV_CTL_EL0, enable
+#endif
+    u64 program_cval, program_tval, program_ctl;
+#if TOKAY_HANDOFF_CHECK >= 15
+    __asm__ volatile("mrs %0, cntp_cval_el0" : "=r"(program_cval));
+    __asm__ volatile("mrs %0, cntp_tval_el0" : "=r"(program_tval));
+    __asm__ volatile("mrs %0, cntp_ctl_el0" : "=r"(program_ctl));
+#else
+    __asm__ volatile("mrs %0, cntv_cval_el0" : "=r"(program_cval));
+    __asm__ volatile("mrs %0, cntv_tval_el0" : "=r"(program_tval));
+    __asm__ volatile("mrs %0, cntv_ctl_el0" : "=r"(program_ctl));
+#endif
+    int program_ok = program_tval == reload && program_cval >= counter_started + reload &&
+                     program_cval - (counter_started + reload) < 4096 && program_ctl == 1;
+    (void)program_ok;
     while (read_counter() - started < hz / 50) {}              // 20 ms
     u32 pending;
+    u64 timer_ctl, counter_ended;
+#if TOKAY_HANDOFF_CHECK >= 15
+    __asm__ volatile("mrs %0, cntp_ctl_el0" : "=r"(timer_ctl));
+    counter_ended = read_counter();
+#else
+    __asm__ volatile("mrs %0, cntv_ctl_el0" : "=r"(timer_ctl));
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(counter_ended));
+#endif
     int read_ok = probe_read32(0x10450200ul, &pending);
+#if TOKAY_HANDOFF_CHECK >= 20
+    __asm__ volatile("mrs %0, icc_hppir0_el1" : "=r"(hppir));
+#else
     __asm__ volatile("mrs %0, S3_0_C12_C12_2" : "=r"(hppir));   // ICC_HPPIR1_EL1
+#endif
     wide = 0;
+#if TOKAY_HANDOFF_CHECK >= 15
+    __asm__ volatile("msr cntp_ctl_el0, %0" : : "r"(wide));
+#else
     __asm__ volatile("msr S3_3_C14_C3_1, %0" : : "r"(wide)); // disable timer
-    (void)probe_write32(0x10450180ul, 1u << 27);
-    (void)probe_write32(0x10450280ul, 1u << 27);
+#endif
+    (void)probe_write32(0x10450180ul, TIMER_BIT);
+    (void)probe_write32(0x10450280ul, TIMER_BIT);
     if (read_ok) {
         out_str("timer: pending register read faulted\n");
         return 0;
     }
+    out_kv("timer: programmed TVAL ", program_tval);
+    out_kv("timer: programmed CVAL ", program_cval);
+    out_kv("timer: programmed CTL ", program_ctl);
+    out_kv("timer: CTL after wait ", timer_ctl);
+    out_kv("timer: counter delta ", counter_ended - counter_started);
     out_kv("timer: GICR_ISPENDR0 ", pending);
     out_kv("timer: ICC_HPPIR1_EL1 ", hppir);
 #if TOKAY_HANDOFF_CHECK == 5
-    int ok = !!(pending & (1u << 27));
+    int ok = !!(pending & TIMER_BIT);
+#elif TOKAY_HANDOFF_CHECK == 6
+    int ok = (pending & TIMER_BIT) && (hppir & 0x3ff) == 27;
+#elif TOKAY_HANDOFF_CHECK == 7
+    int ok = !!(timer_ctl & 2);
+#elif TOKAY_HANDOFF_CHECK == 8
+    int ok = counter_ended > counter_started;
+#elif TOKAY_HANDOFF_CHECK == 9
+    int ok = program_ok;
+#elif TOKAY_HANDOFF_CHECK == 10
+    int ok = program_tval == reload;
+#elif TOKAY_HANDOFF_CHECK == 11
+    int ok = program_cval >= counter_started + reload && program_cval - (counter_started + reload) < 4096;
+#elif TOKAY_HANDOFF_CHECK == 15
+    int ok = program_ok && !!(timer_ctl & 2) && !!(pending & TIMER_BIT) && (hppir & 0x3ff) == 30;
+#elif TOKAY_HANDOFF_CHECK == 20
+    int ok = !!(pending & TIMER_BIT) && (hppir & 0x3ff) == 29;
+#elif TOKAY_HANDOFF_CHECK == 21
+    int ok = !!(pending & TIMER_BIT);
+#elif TOKAY_HANDOFF_CHECK == 16
+    int ok = program_ok;
+#elif TOKAY_HANDOFF_CHECK == 17
+    int ok = !!(timer_ctl & 2);
+#elif TOKAY_HANDOFF_CHECK == 12
+    int ok = program_ctl == 1;
 #else
-    int ok = (pending & (1u << 27)) && (hppir & 0x3ff) == 27;
+    int ok = !!(pending & TIMER_BIT);
 #endif
-    out_str(ok ? "timer: virtual timer pending delivery works\n" :
-                 "timer: virtual timer pending delivery missing\n");
+    out_str(ok ? "timer: pending delivery works\n" : "timer: pending delivery missing\n");
     return ok;
 }
 #endif

@@ -39,6 +39,8 @@
     "uart": {"kind": "samsung,exynos-uart", "pa": "0x10870000", "size": "0x1000", "owner": "kernel", "what": "one page; the stock register range is 0x100"},
     "watchdog_cl0": {"kind": "samsung,watchdog", "pa": "0x10060000", "size": "0x1000", "owner": "touch", "what": "one page; the stock register range is 0x100"},
     "watchdog_cl1": {"kind": "samsung,watchdog", "pa": "0x10070000", "size": "0x1000", "owner": "touch", "what": "one page; the stock register range is 0x100"},
+    "cmu_hsi0": {"kind": "samsung,cmu-hsi0", "pa": "0x11000000", "size": "0x1000", "owner": "touch"},
+    "sysreg_hsi0": {"kind": "samsung,sysreg-hsi0", "pa": "0x11020000", "size": "0x1000", "owner": "touch"},
     "touch_spi": {"kind": "samsung,exynos-spi", "pa": "0x111d0000", "size": "0x1000", "owner": "touch"},
     "usb": {"kind": "synopsys,dwc3", "pa": "0x11210000", "size": "0x10000", "owner": "supervisor"},
     "dsim": {"kind": "samsung,dsi", "pa": "0x19440000", "size": "0x1000", "owner": "display", "what": "one page; the stock register range is 0x300"},

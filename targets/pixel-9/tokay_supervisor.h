@@ -149,7 +149,9 @@ static void tokay_map_devices(void) {
                               seL4_ARM_PageCacheable | seL4_ARM_ExecuteNever));
     }
 #else
-  /* Touch owns SPI20 at 0x09006000; no other process sees the controller. */
+  /* Touch owns its USI2 clock gate and SPI20; no other process sees them. */
+  device(TOUCH, 0x11000000u, 0x09007000u, 12);
+  device(TOUCH, 0x11020000u, 0x09008000u, 12);
   device(TOUCH, 0x111d0000u, 0x09006000u, 12);
   tokay_log_puts("tokay touch: SPI20 mapped\n");
   /* Required offline services get ordinary RAM fixtures, not QEMU MMIO. */
