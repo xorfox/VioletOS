@@ -162,7 +162,12 @@ static u64 stage_hi_l3[512] __attribute__((aligned(4096)));
 static void stage_el1_main(u64 unused) {
     (void)unused;
 #ifndef TOKAY_QEMU
-    __asm__ volatile("msr S3_0_C12_C12_5, %0; isb" ::"r"(7ul) : "memory");
+    // Preserve the handoff when ABL already enabled the system-register GIC
+    // interface; a second SRE write can trap on this SoC.
+    u64 sre;
+    __asm__ volatile("mrs %0, S3_0_C12_C12_5" : "=r"(sre));
+    if (!(sre & 1)) __asm__ volatile("msr S3_0_C12_C12_5, %0" ::"r"(7ul) : "memory");
+    __asm__ volatile("isb" ::: "memory");
 #endif
 #ifdef TOKAY_QEMU
     // QEMU starts its GIC with SPIs and the boot core's private interrupts in

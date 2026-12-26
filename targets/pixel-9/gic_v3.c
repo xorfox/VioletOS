@@ -436,6 +436,9 @@ BOOT_CODE void cpu_initLocalIRQController(void)
      * timer used by VioletOS must be non-secure Group 1 on this handset. */
     gicr_init();
     gic_rdist_sgi_ppi_map[CURRENT_CPU_INDEX()]->igroupr0 |= 1u << 30;
+#ifndef TOKAY_QEMU
+    gic_rdist_sgi_ppi_map[CURRENT_CPU_INDEX()]->igrpmodr0 &= ~(1u << 30);
+#endif
     /* gicv3_enable_sre() is a no-op here, avoiding the SoC's second-write trap. */
     cpu_iface_init();
 #else
