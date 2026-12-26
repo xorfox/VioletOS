@@ -13,6 +13,11 @@ import unittest
 from deploy import broker, submit
 from host import Host, PrivateServer, Control, Router, ThreadingHTTPServer, release
 
+class TrialServer(ThreadingHTTPServer):
+    # Eight simultaneous trial routes must fit before the handlers get a turn.
+    request_queue_size = 16
+
+
 # Cheap unit-test binary. Set the two environment variables below for the
 # compiled Sketch Feed and Scorekeeper binaries from their individual repos.
 SCRIPT = b"""#!/usr/bin/env python3
@@ -91,7 +96,7 @@ class Trial(unittest.TestCase):
                 launch_threads.append(threading.current_thread())
                 return native(binary, data, listener)
             host = Host(root, launch)
-            with PrivateServer(str(root / "control"), Control) as control, ThreadingHTTPServer(("127.0.0.1", 0), Router) as router:
+            with PrivateServer(str(root / "control"), Control) as control, TrialServer(("127.0.0.1", 0), Router) as router:
                 control.host = router.host = host
                 router.owner = "trial"
                 for server in (control, router):
