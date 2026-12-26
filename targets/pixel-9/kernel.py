@@ -211,11 +211,11 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
         if not re.search(rf"^#define\s+{name}\s+{value}\s*$", generated_config, re.M):
             sys.exit(f"Tokay kernel must have {name}={value}")
     if "/* disabled: CONFIG_ARM_HYPERVISOR_SUPPORT */" not in generated_config:
-        sys.exit("Tokay's non-hypervisor kernel timer must remain INTID 27")
+        sys.exit("Tokay's non-hypervisor kernel timer must be non-secure physical INTID 30")
 
     devices = (kernel / "gen_headers/plat/machine/devices_gen.h").read_text()
-    if "#define KERNEL_TIMER_IRQ 27" not in devices:
-        sys.exit("Tokay kernel must use the architectural virtual timer at INTID 27")
+    if "#define KERNEL_TIMER_IRQ 30" not in devices:
+        sys.exit("Tokay kernel must use the non-secure physical timer at INTID 30")
     frames = {int(pa, 16) for pa in re.findall(r"\.paddr = (0x[0-9a-fA-F]+),", devices)}
     console_address = 0x10870000 if console == "uart" else 0x48040000 if qemu else 0xfd3ff000
     mappings = (0x08000000, 0x080a0000, 0x09000000, 0x48000000, 0x48010000, 0x48020000, 0x48030000) if qemu else (

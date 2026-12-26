@@ -65,10 +65,10 @@
         compatible = "google,decon";
         reg = <0x0 0x19470000 0x0 0x1000>;
     };
-    /* Zumapro ARM generic timer: secure physical, non-secure physical,
-     * virtual, hypervisor PPIs. Non-secure physical INTID 30 was seen live. */
+    /* Zumapro ARM generic timer: secure physical, virtual, non-secure
+     * physical, hypervisor PPIs. Kernel uses non-secure physical INTID 30. */
     timer: timer {
         compatible = "arm,armv8-timer";
-        interrupts = <1 13 0xf08>, <1 14 0xf08>, <1 11 0xf08>, <1 10 0xf08>;
+        interrupts = <1 13 0xf08>, <1 11 0xf08>, <1 14 0xf08>, <1 10 0xf08>;
     };
 };

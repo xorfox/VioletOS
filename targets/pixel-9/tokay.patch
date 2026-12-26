@@ -46,7 +46,7 @@
    # various serial consoles (`grep <compatible> serial/*`)
 --- a/src/arch/arm/64/idle.c
 +++ b/src/arch/arm/64/idle.c
-@@ -11,15 +11,12 @@
+@@ -11,15 +11,15 @@
  /** DONT_TRANSLATE */
  void NORETURN NO_INLINE VISIBLE halt(void)
  {
@@ -61,7 +61,10 @@
  #endif
 -#endif
 +    register unsigned long x0 __asm__("x0") = 0x84000009ul;
-+    __asm__ volatile("dsb sy; smc #0" :: "r"(x0) : "memory");
++    register unsigned long x1 __asm__("x1") = 0;
++    register unsigned long x2 __asm__("x2") = 0;
++    register unsigned long x3 __asm__("x3") = 0;
++    __asm__ volatile("dsb sy; smc #0" :: "r"(x0), "r"(x1), "r"(x2), "r"(x3) : "memory");
      idle_thread();
      UNREACHABLE();
  }
@@ -101,3 +104,25 @@
      SYSTEM_WRITE_WORD(CNT_TVAL, TIMER_RELOAD);
      /* Ensure that the timer deasserts the IRQ before GIC EOIR/DIR.
       * This is sufficient to remove the pending state from the GICR
+--- a/include/arch/arm/arch/64/mode/machine.h
++++ b/include/arch/arm/arch/64/mode/machine.h
+@@ -25,12 +25,19 @@
+ #ifdef CONFIG_ARM_HYPERVISOR_SUPPORT
+ #define CNT_TVAL "cnthp_tval_el2"
+ #define CNT_CVAL "cnthp_cval_el2"
+ #define CNT_CTL  "cnthp_ctl_el2"
+ #define CNT_CT   "cntpct_el0"
+ #else
++#ifdef CONFIG_PLAT_TOKAY
++#define CNT_TVAL "cntp_tval_el0"
++#define CNT_CVAL "cntp_cval_el0"
++#define CNT_CTL  "cntp_ctl_el0"
++#define CNT_CT   "cntpct_el0"
++#else
+ #define CNT_TVAL "cntv_tval_el0"
+ #define CNT_CVAL "cntv_cval_el0"
+ #define CNT_CTL  CNTV_CTL
+ #define CNT_CT   "cntvct_el0"
++#endif
+ #endif
+ #define CNTFRQ   "cntfrq_el0"

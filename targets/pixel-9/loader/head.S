@@ -49,6 +49,9 @@ entry:
     cmp     x10, x9
     b.lo    0b
     ldr     x0, =0x84000009
+    mov     x1, xzr
+    mov     x2, xzr
+    mov     x3, xzr
     smc     #0
 1:  b       1b
     .ltorg
@@ -339,6 +342,9 @@ psci_reset:
     add     x10, x10, :lo12:probe_resume
     str     x9, [x10]
     ldr     x0, =0x84000009
+    mov     x1, xzr
+    mov     x2, xzr
+    mov     x3, xzr
     smc     #0
     adrp    x10, probe_resume
     add     x10, x10, :lo12:probe_resume

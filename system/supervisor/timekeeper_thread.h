@@ -68,6 +68,7 @@ static char tk_guard_stack[1024] __attribute__((aligned(16)));
 static unsigned long long tk_now(void) { return vm_counter(); }
 static unsigned tk_ticks_per_ms(void) { return vm_counter_frequency() / 1000; }
 // Register-only system calls for the timekeeper thread.
+#ifndef CONFIG_PLAT_TOKAY
 static seL4_Word tk_wait(seL4_CPtr notification) {
   seL4_Word badge = 0, info, m0, m1, m2, m3;
 #ifdef CONFIG_KERNEL_MCS
@@ -77,17 +78,27 @@ static seL4_Word tk_wait(seL4_CPtr notification) {
 #endif
   return badge;
 }
+#endif
 // Non-blocking, so a capability deleted under it (a rebuild) is no fault.
 static void tk_signal(seL4_CPtr notification) {
   arm_sys_send_null(seL4_SysNBSend, notification, seL4_MessageInfo_new(0, 0, 0, 0).words[0]);
 }
+#ifndef CONFIG_PLAT_TOKAY
 static void tk_ack(seL4_CPtr handler) {
   seL4_CallWithMRs(handler, seL4_MessageInfo_new(IRQAckIRQ, 0, 0, 0), 0, 0, 0, 0);
 }
+#endif
 static void tk_program(unsigned ticks) { vm_ptimer_program(ticks); }
 static void tk_main(void) {
   for (;;) {
+#ifdef CONFIG_PLAT_TOKAY
+    // The kernel owns the physical timer. Do not bind it to this thread:
+    // every kernel tick is also a wakeup for this deadline scan.
+    seL4_Word badge = 0;
+    vm_wait_for_interrupt();
+#else
     seL4_Word badge = tk_wait(tk_ntfn);
+#endif
 #if defined(VIOLET_MOTO) && VM_AARCH64
     // Its passes, in the watch words' header (supervisor.c watch_map), and
     // when it last woke (slot 14).
@@ -112,9 +123,13 @@ static void tk_main(void) {
     unsigned fg_max = 5u * tk_per_ms;
     if (fg_max && (!value || value > fg_max)) value = fg_max;
 #endif
+#ifndef CONFIG_PLAT_TOKAY
     tk_program(value);
+#endif
     tk_watch_set(&tk_watch, now, value);
+#ifndef CONFIG_PLAT_TOKAY
     if (badge & TK_IRQ_BADGE) tk_ack(tk_irq);
+#endif
   }
 }
 
@@ -254,12 +269,20 @@ static void timekeeper_start(void) {
   seL4_CPtr root_badged = tk_root_ntfn ? tk_mint(tk_root_ntfn, seL4_AllRights, TK_BADGE) : 0;
   tk_root_kick = tk_ntfn ? tk_mint(tk_ntfn, seL4_AllRights, 1u << 0) : 0;
   if (!tcb || !irq_badged || !root_badged || !tk_root_kick || boot->empty.end - next_slot <= TK_SLOT_RESERVE) return;
+#ifndef CONFIG_PLAT_TOKAY
   seL4_CPtr handler = next_slot++;
   // Mask CNTP before unmasking OPEN_TIMER_IRQ in GICR so stale loader state cannot fire.
   tk_program(0);
   if (seL4_IRQControl_Get(seL4_CapIRQControl, OPEN_TIMER_IRQ, seL4_CapInitThreadCNode, handler, SEL4_DEPTH)) return;
   tk_irq = handler;
+#endif
+#ifdef CONFIG_PLAT_TOKAY
+  // The kernel keeps INTID 30 in IRQTimer state. This thread only wakes on
+  // interrupts and never changes that ownership.
+  bool ok = true;
+#else
   bool ok = !seL4_IRQHandler_SetNotification(handler, irq_badged);
+#endif
 #ifdef CONFIG_KERNEL_MCS
   ok = ok && !seL4_TCB_Configure(tcb, seL4_CapInitThreadCNode, 0, seL4_CapInitThreadVSpace, 0, 0, 0);
   if (ok) give_time(tcb, seL4_MaxPrio, 0);
@@ -292,8 +315,10 @@ static void timekeeper_start(void) {
   if (!ok) {
     // Off: stop the thread and free the interrupt for the Open Runtime.
     seL4_TCB_Suspend(tcb);
+#ifndef CONFIG_PLAT_TOKAY
     tk_program(0);
-    seL4_CNode_Delete(seL4_CapInitThreadCNode, handler, SEL4_DEPTH);
+#endif
+    if (tk_irq) seL4_CNode_Delete(seL4_CapInitThreadCNode, tk_irq, SEL4_DEPTH);
     tk_irq = tk_thread = 0;
     tk.c[0].page = 0;
     return;
