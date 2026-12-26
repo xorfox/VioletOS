@@ -104,6 +104,10 @@ static void out_kv2(const char *k, u64 a, const char *k2, u64 b) {
     out_str(k); out_hex(a); out_str(k2); out_hex(b); out_char('\n');
 }
 
+#ifdef TOKAY_TOUCH_PROBE
+#include "touch_probe.c"
+#endif
+
 void loader_fault(u64 el, u64 esr, u64 elr, u64 far) {
     static int faulted;
     if (faulted++) for (;;) __asm__ volatile("wfe");  // a fault while reporting one: stop
@@ -311,20 +315,9 @@ static void display_probe(void) {
         return;
     }
     out_str("display: live DPP0 framebuffer "); out_hex(base); out_char('\n');
-    for (u32 y = 0; y < 2424; y++) {
-        volatile u32 *row = (volatile u32 *)(base + (u64)y * 4320u);
-        u32 rgb = y < 300 ? 0x7b4bc4 : y < 324 ? 0xf5eedc : 0x1e1828;
-        u32 pixel = dpp_pixel(0, rgb);
-        for (u32 x = 0; x < 1080; x++) row[x] = pixel;
-    }
-    cache_flush(base, 4320ul * 2424);
-    // caiman-xnu fb_decon_trigger: masked 0x3070 holds the old image;
-    // 0x3061 enables the TE-driven refresh that scans the new framebuffer.
-    if (probe_write32(DECON0_TRIG_CON, DECON0_TRIG_UNMASK)) {
-        out_str("display: trigger write faulted\n");
-        return;
-    }
-    __asm__ volatile("dsb sy" ::: "memory");
+    // Keep the proven handoff, and enable the text console for combined
+    // display/hardware probes. display_stage() replays the log before new lines.
+    display_stage(0x7b4bc4);
     out_str("display: Violet banner programmed\n");
 }
 #endif
@@ -344,6 +337,17 @@ static void hold(u64 seconds) {
     }
 }
 
+#ifdef TOKAY_FASTBOOT_RESET
+#ifndef TOKAY_REBOOT_MODE
+#define TOKAY_REBOOT_MODE 0xfc
+#endif
+#ifdef TOKAY_TOUCH_PROBE
+static u64 tokay_reboot_mode;
+#else
+static u64 tokay_reboot_mode = TOKAY_REBOOT_MODE;
+#endif
+#endif
+
 static void reset_now(void) {
 #ifdef TOKAY_FASTBOOT_LOG
     static const char marker[] = "VIOLET ramoops-fallback marker\n";
@@ -354,11 +358,10 @@ static void reset_now(void) {
 #endif
 #ifdef TOKAY_FASTBOOT_RESET
     // pixel-zuma-reboot.c uses SMC_CMD_PRIV_REG for this protected PMU register.
-#ifndef TOKAY_REBOOT_MODE
-#define TOKAY_REBOOT_MODE 0xfc
-#endif
-    u64 result = el3_write_reg(0x15460810ul, TOKAY_REBOOT_MODE);
-    out_kv("reboot: EL3 mode write result ", result);
+    if (tokay_reboot_mode) {
+        u64 result = el3_write_reg(0x15460810ul, tokay_reboot_mode);
+        out_kv("reboot: EL3 mode write result ", result);
+    }
 #endif
     flush_logs();
     psci_reset();
@@ -393,11 +396,24 @@ static void checkpoint(const char *reached) {
 #endif
 
 void loader_main(u64 image, u64 image_end) {
+#if defined(TOKAY_DISPLAY_PROBE) || defined(TOKAY_TOUCH_PROBE)
 #ifdef TOKAY_DISPLAY_PROBE
-    // Isolate the display path from every other bring-up assumption. No FDT,
-    // ramoops, UART, USB or other MMIO is touched before this point.
     display_probe();
-    hold(TOKAY_HOLD_SEC);
+#endif
+    u32 probe_hold = TOKAY_HOLD_SEC;
+#ifdef TOKAY_TOUCH_PROBE
+    // Isolate Touch from unrelated FDT and MMIO dumps. Twenty extra seconds on
+    // failure remain visible to a person; with --fastboot-reset, a valid reply
+    // also returns to Fastboot instead of Android for an unattended trial.
+    int touch_ok = tokay_touch_probe();
+#ifdef TOKAY_FASTBOOT_RESET
+    tokay_reboot_mode = touch_ok ? TOKAY_REBOOT_MODE : 0;
+#endif
+    if (!touch_ok) probe_hold += 20;
+#endif
+    out_str("log: "); out_dec(plog.total); out_str(" bytes; holding "); out_dec(probe_hold);
+    out_str(" s, then PSCI SYSTEM_RESET\n=== end ===\n");
+    hold(probe_hold);
     reset_now();
     for (;;) __asm__ volatile("wfe");
 #endif
@@ -440,14 +456,6 @@ void loader_main(u64 image, u64 image_end) {
 #ifdef TOKAY_STAGE
     stage_boot(image, (u64)(initfs_cpio_end - initfs_cpio), &found);
     return;
-#elif defined(TOKAY_DISPLAY_PROBE)
-    display_probe();
-    out_str("log: "); out_dec(plog.total); out_str(" bytes; holding "); out_dec(TOKAY_HOLD_SEC);
-    out_str(" s, then PSCI SYSTEM_RESET\n=== end ===\n");
-    hold(TOKAY_HOLD_SEC);
-    reset_now();
-    out_str("reset: PSCI SYSTEM_RESET returned; waiting for the watchdog or a long power press\n");
-    for (;;) __asm__ volatile("wfe");
 #else
     // Devices, least risky first. Each line is logged before its read.
 #ifdef TOKAY_QEMU

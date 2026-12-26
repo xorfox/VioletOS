@@ -5,10 +5,10 @@ use tcm::*;
 
 #[test]
 fn command_builders_use_the_documented_frame() {
-    assert_eq!(identify_command().payload(), &[0xa5, 0x02, 0, 0]);
-    assert_eq!(application_info_command().payload(), &[0xa5, 0x20, 0, 0]);
-    assert_eq!(touch_report_config_command().payload(), &[0xa5, 0x25, 0, 0]);
-    assert_eq!(enable_touch_command().payload(), &[0xa5, 0x05, 1, 0, 0x11]);
+    assert_eq!(identify_command().payload(), &[0x02, 0, 0]);
+    assert_eq!(application_info_command().payload(), &[0x20, 0, 0]);
+    assert_eq!(touch_report_config_command().payload(), &[0x25, 0, 0]);
+    assert_eq!(enable_touch_command().payload(), &[0x05, 1, 0, 0x11]);
 }
 
 #[test]

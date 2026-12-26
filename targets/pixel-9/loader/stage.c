@@ -173,7 +173,7 @@ static void stage_el1_main(u64 unused) {
     for (u32 i = 1; i <= lines; i++) *(volatile u32 *)(0x08000080ul + 4ul * i) = 0xffffffffu;
     __asm__ volatile("dsb sy" ::: "memory");
     /* RAM-backed Tokay display fakes used by the host integration boot. */
-    *(volatile u32 *)0x48000040ul = 0x79450000ul;
+    *(volatile u32 *)0x48000040ul = 0x79c00000ul;
     *(volatile u32 *)0x48020000ul = 0;
     *(volatile u32 *)0x48030000ul = 0;
 #endif

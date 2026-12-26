@@ -1640,6 +1640,7 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
         ("sentinel_host", "system/sentinel/tests/sentinel_host.rs", "build/tests/sentinel/sentinel_host", ["-A", "dead_code"], [], None, 12),
         ("tokay_tcm", "targets/pixel-9/test_tcm.rs", "build/tests/tokay-tcm", [], [], None, 15),
         ("tokay_spi", "targets/pixel-9/test_spi.rs", "build/tests/tokay-spi", [], [], None, 15),
+        ("tokay_scale", "targets/pixel-9/test_scale.rs", "build/tests/tokay-scale", [], [], None, 15),
     ]
     for name, src, outp, flags, rargs, d, prio in standalone_rust:
         add_rustc_test(
@@ -1668,6 +1669,7 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
     c_tests: list[tuple[str, list[str], str, list[str]]] = [
         ("tokay_loader", ["targets/pixel-9/test_loader.c"], "build/tests/tokay-loader", [*wlan_c_flags, "-Werror"]),
         ("tokay_loader_qemu", ["targets/pixel-9/test_loader.c"], "build/tests/tokay-loader-qemu", [*wlan_c_flags, "-Werror", "-DTOKAY_QEMU"]),
+        ("tokay_touch_probe", ["targets/pixel-9/test_touch_probe.c"], "build/tests/tokay-touch-probe", [*wlan_c_flags, "-Werror"]),
         ("tokay_usb", ["targets/pixel-9/test_usb.c"], "build/tests/tokay-usb", [*wlan_c_flags, "-Werror"]),
         ("tokay_display", ["targets/pixel-9/test_display.c"], "build/tests/tokay-display", [*wlan_c_flags, "-Werror"]),
         ("fogona_scan_timing", ["targets/moto-g-play-2024/wlan/test_scan_timing.c"], "build/tests/fogona-scan-timing", wlan_c_flags),

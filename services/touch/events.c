@@ -5,6 +5,11 @@
 #include "watch.h"
 
 enum { STATUS, SAMPLE, SAMPLE_MULTI, STATUS_BYTES = 40, MAX_MT_SLOTS = 6 };
+#ifdef VIOLET_TOKAY
+void touch_debug(const char *text, unsigned length) {
+    while (length--) seL4_DebugPutChar((unsigned char)*text++);
+}
+#endif
 #ifdef VIOLET_FOGONA
 extern bool touch_sample_multi(unsigned *x, unsigned *y, bool *down, bool *any_down,
                                unsigned *primary_id, unsigned *slot_count,

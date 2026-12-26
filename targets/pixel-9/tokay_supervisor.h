@@ -14,6 +14,7 @@
 #define TOKAY_PA_SURFACE0 0x58000000u
 #define TOKAY_PA_SURFACE1 0x58800000u
 #define TOKAY_PA_SCANOUT  0x79450000u
+#define TOKAY_PA_NATIVE   0x79c00000u
 #define TOKAY_PA_POOL0    0x50000000u
 #define TOKAY_PA_POOL1    0x60000000u
 #define TOKAY_PA_CAMERA   0x59000000u
@@ -26,6 +27,7 @@
 #define TOKAY_PA_SURFACE0 0xa9000000u
 #define TOKAY_PA_SURFACE1 0xa9800000u
 #define TOKAY_PA_SCANOUT  0xaa000000u
+#define TOKAY_PA_NATIVE   0xd1000000u /* fallback only; live DPP0 base is preferred */
 #define TOKAY_PA_POOL0    0xb0000000u
 #define TOKAY_PA_POOL1    0xc0000000u
 #define TOKAY_PA_CAMERA   0xd0000000u
@@ -39,6 +41,9 @@ _Static_assert(!(TOKAY_PA_INITFS & 0x00ffffffu), "initfs must be 16 MiB aligned"
 _Static_assert(!(TOKAY_PA_SURFACE0 & 0x007fffffu), "surface 0 must be 8 MiB aligned");
 _Static_assert(!(TOKAY_PA_SURFACE1 & 0x007fffffu), "surface 1 must be 8 MiB aligned");
 _Static_assert(!(TOKAY_PA_SCANOUT & 0x0000ffffu), "scanout must be 64 KiB aligned");
+_Static_assert(!(TOKAY_PA_NATIVE & 0x0000ffffu), "native scanout must be 64 KiB aligned");
+_Static_assert(1080u * 2424u * 4u <= 0x00a00000u, "native scanout fits its mapping");
+_Static_assert(1080u * 2424u * 4u > 0x009f0000u, "native scanout needs 160 frames");
 _Static_assert(!(TOKAY_PA_POOL0 & 0x07ffffffu), "pool 0 must be 128 MiB aligned");
 _Static_assert(!(TOKAY_PA_POOL1 & 0x0fffffffu), "pool 1 must be 256 MiB aligned");
 
@@ -144,6 +149,9 @@ static void tokay_map_devices(void) {
                               seL4_ARM_PageCacheable | seL4_ARM_ExecuteNever));
     }
 #else
+  /* Touch owns SPI20 at 0x09006000; no other process sees the controller. */
+  device(TOUCH, 0x111d0000u, 0x09006000u, 12);
+  tokay_log_puts("tokay touch: SPI20 mapped\n");
   /* Required offline services get ordinary RAM fixtures, not QEMU MMIO. */
   if (procs[STORAGE].task.pd) {
     /* Zero means "no virtio block device": Storage answers offline normally. */
@@ -208,14 +216,18 @@ static void tokay_log_hex(unsigned v) {
 static void tokay_display_map(void) {
   device_attrs = 0;
   /* DPP0/DECON0 were allocated before the RAM windows in wire_devices(). */
-  unsigned scanout = *(volatile unsigned *)(DPP0_VA + 0x40u);
-  if (!dpp_live_base_valid(scanout)) scanout = TOKAY_PA_SCANOUT;
-  tokay_log_puts("tokay display: scanout ");
-  tokay_log_hex(scanout);
+  unsigned native = *(volatile unsigned *)(DPP0_VA + 0x40u);
+  if (!dpp_live_base_valid(native)) native = TOKAY_PA_NATIVE;
+  tokay_log_puts("tokay display: native scanout ");
+  tokay_log_hex(native);
   tokay_log_puts("\n");
   device_attrs = seL4_ARM_PageCacheable;
+  /* The compositor owns a packed 720 x 1600 logical buffer. The panel reads a
+   * separate native 1080 x 2424 buffer; Display scales and cleans between them. */
   for (unsigned off = 0; off < 720u * 1600u * 4u; off += 65536u)
-    device(DISPLAY, scanout + off, 0x08000000u + off, 16);
+    device(DISPLAY, TOKAY_PA_SCANOUT + off, 0x08000000u + off, 16);
+  for (unsigned off = 0; off < 0x00a00000u; off += 65536u)
+    device(DISPLAY, native + off, 0x0b200000u + off, 16);
   device_attrs = 0;
   *(volatile unsigned *)(DECON0_VA + 0x30u) = DECON0_TRIG_UNMASK;
   __asm__ volatile("dsb sy" ::: "memory");

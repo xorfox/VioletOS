@@ -842,10 +842,13 @@ def serial_boot(image, until, seconds=20):
 
 TOKAY_STAGE_SCRIPT = r"""#!/usr/bin/env python3
 import mmap, struct, sys, time
+native_scaling = __NATIVE_SCALING__
 ram = open(sys.argv[1], "r+b")
 log = mmap.mmap(ram.fileno(), 0x10000, offset=0x49220000 - 0x40000000)
-screen = mmap.mmap(ram.fileno(), 720 * 1600 * 4 + 4096,
-                   offset=0x79450000 - 0x40000000, prot=mmap.PROT_READ)
+logical = mmap.mmap(ram.fileno(), 720 * 1600 * 4,
+                    offset=0x79450000 - 0x40000000, prot=mmap.PROT_READ)
+native = mmap.mmap(ram.fileno(), 1080 * 2424 * 4,
+                   offset=0x79c00000 - 0x40000000, prot=mmap.PROT_READ) if native_scaling else logical
 def text():
     n = struct.unpack_from("<I", log, 4)[0]
     data = bytes(log[8:4096])
@@ -882,12 +885,33 @@ for line in required:
         sys.exit(1)
     print(f"staged tokay QEMU: {line}: ok", file=sys.stderr)
     position = found
-frame = screen[:]
-drawn = sum(1 for i in range(0, len(frame), 4 * 101) if frame[i:i + 3] != b"\0\0\0")
-if drawn < (len(frame) // (4 * 101)) // 2:
-    print(f"staged tokay QEMU failed: only {drawn} nonblack sampled pixels\n{console[-8000:]}", file=sys.stderr)
-    sys.exit(1)
+# `home: shown` is the app's request; Display's scaled present is asynchronous.
+draw_deadline = time.monotonic() + 30
+while True:
+    frame = native[:]
+    drawn = sum(1 for i in range(0, len(frame), 4 * 101) if frame[i:i + 3] != b"\0\0\0")
+    if drawn >= (len(frame) // (4 * 101)) // 2:
+        break
+    if time.monotonic() >= draw_deadline:
+        print(f"staged tokay QEMU failed: only {drawn} nonblack sampled pixels\n{console[-8000:]}", file=sys.stderr)
+        sys.exit(1)
+    time.sleep(0.05)
+logical_frame = logical[:]
+frame = native[:]
 print(f"staged tokay QEMU: Home draws the screen ({drawn} nonblack sampled pixels): ok", file=sys.stderr)
+if native_scaling:
+    for y in list(range(0, 2400, 37)) + [2398, 2399]:
+        for x in list(range(0, 1080, 41)) + [1078, 1079]:
+            at = (y * 1080 + x) * 4
+            source = ((y * 2 // 3) * 720 + x * 2 // 3) * 4
+            if frame[at:at + 4] != logical_frame[source:source + 4]:
+                print(f"staged tokay QEMU failed: native pixel {x},{y} does not match its logical source\n{console[-8000:]}", file=sys.stderr)
+                sys.exit(1)
+    print("staged tokay QEMU: native pixels match the 720x1600 logical source at 1.5x: ok", file=sys.stderr)
+    if any(frame[2400 * 1080 * 4:]):
+        print(f"staged tokay QEMU failed: bottom 24 rows are not black\n{console[-8000:]}", file=sys.stderr)
+        sys.exit(1)
+    print("staged tokay QEMU: bottom 24 native rows remain black: ok", file=sys.stderr)
 """
 
 
@@ -902,13 +926,15 @@ def aarch64_tokay_stage(original):
         fail("the staged tokay test needs its one-core qemu64 image (VIOLET_CORES=1)")
     with TemporaryDirectory() as tmp:
         viewer = Path(tmp) / "input.py"
-        viewer.write_text(TOKAY_STAGE_SCRIPT)
+        viewer.write_text(TOKAY_STAGE_SCRIPT.replace("__NATIVE_SCALING__", repr(bool(plan.get("native_scaling")))))
         viewer.chmod(0o755)
         run.IMAGES["aarch64"] = original
         if run.main(str(viewer)) != 0:
             fail("the staged tokay QEMU boot failed (above)")
+    detail = ("Home scaled from 720 x 1600 to the native 1080 x 2424 screen" if plan.get("native_scaling")
+              else "Home on the 720 x 1600 screen")
     print("Staged tokay QEMU checked: live FDT and ELF placement, EL1 page tables, seL4, Supervisor, "
-          "Open Runtime and Home on the 720 x 1600 screen", file=sys.stderr)
+          f"Open Runtime and {detail}", file=sys.stderr)
 
 
 def aarch64_verified_boot(original):

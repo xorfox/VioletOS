@@ -23,13 +23,14 @@
       "loader": {"pa": "0x9f000000", "size": "0x01000000", "what": "provisional staging area for the raw loader image"},
       "kernel": {"pa": "0xa0000000", "size": "0x00400000", "what": "seL4 kernel image and zeroed data"},
       "root": {"pa": "0xa0400000", "size": "0x00400000", "va": "0x00100000", "what": "Supervisor root image and stack"},
-      "initfs": {"pa": "0xa0800000", "size": "0x06000000", "what": "read-only /apps window"},
-      "surface0": {"pa": "0xa6800000", "size": "0x00800000", "what": "first Open Runtime surface"},
-      "surface1": {"pa": "0xa7000000", "size": "0x00800000", "what": "second Open Runtime surface"},
-      "scanout": {"pa": "0xa7800000", "size": "0x00465000", "what": "RAM-only scanout; not a panel framebuffer"},
-      "pool0": {"pa": "0xa8000000", "size": "0x08000000", "what": "first 128 MiB of the 384 MiB app pool"},
-      "pool1": {"pa": "0xb0000000", "size": "0x10000000", "what": "second 256 MiB of the 384 MiB app pool"},
-      "camera": {"pa": "0xc0000000", "size": "0x00400000", "what": "RAM camera fixture"}
+      "initfs": {"pa": "0xa8000000", "size": "0x01000000", "what": "read-only /apps window"},
+      "surface0": {"pa": "0xa9000000", "size": "0x00800000", "what": "first Open Runtime surface"},
+      "surface1": {"pa": "0xa9800000", "size": "0x00800000", "what": "second Open Runtime surface"},
+      "scanout": {"pa": "0xaa000000", "size": "0x00465000", "what": "RAM-only scanout; not a panel framebuffer"},
+      "pool0": {"pa": "0xb0000000", "size": "0x08000000", "what": "first 128 MiB of the 384 MiB app pool"},
+      "pool1": {"pa": "0xc0000000", "size": "0x10000000", "what": "second 256 MiB of the 384 MiB app pool"},
+      "camera": {"pa": "0xd0000000", "size": "0x00400000", "what": "RAM camera fixture"},
+      "native_scanout": {"pa": "0xd1000000", "size": "0x00a00000", "what": "fallback native 1080 by 2424 scanout; live DPP0 base is preferred"}
     }
   },
   "devices": {

@@ -355,7 +355,7 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
             "VIOLET_ARCH", "VIOLET_BUILD_EPOCH", "VIOLET_LOOP_METER", "VIOLET_FOGONA_BEAM",
             "VIOLET_PHONE_BAND", "VIOLET_DISPLAY_OVERLAY", "VIOLET_SENTINEL_FAULT",
             "VIOLET_TEST_FAULT", "VIOLET_RELEASE", "VIOLET_CORES", "VIOLET_RELEASE_PARITY",
-            "VIOLET_NO_BLUETOOTH", "VIOLET_OPEN_OPT",
+            "VIOLET_NO_BLUETOOTH", "VIOLET_OPEN_OPT", "VIOLET_TOKAY_QEMU",
         )
     }
     for env_file_var in ("VIOLET_GLYPHS_RS", "VIOLET_FIRMWARE_RS", "VIOLET_CATALOG_VOLUME_RS"):
@@ -454,6 +454,7 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
             *(["--cfg", "preserve_plain_volume"] if name == "storage" and target == "fogona" else []),
             *(["--cfg", "files_bridge"] if name == "files" else []),
             *(["--cfg", "open_runtime"] if name == "open" else []),
+            *(["--cfg", "tokay_qemu"] if env_snapshot.get("VIOLET_TOKAY_QEMU") == "1" else []),
             *(["--cfg", "no_bluetooth"] if name == "open" and no_bluetooth else []),
             *(["--cfg", "small_catalog"] if target == "qemu" and arch == "aarch32" and name in ("open", "display") else []),
             *(["--cfg", "loop_meter"] if name == "open" and env_snapshot.get("VIOLET_LOOP_METER") == "1" else []),
@@ -469,6 +470,7 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
             *(["--cfg", "moto_touch_assets"] if target == "moto" and name == "touch" else []),
             *(["--cfg", "moto_board"] if target=="moto" and name in ("power", "open", "launcher", "display", "procmgr", "files", "storage") else []),
             *(["--cfg", "fogona_board"] if target=="fogona" and name in ("open", "procmgr", "files", "storage", "display") else []),
+            *(["--cfg", "tokay_board"] if target == "tokay" and name == "display" else []),
             *(["--cfg", "fogona_beam"] if target == "fogona" and name in ("open", "display")
               and env_snapshot.get("VIOLET_FOGONA_BEAM") == "1" else []),
             *(["--cfg", "band_over_app"] if name in ("open", "display") and (target == "fogona" or (target == "qemu" and env_snapshot.get("VIOLET_PHONE_BAND") == "1")) else []),

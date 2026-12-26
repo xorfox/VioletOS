@@ -69,8 +69,10 @@ pub fn command(code: u8, payload: &[u8]) -> Result<Message, ParseError> {
     if payload.len() > u16::MAX as usize {
         return Err(ParseError::Length);
     }
+    // Synaptics' syna_tcm_write_message() writes command, length and payload.
+    // MESSAGE_MARKER is present in reads, not in command writes.
     let mut out = Message::new(code);
-    out.append(&[MESSAGE_MARKER, code, payload.len() as u8, (payload.len() >> 8) as u8])?;
+    out.append(&[code, payload.len() as u8, (payload.len() >> 8) as u8])?;
     out.append(payload)?;
     Ok(out)
 }

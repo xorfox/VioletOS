@@ -29,6 +29,9 @@ mod intf_beam;
 #[cfg(fogona_cached_scanout)]
 #[path = "../../targets/moto-g-play-2024/scanout_cache.rs"]
 mod scanout_cache;
+#[cfg(tokay_board)]
+#[path = "../../targets/pixel-9/scale.rs"]
+mod scale;
 mod shm_touch;
 use display::{Hardware, CLASSIC_W, FLIP_LATE_MS, PIXELS, TAIL_WORDS};
 use scene::{Damage, Rect, SCREEN, W};
@@ -41,6 +44,9 @@ const SCANOUT_BUFFERS: [usize; 2] = [SCANOUT, 0x0880_0000];
 const SURFACES: usize = 0x0600_0000;
 const SURFACE_STEP: usize = 0x10_0000;
 const OPEN_SURFACE: [usize; 2] = [0x0a20_0000, 0x0aa0_0000];
+/// Native 1080 x 2424 DPP0 framebuffer, above both 8 MiB Open surfaces.
+#[cfg(tokay_board)]
+const NATIVE_SCANOUT: usize = 0x0b20_0000;
 const RING: usize = 0x0980_7000;
 const KEY_WINDOW: usize = 0x0981_0000;
 /// Handset: Display's status page, which USB Diagnostics reads
@@ -475,6 +481,20 @@ unsafe fn dcache(mut a: usize, end: usize, invalidate: bool) {
         }
     }
     core::arch::asm!("dsb sy");
+}
+
+#[cfg(tokay_board)]
+fn tokay_clear_native() {
+    unsafe {
+        for at in 0..scale::NATIVE_W * scale::NATIVE_PANEL_H {
+            (NATIVE_SCANOUT as *mut u32).add(at).write_volatile(0);
+        }
+        dcache(
+            NATIVE_SCANOUT,
+            NATIVE_SCANOUT + scale::NATIVE_W * scale::NATIVE_PANEL_H * 4,
+            false,
+        );
+    }
 }
 
 /// The counter's time in ns (as `server::Board::now_ns`).
@@ -1236,6 +1256,31 @@ impl Hardware for Board {
         ok
     }
     fn clean(&mut self, y0: u32, y1: u32) {
+        #[cfg(tokay_board)]
+        {
+            // The compositor remains 720 x 1600. DPP0 scans native 1080-pixel
+            // rows, so scale into its independent framebuffer before cleaning.
+            let y1 = y1.min(scene::H);
+            if y0 < y1 {
+                unsafe {
+                    let src = core::slice::from_raw_parts(SCANOUT as *const u32, PIXELS);
+                    let dst = core::slice::from_raw_parts_mut(
+                        NATIVE_SCANOUT as *mut u32,
+                        scale::NATIVE_W * scale::NATIVE_PANEL_H,
+                    );
+                    scale::scale_rows(src, dst, scale::NATIVE_W, y0 as usize, (y1 - y0) as usize);
+                    let (native_first, native_end) = scale::native_rows(y0 as usize, (y1 - y0) as usize);
+                    if native_first < native_end {
+                        dcache(
+                            NATIVE_SCANOUT + native_first * scale::NATIVE_W * 4,
+                            NATIVE_SCANOUT + native_end * scale::NATIVE_W * 4,
+                            false,
+                        );
+                    }
+                }
+            }
+            return;
+        }
         // Moto G Play 2024, scanout cached: the rows to memory, where the
         // display engine reads them, and out of this cache (the GPU writes
         // the same memory behind it: scanout_cache.rs). (The tail words, the
@@ -1959,6 +2004,8 @@ impl server::Board for Board {
 
 pub fn run() -> ! {
     use server::Board as _;
+    #[cfg(tokay_board)]
+    tokay_clear_native();
     let mut d = server::Display::new();
     let mut board = Board {
         read: None,

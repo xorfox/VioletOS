@@ -1,0 +1,132 @@
+// Host model for the standalone Tokay TouchComm probe. No hardware access.
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+static void out_char(char c) { (void)c; }
+static void out_str(const char *s) { (void)s; }
+static void out_kv(const char *k, uint64_t v) { (void)k; (void)v; }
+static void out_kv2(const char *k, uint64_t v, const char *k2, uint64_t v2) {
+    (void)k; (void)v; (void)k2; (void)v2;
+}
+
+#include "loader/touch_probe.c"
+
+struct transfer {
+    uint32_t count;
+    uint8_t data[28];
+};
+static struct transfer transfers[2];
+static uint32_t rx_offsets[2];
+static uint32_t regs[0x30 / 4];
+static int current, next_transfer, cs_asserts, cs_inactive = 1;
+static uint32_t tx_count, last_tx;
+static uint64_t counter;
+static int failures;
+
+#define CHECK(cond) do { if (!(cond)) { \
+    printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); failures++; \
+} } while (0)
+
+int probe_read32(u64 addr, u32 *out) {
+    u32 off = (u32)(addr - SPI20);
+    if (off == STATUS) {
+        int level = current < 0 ? 0 : (int)transfers[current].count;
+        *out = (u32)level << 15;
+        return 0;
+    }
+    if (off == RX_DATA) {
+        struct transfer *t = &transfers[current];
+        u32 offset = rx_offsets[current];
+        *out = 0;
+        for (u32 i = 0; i < 4 && offset + i < 28; i++) *out |= (u32)t->data[offset + i] << (8 * i);
+        rx_offsets[current] += 4;
+        t->count = t->count > 4 ? t->count - 4 : 0;
+        return 0;
+    }
+    if (off > FB_CLK) return 1;
+    *out = regs[off / 4];
+    return 0;
+}
+
+int probe_write32(u64 addr, u32 value) {
+    u32 off = (u32)(addr - SPI20);
+    if (off > FB_CLK) return 1;
+    regs[off / 4] = value;
+    if (off == SLAVE_SEL) {
+        if (!(value & SLAVE_SIG_INACT)) {
+            cs_asserts++;
+            cs_inactive = 0;
+            current = next_transfer++;
+        } else {
+            cs_inactive = 1;
+            current = -1;
+        }
+    } else if (off == PACKET_CNT && (value & PACKET_CNT_EN) && current >= 0) {
+        transfers[current].count = value & 0xffffu;
+    } else if (off == TX_DATA) {
+        CHECK(!cs_inactive);
+        tx_count++;
+        last_tx = value;
+    }
+    return 0;
+}
+
+u64 read_counter(void) { return counter += 1000; }
+void read_cpu_state(u64 out[10]) {
+    for (int i = 0; i < 10; i++) out[i] = 0;
+    out[3] = 1000000;
+}
+
+static void reset_model(uint32_t clock) {
+    memset(transfers, 0, sizeof transfers);
+    memset(rx_offsets, 0, sizeof rx_offsets);
+    memset(regs, 0, sizeof regs);
+    regs[CLK_CFG / 4] = clock;
+    current = -1;
+    next_transfer = cs_asserts = tx_count = 0;
+    cs_inactive = 1;
+    last_tx = counter = 0;
+}
+
+static void valid_identify(uint8_t marker) {
+    transfers[0].count = 3;
+    transfers[1].count = 28;
+    uint8_t *r = transfers[1].data;
+    r[0] = marker; r[1] = 0x10; r[2] = 24; r[3] = 0;
+    r[4] = 1; r[5] = 1;
+    memcpy(&r[6], "S3908", 5);
+    r[22] = 0x78; r[23] = 0x56; r[24] = 0x34; r[25] = 0x12;
+    r[26] = 128; r[27] = 0;
+}
+
+static void test_valid_identify(void) {
+    reset_model(ENCLK_ENABLE);
+    valid_identify(0xa5);
+    CHECK(tokay_touch_probe() == 1);
+    CHECK(cs_asserts == 2 && cs_inactive);
+    CHECK(tx_count == 1 && last_tx == 0x00000002);
+}
+
+static void test_bad_marker_releases_chip_select(void) {
+    reset_model(ENCLK_ENABLE);
+    valid_identify(0);
+    CHECK(tokay_touch_probe() == 0);
+    CHECK(cs_asserts == 2 && cs_inactive);
+    CHECK(tx_count == 1 && last_tx == 0x00000002);
+}
+
+static void test_clock_off_does_no_transfer(void) {
+    reset_model(0);
+    CHECK(tokay_touch_probe() == 0);
+    CHECK(cs_asserts == 0 && tx_count == 0 && cs_inactive);
+}
+
+int main(void) {
+    test_valid_identify();
+    test_bad_marker_releases_chip_select();
+    test_clock_off_does_no_transfer();
+    if (failures) return 1;
+    puts("tokay touch probe: 3 tests passed");
+    return 0;
+}
