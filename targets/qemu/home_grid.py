@@ -207,6 +207,10 @@ def open_icon(name):
         _home_scroll += step
     _home_shown_seen = home_shown()
     _home_opened_app = True
+    # Dragging leaves a coast animation. Let tile positions settle before the
+    # launch tap, especially for the last rows on slow 32-bit TCG boots.
+    import time as _t
+    _t.sleep(.5)
     tap(x, y - _home_scroll)
 '''
 

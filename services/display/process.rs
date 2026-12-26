@@ -484,14 +484,21 @@ unsafe fn dcache(mut a: usize, end: usize, invalidate: bool) {
 }
 
 #[cfg(tokay_board)]
+fn tokay_native_stride() -> usize {
+    // DPP0 is shared read-only with Display by the Supervisor.
+    unsafe { ((0x0e100050 as *const u32).read_volatile() as usize & 0xffff) / 4 }
+}
+
+#[cfg(tokay_board)]
 fn tokay_clear_native() {
+    let stride = tokay_native_stride();
     unsafe {
-        for at in 0..scale::NATIVE_W * scale::NATIVE_PANEL_H {
-            (NATIVE_SCANOUT as *mut u32).add(at).write_volatile(0);
+        for at in 0..stride * scale::NATIVE_PANEL_H {
+            (NATIVE_SCANOUT as *mut u32).add(at).write_volatile(0xff00_0000);
         }
         dcache(
             NATIVE_SCANOUT,
-            NATIVE_SCANOUT + scale::NATIVE_W * scale::NATIVE_PANEL_H * 4,
+            NATIVE_SCANOUT + stride * scale::NATIVE_PANEL_H * 4,
             false,
         );
     }
@@ -1257,22 +1264,23 @@ impl Hardware for Board {
     }
     #[cfg(tokay_board)]
     fn clean(&mut self, y0: u32, y1: u32) {
-        // The compositor remains 720 x 1600. DPP0 scans native 1080-pixel
-        // rows, so scale into its independent framebuffer before cleaning.
+        // The compositor remains 720 x 1600. DPP0 scans 1080 pixels per row,
+        // optionally padded to its live stride, before the cache is cleaned.
         let y1 = y1.min(scene::H);
+        let stride = tokay_native_stride();
         if y0 < y1 {
             unsafe {
                 let src = core::slice::from_raw_parts(SCANOUT as *const u32, PIXELS);
                 let dst = core::slice::from_raw_parts_mut(
                     NATIVE_SCANOUT as *mut u32,
-                    scale::NATIVE_W * scale::NATIVE_PANEL_H,
+                    stride * scale::NATIVE_PANEL_H,
                 );
-                scale::scale_rows(src, dst, scale::NATIVE_W, y0 as usize, (y1 - y0) as usize);
+                scale::scale_rows(src, dst, stride, y0 as usize, (y1 - y0) as usize);
                 let (native_first, native_end) = scale::native_rows(y0 as usize, (y1 - y0) as usize);
                 if native_first < native_end {
                     dcache(
-                        NATIVE_SCANOUT + native_first * scale::NATIVE_W * 4,
-                        NATIVE_SCANOUT + native_end * scale::NATIVE_W * 4,
+                        NATIVE_SCANOUT + native_first * stride * 4,
+                        NATIVE_SCANOUT + native_end * stride * 4,
                         false,
                     );
                 }

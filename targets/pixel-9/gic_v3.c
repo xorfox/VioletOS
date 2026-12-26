@@ -137,11 +137,14 @@ static void gicv3_redist_wait_for_rwp(void)
 
 static void gicv3_enable_sre(void)
 {
-#ifdef CONFIG_PLAT_TOKAY
-    /* The loader has already enabled SRE; a second write traps on this SoC. */
-    return;
-#endif
     word_t val;
+#ifdef CONFIG_PLAT_TOKAY
+    /* The handset has SRE enabled already and a second write can trap. QEMU
+     * enters with it clear, so enable it once there and on any other handoff
+     * that needs it instead of assuming the loader always did. */
+    SYSTEM_READ_WORD(ICC_SRE_EL1, val);
+    if (val & GICC_SRE_EL1_SRE) return;
+#endif
 
 #ifdef CONFIG_ARM_HYPERVISOR_SUPPORT
     /* Set SRE to enable register interface for GICv3 in EL2. Disable IRQ/FIQ legacy bypass.
@@ -436,7 +439,8 @@ BOOT_CODE void cpu_initLocalIRQController(void)
      * timer used by VioletOS must be non-secure Group 1 on this handset. */
     gicr_init();
     gic_rdist_sgi_ppi_map[CURRENT_CPU_INDEX()]->igroupr0 |= 1u << 30;
-    /* gicv3_enable_sre() is a no-op here, avoiding the SoC's second-write trap. */
+    gic_rdist_sgi_ppi_map[CURRENT_CPU_INDEX()]->igrpmodr0 &= ~(1u << 30);
+    /* gicv3_enable_sre() writes only when the handoff left SRE clear. */
     cpu_iface_init();
 #else
     gicr_init();

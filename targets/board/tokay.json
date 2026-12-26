@@ -45,6 +45,7 @@
     "usb": {"kind": "synopsys,dwc3", "pa": "0x11210000", "size": "0x10000", "owner": "supervisor"},
     "dsim": {"kind": "samsung,dsi", "pa": "0x19440000", "size": "0x1000", "owner": "display", "what": "one page; the stock register range is 0x300"},
     "decon": {"kind": "samsung,decon", "pa": "0x19470000", "size": "0x6000", "owner": "display"},
+    "dpp": {"kind": "google,dpp", "pa": "0x19900000", "size": "0x1000", "owner": "display"},
     "ramoops": {"kind": "violet,ramoops-console", "pa": "0xfd3ff000", "size": "0x400000", "owner": "kernel"}
   },
   "absent": ["storage", "radio", "audio", "camera", "power"]

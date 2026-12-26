@@ -105,7 +105,10 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
     if console == "uart":
         board = board.replace("&console;", "&uart;")
     parent.update(plat / "board.dts", board.encode())
-    parent.update(plat / "config.cmake", (HERE / "config.cmake").read_bytes())
+    platform_config = (HERE / "config.cmake").read_text()
+    if qemu:
+        platform_config = platform_config.replace("TIMER_FREQUENCY 24576000", "TIMER_FREQUENCY 100000000")
+    parent.update(plat / "config.cmake", platform_config.encode())
     parent.update(src / "tools/hardware.yml", (HERE / "hardware.yml").read_bytes())
     parent.update(src / "include/arch/arm/arch/64/mode/hardware.h", (HERE / "hardware64.h").read_bytes())
     parent.update(src / "src/arch/arm/machine/gic_v3.c", (HERE / "gic_v3.c").read_bytes())
@@ -207,7 +210,8 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
     )
 
     generated_config = (kernel / "gen_config/kernel/gen_config.h").read_text()
-    for name, value in (("CONFIG_HAVE_FPU", 1), ("CONFIG_TIMER_FREQUENCY", 24_576_000), ("CONFIG_MAX_NUM_NODES", 1)):
+    timer_frequency = 100_000_000 if qemu else 24_576_000
+    for name, value in (("CONFIG_HAVE_FPU", 1), ("CONFIG_TIMER_FREQUENCY", timer_frequency), ("CONFIG_MAX_NUM_NODES", 1)):
         if not re.search(rf"^#define\s+{name}\s+{value}\s*$", generated_config, re.M):
             sys.exit(f"Tokay kernel must have {name}={value}")
     if "/* disabled: CONFIG_ARM_HYPERVISOR_SUPPORT */" not in generated_config:

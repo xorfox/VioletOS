@@ -7,21 +7,22 @@
 
 #define DPP_REG_ENABLE     0
 #define DPP_REG_IN_CTRL_0  2  // 0x08 / 4
-#define DPP_REG_WIDTH      4  // 0x10 / 4
-#define DPP_REG_HEIGHT     5  // 0x14 / 4
+#define DPP_REG_WIDTH      4  // 0x10 / 4: RDMA_SRC_SIZE
+#define DPP_REG_SRC_OFFSET 5  // 0x14 / 4
+#define DPP_REG_HEIGHT     6  // 0x18 / 4: RDMA_IMG_SIZE
 #define DPP_REG_BASEADDR   16 // 0x40 / 4
 #define DPP_REG_STRIDE     20 // 0x50 / 4
 #define DPP_REGISTERS      21
 
 struct dpp_window {
-    uint32_t base, stride, format;
+    uint32_t base, stride, format, bytes;
 };
 
 static inline int dpp_parse(const uint32_t *r, uint32_t width, uint32_t height,
                             struct dpp_window *out) {
     if (!r || !out || !width || !height) return 0;
     uint32_t format = (r[DPP_REG_IN_CTRL_0] >> 8) & 0x3fu;
-    uint32_t stride = r[DPP_REG_STRIDE] & 0xffffffu;
+    uint32_t stride = r[DPP_REG_STRIDE] & 0xffffu;
     uint32_t base = r[DPP_REG_BASEADDR];
     // The banner understands only uncompressed 32-bit formats. AFBC, SBWC and
     // SAJC must be off. IDMA_BLOCK_EN is only a cropping mode; RDMA_ENABLE has
@@ -33,6 +34,7 @@ static inline int dpp_parse(const uint32_t *r, uint32_t width, uint32_t height,
     out->base = base;
     out->stride = stride;
     out->format = format;
+    out->bytes = 0;
     return 1;
 }
 
@@ -42,6 +44,19 @@ static inline int dpp_find(const uint32_t *windows, uint32_t count,
     for (uint32_t i = 0; i < count; i++)
         if (dpp_parse(windows + i * DPP_REGISTERS, width, height, out)) return (int)i;
     return -1;
+}
+
+// Validate the full-panel framebuffer consumed by the production scaler. The
+// general probe parser above also permits cropped windows; this path does not.
+static inline int dpp_native_window(const uint32_t *r, struct dpp_window *out) {
+    if (!dpp_parse(r, 1080, 2424, out)) return 0;
+    if (r[DPP_REG_SRC_OFFSET] || (r[DPP_REG_IN_CTRL_0] & 0x71u)) return 0;
+    if (out->format != 0 && out->format != 4) return 0;
+    if (out->base & 0xffffu) return 0;
+    uint64_t bytes = ((uint64_t)out->stride * 2424u + 65535u) & ~65535ull;
+    if (bytes > 0x10000000u || (uint64_t)out->base + bytes > 0x100000000ull) return 0;
+    out->bytes = (uint32_t)bytes;
+    return 1;
 }
 
 // caiman-xnu's zumapro framebuffer handoff uses DPP0's live base and an

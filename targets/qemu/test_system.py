@@ -116,7 +116,8 @@ def until(what, check, timeout=10.0):
     fail(what)
 def tap(x, y):
     os.write(1, bytes([9, x >> 4, y >> 4, ((x & 15) << 4) | (y & 15), 1, 1]))
-    time.sleep(.15); os.write(1, bytes(6)); time.sleep(.35)
+    # Keep the release below Home's long-press threshold even on slow TCG hosts.
+    time.sleep(.05); os.write(1, bytes(6)); time.sleep(.35)
 def control():
     return ota_boot.read_control(DISK)
 # The runtime's keypad (runtime/open/sysui.rs pad_rect): 1-9, DEL 0 OK, CANCEL.
@@ -869,6 +870,7 @@ def everything():
 required = [
     "[open] memory: the process manager holds the pool",
     "[open] ready: ",
+    "[open] event-driven: the timer works",
     "[open] started /apps/home as pid ",
     "home: ready",
     "home: shown",
@@ -908,10 +910,11 @@ if native_scaling:
                 print(f"staged tokay QEMU failed: native pixel {x},{y} does not match its logical source\n{console[-8000:]}", file=sys.stderr)
                 sys.exit(1)
     print("staged tokay QEMU: native pixels match the 720x1600 logical source at 1.5x: ok", file=sys.stderr)
-    if any(frame[2400 * 1080 * 4:]):
-        print(f"staged tokay QEMU failed: bottom 24 rows are not black\n{console[-8000:]}", file=sys.stderr)
-        sys.exit(1)
-    print("staged tokay QEMU: bottom 24 native rows remain black: ok", file=sys.stderr)
+    for at in range(2400 * 1080 * 4, len(frame), 4):
+        if struct.unpack_from("<I", frame, at)[0] != 0xff000000:
+            print(f"staged tokay QEMU failed: bottom 24 rows are not opaque black\n{console[-8000:]}", file=sys.stderr)
+            sys.exit(1)
+    print("staged tokay QEMU: bottom 24 native rows remain opaque black: ok", file=sys.stderr)
 """
 
 

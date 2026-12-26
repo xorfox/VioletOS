@@ -33,6 +33,33 @@ int main(void) {
     assert(dpp_pixel(3, 0x7b4bc4) == 0xc44b7bff);
 
     uint32_t *bad = windows + 5 * DPP_REGISTERS;
+    descriptor(bad);
+    assert(dpp_native_window(bad, &out) == 1 && out.bytes == 0x00a00000u);
+    bad[DPP_REG_STRIDE] = 1088 * 4;
+    assert(dpp_native_window(bad, &out) == 1 && out.bytes == 0x00a10000u);
+    bad[DPP_REG_STRIDE] = 4320 | (0xfu << 20); // selector bits are not byte count
+    assert(dpp_native_window(bad, &out) == 1 && out.stride == 4320);
+    descriptor(bad);
+    bad[DPP_REG_IN_CTRL_0] = 1u << 4; // X flip is not the full-panel layout
+    assert(dpp_native_window(bad, &out) == 0);
+    descriptor(bad);
+    bad[DPP_REG_IN_CTRL_0] = 1u; // block/crop mode is not accepted here
+    assert(dpp_native_window(bad, &out) == 0);
+    descriptor(bad);
+    bad[DPP_REG_IN_CTRL_0] = 1u << 8; // RGBA would swizzle the logical words
+    assert(dpp_native_window(bad, &out) == 0);
+    descriptor(bad);
+    bad[DPP_REG_SRC_OFFSET] = 1;
+    assert(dpp_native_window(bad, &out) == 0);
+    descriptor(bad);
+    bad[DPP_REG_BASEADDR] = 0x90000040;
+    assert(dpp_native_window(bad, &out) == 0);
+    descriptor(bad);
+    bad[DPP_REG_STRIDE] = 0xffff;
+    bad[DPP_REG_BASEADDR] = 0xfff00000u;
+    assert(dpp_native_window(bad, &out) == 0);
+
+    descriptor(bad);
     bad[DPP_REG_IN_CTRL_0] = 1u << 3; // AFBC cannot be painted as RGBA
     assert(dpp_find(windows, 7, 1080, 2424, &out) == -1);
     descriptor(bad);

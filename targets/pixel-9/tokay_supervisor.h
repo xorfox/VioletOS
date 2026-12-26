@@ -35,6 +35,14 @@
 #define TOKAY_PA_DECON    0x19470000u
 #define TOKAY_PA_WDT0     0x10060000u
 #define TOKAY_PA_WDT1     0x10070000u
+#define TOKAY_PA_USI2_CMU 0x11000000u
+#define TOKAY_PA_USI2_CFG 0x11020000u
+#define TOKAY_PA_SPI20    0x111d0000u
+_Static_assert(TOKAY_PA_WDT1 < TOKAY_PA_USI2_CMU && TOKAY_PA_USI2_CMU < TOKAY_PA_USI2_CFG &&
+               TOKAY_PA_USI2_CFG < TOKAY_PA_SPI20 && TOKAY_PA_SPI20 < TOKAY_PA_DECON &&
+               TOKAY_PA_DECON < TOKAY_PA_DPP, "Touch and display MMIO allocation order");
+_Static_assert(TOKAY_PA_SURFACE1 < TOKAY_PA_SCANOUT && TOKAY_PA_SCANOUT < TOKAY_PA_POOL0,
+               "logical scanout must be allocated before the app pools");
 #endif
 
 _Static_assert(!(TOKAY_PA_INITFS & 0x00ffffffu), "initfs must be 16 MiB aligned");
@@ -63,6 +71,7 @@ static void tokay_log_puts(const char *s);
 static void tokay_log_hex(unsigned v);
 enum { DPP0_VA = 0x0e100000, DECON0_VA = 0x0e101000 };
 static unsigned tokay_report[6];
+static seL4_CPtr tokay_dpp_frame, tokay_touch_frames[3];
 #if defined(VIOLET_TOKAY_RESET_WIRE_DEVICES) || defined(VIOLET_TOKAY_RESET_AFTER_WIRE) || defined(VIOLET_TOKAY_RESET_ON_STOP)
 static void tokay_diagnostic_reset(void);
 #endif
@@ -73,14 +82,24 @@ static void tokay_wire_devices(void) {
    * before the Open Runtime log and /apps; display_map() reuses these VAs. */
 #ifdef TOKAY_QEMU
   device(0, TOKAY_PA_DPP, DPP0_VA, 12);
+  tokay_dpp_frame = WINDOW_FIRST;
   device(0, TOKAY_PA_DECON, DECON0_VA, 12);
   device(0, TOKAY_PA_WDT0, 0x0e102000, 12);
   device(0, TOKAY_PA_WDT1, 0x0e103000, 12);
 #else
   device(0, TOKAY_PA_WDT0, 0x0e102000, 12);
   device(0, TOKAY_PA_WDT1, 0x0e103000, 12);
+  /* Touch owns its USI2 clock gate and SPI20; no other process sees them.
+   * Keep the frames in bootstrap until prepare_process has made Touch. */
+  device(0, TOKAY_PA_USI2_CMU, 0x09007000u, 12);
+  tokay_touch_frames[0] = WINDOW_FIRST;
+  device(0, TOKAY_PA_USI2_CFG, 0x09008000u, 12);
+  tokay_touch_frames[1] = WINDOW_FIRST;
+  device(0, TOKAY_PA_SPI20, 0x09006000u, 12);
+  tokay_touch_frames[2] = WINDOW_FIRST;
   device(0, TOKAY_PA_DECON, DECON0_VA, 12);
   device(0, TOKAY_PA_DPP, DPP0_VA, 12);
+  tokay_dpp_frame = WINDOW_FIRST;
 #endif
 #ifdef TOKAY_QEMU
   /* Use the shipped QEMU service fixtures and their proven ascending order.
@@ -121,6 +140,13 @@ static void tokay_wire_devices(void) {
 #endif
 }
 static void tokay_map_devices(void) {
+  /* prepare_process has made the destination VSpaces by this point. */
+  map_shared(tokay_dpp_frame, &procs[DISPLAY].task, DPP0_VA, seL4_CanRead);
+#ifndef TOKAY_QEMU
+  static const unsigned touch_vas[3] = {0x09007000u, 0x09008000u, 0x09006000u};
+  for (unsigned i = 0; i < 3; i++)
+    map_shared(tokay_touch_frames[i], &procs[TOUCH].task, touch_vas[i], seL4_AllRights);
+#endif
 #ifdef TOKAY_QEMU
   for (unsigned i = 0; i < sizeof(devices) / sizeof(*devices); i++) {
     struct device_page d = devices[i];
@@ -149,10 +175,6 @@ static void tokay_map_devices(void) {
                               seL4_ARM_PageCacheable | seL4_ARM_ExecuteNever));
     }
 #else
-  /* Touch owns its USI2 clock gate and SPI20; no other process sees them. */
-  device(TOUCH, 0x11000000u, 0x09007000u, 12);
-  device(TOUCH, 0x11020000u, 0x09008000u, 12);
-  device(TOUCH, 0x111d0000u, 0x09006000u, 12);
   tokay_log_puts("tokay touch: SPI20 mapped\n");
   /* Required offline services get ordinary RAM fixtures, not QEMU MMIO. */
   if (procs[STORAGE].task.pd) {
@@ -191,8 +213,13 @@ static void tokay_open_memory(struct task *t) {
 #endif
   open_surface(TOKAY_PA_SURFACE0, 0);
   open_surface(TOKAY_PA_SURFACE1, 1);
-  /* 384 MiB in two untypeds matches PROCMGR_BITS=18 on this board. */
 #ifndef TOKAY_QEMU
+  /* The logical scanout is below the app pools. Allocate it here, before their
+   * device-untyped cursors advance; board_display_map handles the native one. */
+  device_attrs = seL4_ARM_PageCacheable;
+  for (unsigned off = 0; off < 720u * 1600u * 4u; off += 65536u)
+    device(DISPLAY, TOKAY_PA_SCANOUT + off, 0x08000000u + off, 16);
+  device_attrs = 0;
   give_pm(PM_SLOT_POOL, device_untyped(TOKAY_PA_POOL0, 27));
 #endif
   give_pm(PM_SLOT_POOL + 1, device_untyped(TOKAY_PA_POOL1, 28));
@@ -217,19 +244,37 @@ static void tokay_log_hex(unsigned v) {
 
 static void tokay_display_map(void) {
   device_attrs = 0;
+  struct dpp_window native;
+  unsigned native_bytes = 0x00a00000u;
   /* DPP0/DECON0 were allocated before the RAM windows in wire_devices(). */
-  unsigned native = *(volatile unsigned *)(DPP0_VA + 0x40u);
-  if (!dpp_live_base_valid(native)) native = TOKAY_PA_NATIVE;
+#ifdef TOKAY_QEMU
+  native.base = *(volatile unsigned *)(DPP0_VA + 0x40u);
+  if (!dpp_live_base_valid(native.base)) native.base = TOKAY_PA_NATIVE;
+  native.stride = 1080u * 4u;
+  native.format = 0;
+#else
+  uint32_t regs[DPP_REGISTERS];
+  for (unsigned i = 0; i < DPP_REGISTERS; i++)
+    regs[i] = *(volatile unsigned *)(DPP0_VA + i * 4u);
+  if (!dpp_native_window(regs, &native)) {
+    tokay_log_puts("tokay display: invalid DPP0 descriptor\n");
+    stop();
+  }
+  native_bytes = native.bytes;
+#endif
   tokay_log_puts("tokay display: native scanout ");
-  tokay_log_hex(native);
+  tokay_log_hex(native.base);
   tokay_log_puts("\n");
   device_attrs = seL4_ARM_PageCacheable;
-  /* The compositor owns a packed 720 x 1600 logical buffer. The panel reads a
-   * separate native 1080 x 2424 buffer; Display scales and cleans between them. */
+  /* Hardware allocated the packed logical buffer before the app pools. QEMU's
+   * physical order permits it here, before the native mapping. */
+#ifdef TOKAY_QEMU
   for (unsigned off = 0; off < 720u * 1600u * 4u; off += 65536u)
     device(DISPLAY, TOKAY_PA_SCANOUT + off, 0x08000000u + off, 16);
-  for (unsigned off = 0; off < 0x00a00000u; off += 65536u)
-    device(DISPLAY, native + off, 0x0b200000u + off, 16);
+#endif
+  /* The panel reads this separate native buffer; Display scales and cleans it. */
+  for (unsigned off = 0; off < native_bytes; off += 65536u)
+    device(DISPLAY, native.base + off, 0x0b200000u + off, 16);
   device_attrs = 0;
   *(volatile unsigned *)(DECON0_VA + 0x30u) = DECON0_TRIG_UNMASK;
   __asm__ volatile("dsb sy" ::: "memory");

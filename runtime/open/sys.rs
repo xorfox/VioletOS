@@ -102,9 +102,26 @@ pub fn timer_selftest() -> bool {
     let start = now_ns();
     timer_arm(1_000_000);
     let mut fired = false;
-    while now_ns() - start < 50_000_000 {
+    #[cfg(tokay_board)]
+    let mut turns = 0u32;
+    loop {
         if unsafe { open_poll(SLOT_WAKE) } & TIMER_BADGE != 0 {
             fired = true;
+            break;
+        }
+        #[cfg(tokay_board)]
+        {
+            // A slow TCG scheduler can spend 50 ms on the other threads at
+            // this priority before the timekeeper gets its first turn. Give
+            // it a full round-robin, but still fail a broken timer boundedly.
+            turns += 1;
+            if (turns >= 64 && now_ns() - start >= 50_000_000) || turns >= 1024 {
+                break;
+            }
+            yield_now();
+        }
+        #[cfg(not(tokay_board))]
+        if now_ns() - start >= 50_000_000 {
             break;
         }
     }

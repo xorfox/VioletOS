@@ -78,6 +78,18 @@ static seL4_Word tk_wait(seL4_CPtr notification) {
 #endif
   return badge;
 }
+#else
+// Tokay's kernel owns the timer IRQ. Drain client kicks without binding that
+// IRQ or blocking this thread on a second notification receive.
+static seL4_Word tk_poll(seL4_CPtr notification) {
+  seL4_Word badge = 0, info, m0, m1, m2, m3;
+#ifdef CONFIG_KERNEL_MCS
+  arm_sys_recv(seL4_SysNBWait, notification, &badge, &info, &m0, &m1, &m2, &m3, 0);
+#else
+  arm_sys_recv(seL4_SysNBRecv, notification, &badge, &info, &m0, &m1, &m2, &m3, 0);
+#endif
+  return badge;
+}
 #endif
 // Non-blocking, so a capability deleted under it (a rebuild) is no fault.
 static void tk_signal(seL4_CPtr notification) {
@@ -93,9 +105,15 @@ static void tk_main(void) {
   for (;;) {
 #ifdef CONFIG_PLAT_TOKAY
     // The kernel owns the physical timer. Do not bind it to this thread:
-    // every kernel tick is also a wakeup for this deadline scan.
-    seL4_Word badge = 0;
-    vm_wait_for_interrupt();
+    // yield-and-poll scans the counter and client kicks without relying on a
+    // timer interrupt to wake this deadline scan.
+    seL4_Word badge = tk_poll(tk_ntfn);
+    if (!badge) {
+      // Do not depend on WFI for deadline service: it may never wake on this
+      // board. Yield, then re-read both the counter and pending client kicks.
+      seL4_Yield();
+      badge |= tk_poll(tk_ntfn);
+    }
 #else
     seL4_Word badge = tk_wait(tk_ntfn);
 #endif
@@ -277,8 +295,8 @@ static void timekeeper_start(void) {
   tk_irq = handler;
 #endif
 #ifdef CONFIG_PLAT_TOKAY
-  // The kernel keeps INTID 30 in IRQTimer state. This thread only wakes on
-  // interrupts and never changes that ownership.
+  // The kernel keeps INTID 30 in IRQTimer state. This thread polls the
+  // counter and client notification, and never changes that ownership.
   bool ok = true;
 #else
   bool ok = !seL4_IRQHandler_SetNotification(handler, irq_badged);
@@ -326,6 +344,16 @@ static void timekeeper_start(void) {
   // A deadline wakes the supervisor's receive on its lifecycle endpoint.
   seL4_TCB_UnbindNotification(seL4_CapInitThreadTCB);
   if (seL4_TCB_BindNotification(seL4_CapInitThreadTCB, tk_root_ntfn)) tk_root_ntfn = 0;
+#ifdef CONFIG_PLAT_TOKAY
+  // The startup handshake needs this thread at the root's top priority. Keep
+  // the steady-state priority below the Open Runtime's event priority so its
+  // self-test can yield without allowing this thread to monopolize the CPU.
+#ifdef CONFIG_KERNEL_MCS
+  give_time(tcb, TK_GUARD_PRIORITY, 0);
+#else
+  check(seL4_TCB_SetPriority(tcb, seL4_CapInitThreadTCB, TK_GUARD_PRIORITY));
+#endif
+#endif
   tk_ready = 1;
 #endif
 }
@@ -350,6 +378,11 @@ static bool timekeeper_open(struct task *t, seL4_CPtr wake, seL4_CPtr badged) {
   check(seL4_CNode_Copy(t->caps, OPEN_SLOT_WAKE, OPEN_BITS, seL4_CapInitThreadCNode, wake, SEL4_DEPTH, seL4_AllRights));
   check(seL4_CNode_Copy(t->caps, TK_WAIT_SLOT, OPEN_BITS, seL4_CapInitThreadCNode, wake, SEL4_DEPTH, seL4_AllRights));
   check(seL4_TCB_BindNotification(t->thread, wake));
+#ifdef CONFIG_PLAT_TOKAY
+  // Start the Open Runtime above this thread: initfs completes, while its
+  // timer self-test still yields to let the timekeeper fire.
+  check(seL4_TCB_SetPriority(t->thread, seL4_CapInitThreadTCB, OPEN_EVENT_PRIORITY));
+#endif
   return true;
 }
 

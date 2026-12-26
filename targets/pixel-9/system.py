@@ -71,6 +71,8 @@ def build(out: Path, timeout_sec: int = 60, cores: int = 1, console: str = "ramo
     qemu = os.environ.get("VIOLET_TOKAY_QEMU") == "1"
     if qemu:
         defines.append("-DTOKAY_QEMU=1")
+    if os.environ.get("VIOLET_TIMEKEEPER") == "0":
+        defines.append("-DVIOLET_TIMEKEEPER=0")
     for checkpoint in ("WIRE_DEVICES", "AFTER_WIRE", "ON_STOP"):
         if os.environ.get(f"VIOLET_TOKAY_RESET_{checkpoint}") == "1":
             defines.append(f"-DVIOLET_TOKAY_RESET_{checkpoint}=1")
