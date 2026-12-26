@@ -85,10 +85,20 @@ Handset: retail Pixel 9 (`tokay`), build `CP4A.261205.008.B2`, bootloader `ripcu
 - Several `init_boot_b` diagnostic images were tested because the stock shell cannot read pstore or `/dev/mem`. Property-only debug changes were overridden by the final system. Late init services were not loaded. A wrapper `/init` did execute the untouched stock `/init.stock`, proving the wrapper path, and `/dev/kmsg` did carry its `VIOLET_DUMP` messages into a bugreport. `/dev/mem` returned `ENXIO`, `/proc/kcore` was absent, and direct metadata mounting failed. The pstore wrapper initially exceeded a five-minute wait but did finish and print `console-ramoops-0` through `/dev/kmsg`, so pstore is a working retrieval channel even though it is slow. Stock `init_boot.img` was restored after the failed alternatives.
 - These attempts yielded no DPP descriptor and no VioletOS/seL4 log. The pstore wrapper was also run after the complete staged VioletOS trial: it read `console-ramoops-0` successfully, but the capture contained only stock firmware/Android messages and no VioletOS, staging, seL4 or Supervisor lines. Debugfs was not a fallback: mounting it returned `ENOENT`, and polling for `dri/0/crtc-*/reg_dump` produced no file. Do not repeat the failed memory-device, metadata or debugfs wrappers. The APC UART remains enabled as the clean console path.
 
+## December 26 staged-system trials
+
+- The on-panel console proved `Bootstrapping kernel` and `Booting all finished, dropped to user space`. The first failures were untyped retypes, not a failure to enter seL4.
+- The Supervisor's 32 MiB shared-RAM cap was removed, and `spare_ram_in` now accounts for `seL4_SlotBits` when comparing a CSpace's object size with an untyped block's size. The allocator regression test and all 370 host unit tests pass.
+- UART selection now changes both `stdout-path` and `seL4,kernel-devices`; the generated UART mapping contains `/serial@10870000` at `UART_PPTR`.
+- `VIOLET_TOKAY_QUIET_FDT=1` keeps FDT parsing but suppresses its verbose report. This avoids spending the trial window on the framebuffer console's per-glyph output. `VIOLET_TOKAY_FB_CONSOLE=1` draws the kernel log, and `VIOLET_TOKAY_FB_CONSOLE_SLOW=1` presents every glyph immediately when a photograph is needed.
+- The GIC system-register handoff is preserved when ABL already enabled it, and the physical-timer PPI is non-secure Group 1. The experimental timekeeper polling path was not kept: it prevented the Open Runtime from starting, and the first milestone continues to use the existing polling mode.
+- The latest candidate, `build/sel4/tokay-handset-candidate/boot.img` (SHA-256 `26dab59d4eb15870fd0ce7754700609b382b45089ca56aeff6739efb6f44e49e`), returned to Android on slot B after **179 seconds**, matching its 180-second trial. This is evidence that the current boot and timeout path complete, but it is not visual evidence of Home or a finger on the glass. Android's pstore again contained only stock firmware messages.
+
 ## What is not established
 
 - **Whether the full probe reaches its report and reset on the Pixel, and whether the ramoops log survives.** The full footed probe returned to Android, but direct pstore access is denied and bugreports contain no probe marker.
 - Everything the probe was written to report on the handset: entry level, x0, live memory map, framebuffer, watchdog, UART and USB state. The QEMU staged pass is not handset evidence.
+- Correctly proportioned Home on the physical panel and a physical swipe/tap that opens Settings. The 179-second trial had no observer. USB diagnostics and ten automatic returns to Fastboot also remain open.
 
 ## Corrections to earlier documents
 
