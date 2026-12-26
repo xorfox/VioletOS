@@ -1639,6 +1639,7 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
         ("twin_host", "runtime/open/tests/twin_host.rs", "build/tests/twin/twin_host", [], [], None, 10),
         ("sentinel_host", "system/sentinel/tests/sentinel_host.rs", "build/tests/sentinel/sentinel_host", ["-A", "dead_code"], [], None, 12),
         ("tokay_tcm", "targets/pixel-9/test_tcm.rs", "build/tests/tokay-tcm", [], [], None, 15),
+        ("tokay_spi", "targets/pixel-9/test_spi.rs", "build/tests/tokay-spi", [], [], None, 15),
     ]
     for name, src, outp, flags, rargs, d, prio in standalone_rust:
         add_rustc_test(
