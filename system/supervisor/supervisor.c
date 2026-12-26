@@ -1024,8 +1024,10 @@ static void reset_allocator(void) {
     cursor[i] = d.paddr;
     bool shared = !d.isDevice;
 #ifdef VIOLET_TOKAY
-    // Keep the 64 MiB app-kernel untyped spare; services share at most 32 MiB.
-    shared = shared && d.sizeBits <= 25;
+    // Use general RAM for services. The old 32 MiB cap stranded them while
+    // larger untypeds stayed free; app-kernel allocation already falls back
+    // from 64 MiB to 32 MiB when the larger reservation is unavailable.
+    shared = shared && d.sizeBits <= 27;
 #endif
     if (shared && d.sizeBits > largest) {
       largest = d.sizeBits;
