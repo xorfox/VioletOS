@@ -94,7 +94,9 @@ static void push_mt(unsigned mr0, unsigned mr1, const unsigned *words, unsigned 
 #endif
 void touch_task(void) {
     clock_init();
+#ifndef VIOLET_TOKAY
     watchdog_attach((void *)0x09005000);
+#endif
     char error[STATUS_BYTES];
     touch_initialize(error);
     bool irq = false, was_down = false;

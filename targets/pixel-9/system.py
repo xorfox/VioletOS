@@ -102,8 +102,15 @@ def build(out: Path, timeout_sec: int = 60, cores: int = 1, console: str = "ramo
     sys.path.insert(0, str(REPO / "services/radio"))
     from build_tls import build as build_crypto
     shims.extend(build_crypto(REPO, out, common))
+    saved_catalog_skip = os.environ.get("VIOLET_CATALOG_SKIP")
+    if saved_catalog_skip is None:
+        # No Pixel drivers for these emulator-only services yet. The required
+        # network/Bluetooth/Sentinel paths use ordinary RAM fixtures instead.
+        os.environ["VIOLET_CATALOG_SKIP"] = "power,radio,audio,camera"
     packages.components(REPO, out, cc, common, incs, rustc, shims,
                         target="tokay", touch_backend=HERE / "touch.rs")
+    if saved_catalog_skip is None:
+        os.environ.pop("VIOLET_CATALOG_SKIP", None)
 
     (out / "catalog.S").write_text(
         '.section .rodata.catalog,"a"\n.balign 4\n'

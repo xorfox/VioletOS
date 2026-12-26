@@ -3,8 +3,8 @@
  * retrieved. Display uses the proven DPP0 live framebuffer and DECON trigger.
  * Physical layout:
  *   0xa0000000  128 MiB kernel/root/service RAM, then 16 MiB initfs at 0xa8000000
- *   0xa9000000  Open Runtime log page, then two 8 MiB surfaces at 0xa9100000
- *   0xaa100000  fallback RAM scanout (not a claimed panel framebuffer)
+ *   0xa9000000  two 8 MiB Open Runtime surfaces
+ *   0xaa000000  fallback RAM scanout (not a claimed panel framebuffer)
  *   0xb0000000  128 MiB app pool, then 256 MiB at 0xc0000000 (384 MiB total)
  *   0xd0000000  4 MiB camera fixture
  */
@@ -23,10 +23,9 @@
 #define TOKAY_PA_WDT1     0x48030000u
 #else
 #define TOKAY_PA_INITFS   0xa8000000u
-#define TOKAY_PA_LOG      0xa9000000u
-#define TOKAY_PA_SURFACE0 0xa9100000u
-#define TOKAY_PA_SURFACE1 0xa9900000u
-#define TOKAY_PA_SCANOUT  0xaa100000u
+#define TOKAY_PA_SURFACE0 0xa9000000u
+#define TOKAY_PA_SURFACE1 0xa9800000u
+#define TOKAY_PA_SCANOUT  0xaa000000u
 #define TOKAY_PA_POOL0    0xb0000000u
 #define TOKAY_PA_POOL1    0xc0000000u
 #define TOKAY_PA_CAMERA   0xd0000000u
@@ -35,6 +34,13 @@
 #define TOKAY_PA_WDT0     0x10060000u
 #define TOKAY_PA_WDT1     0x10070000u
 #endif
+
+_Static_assert(!(TOKAY_PA_INITFS & 0x00ffffffu), "initfs must be 16 MiB aligned");
+_Static_assert(!(TOKAY_PA_SURFACE0 & 0x007fffffu), "surface 0 must be 8 MiB aligned");
+_Static_assert(!(TOKAY_PA_SURFACE1 & 0x007fffffu), "surface 1 must be 8 MiB aligned");
+_Static_assert(!(TOKAY_PA_SCANOUT & 0x0000ffffu), "scanout must be 64 KiB aligned");
+_Static_assert(!(TOKAY_PA_POOL0 & 0x07ffffffu), "pool 0 must be 128 MiB aligned");
+_Static_assert(!(TOKAY_PA_POOL1 & 0x0fffffffu), "pool 1 must be 256 MiB aligned");
 
 #define board_wire_devices tokay_wire_devices
 #define board_map_devices tokay_map_devices
@@ -137,6 +143,23 @@ static void tokay_map_devices(void) {
       check(seL4_ARM_Page_Map(copy, procs[SENTINEL].task.pd, SENTINEL_ROOT_KEY, seL4_CanRead,
                               seL4_ARM_PageCacheable | seL4_ARM_ExecuteNever));
     }
+#else
+  /* Required offline services get ordinary RAM fixtures, not QEMU MMIO. */
+  if (procs[STORAGE].task.pd) {
+    /* Zero means "no virtio block device": Storage answers offline normally. */
+    map_shared(create(ram, seL4_ARM_SmallPageObject), &procs[STORAGE].task, 0x0a000000u, seL4_AllRights);
+  }
+  for (unsigned off = 0; off < NET_EXTENT; off += PAGE) {
+    unsigned va = NET_PAGES + off;
+    struct task *t = bt_page(va) ? bt_task(&procs[OPEN_RT].task) : net_task(&procs[OPEN_RT].task);
+    if (t && t->pd) map_shared(create(ram, seL4_ARM_SmallPageObject), t, va, seL4_AllRights);
+  }
+  if (procs[SENTINEL].task.pd) {
+    seL4_CPtr root_key = create(ram, seL4_ARM_SmallPageObject);
+    if (procs[STORAGE].task.pd)
+      map_shared(root_key, &procs[STORAGE].task, 0x0b004000u, seL4_CanRead);
+    map_shared(root_key, &procs[SENTINEL].task, SENTINEL_ROOT_KEY, seL4_CanRead);
+  }
 #endif
 }
 
@@ -149,7 +172,8 @@ static void tokay_open_memory(struct task *t) {
   map_device_rights(TOKAY_PA_INITFS, 0x10000000u, 24, seL4_CanRead);
   device_attrs = 0;
 #ifndef TOKAY_QEMU
-  device(OPEN_RT, TOKAY_PA_LOG, 0x09000000u, 12);
+  /* The hardware log is ordinary RAM; no fixed device-untyped is needed. */
+  map_shared(create(ram, seL4_ARM_SmallPageObject), &procs[OPEN_RT].task, 0x09000000u, seL4_AllRights);
 #endif
 #ifdef TOKAY_QEMU
   /* 0x50000000, then the surfaces at 0x58000000/0x58800000. */
@@ -237,9 +261,34 @@ void tokay_on_stop(void) {
   tokay_log_hex((unsigned)device_request_pa);
   tokay_log_puts(" bits ");
   tokay_log_hex(device_request_bits);
+  tokay_log_puts(" stage ");
+  tokay_log_hex(device_request_stage);
+  tokay_log_puts(" map-error ");
+  tokay_log_hex(device_request_error);
+  tokay_log_puts(" index ");
+  tokay_log_hex(device_request_index);
+  tokay_log_puts(" start ");
+  tokay_log_hex((unsigned)device_request_start);
+  tokay_log_puts(" size ");
+  tokay_log_hex(device_request_size);
   tokay_log_puts(" next ");
   tokay_log_hex(next_slot);
   tokay_log_puts("\n");
+#ifndef TOKAY_QEMU
+  for (unsigned i = 0; i < boot->untyped.end - boot->untyped.start; i++) {
+    seL4_UntypedDesc d = boot->untypedList[i];
+    if (!d.isDevice || d.paddr < 0xa0000000u || d.paddr >= 0xc0000000u) continue;
+    tokay_log_puts("U ");
+    tokay_log_hex(i);
+    tokay_log_puts(" ");
+    tokay_log_hex((unsigned)d.paddr);
+    tokay_log_puts(" size ");
+    tokay_log_hex(d.sizeBits);
+    tokay_log_puts(" cursor ");
+    tokay_log_hex((unsigned)cursor[i]);
+    tokay_log_puts("\n");
+  }
+#endif
   tokay_log_puts("tokay open fault:");
   for (unsigned i = 0; i < 6; i++) {
     tokay_log_puts(" ");

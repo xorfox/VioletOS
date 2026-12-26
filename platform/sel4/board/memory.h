@@ -52,8 +52,9 @@ static void stop(void) { for (;;) seL4_Yield(); }
 // test reading the supervisor's memory (the AArch64 port's bring-up aid).
 volatile unsigned check_failed[2];
 // Last physical window device_index() tried to locate, for board stop reports.
-volatile seL4_Word device_request_pa;
-volatile unsigned device_request_bits;
+volatile seL4_Word device_request_pa, device_request_start;
+volatile unsigned device_request_bits, device_request_index, device_request_size;
+volatile unsigned device_request_stage, device_request_error;
 static void check_at(int error, unsigned line) {
     if(!error) return;
     if(!check_failed[0]) check_failed[0]=line, check_failed[1]=(unsigned)error;
@@ -99,11 +100,15 @@ static void skip_to(unsigned i,seL4_Word pa) {
 static unsigned device_index(seL4_Word pa,unsigned bits) {
     device_request_pa=pa;
     device_request_bits=bits;
+    device_request_stage=1;
     seL4_Word size=(seL4_Word)1<<bits;
     for(unsigned i=0;i<boot->untyped.end-boot->untyped.start;i++) {
         seL4_UntypedDesc d=boot->untypedList[i];
         if(!d.isDevice || d.sizeBits<bits || pa<cursor[i] || pa<d.paddr ||
            pa-d.paddr>((seL4_Word)1<<d.sizeBits)-size) continue;
+        device_request_index=i;
+        device_request_start=d.paddr;
+        device_request_size=d.sizeBits;
         return i;
     }
     stop(); return 0;
@@ -114,9 +119,12 @@ static unsigned device_index(seL4_Word pa,unsigned bits) {
 static void *map_device_rights(seL4_Word pa,seL4_Word va,unsigned bits,seL4_CapRights_t rights) {
     seL4_Word size=(seL4_Word)1<<bits;
     if((pa|va)&(size-1)) stop();
-    unsigned i=device_index(pa,bits), k=frame_size(bits,pa|va), piece=vm_frame_bits[k];
+    unsigned i=device_index(pa,bits);
+    device_request_stage=2;
+    unsigned k=frame_size(bits,pa|va), piece=vm_frame_bits[k];
     unsigned count=1u<<(bits-piece);
     skip_to(i,pa);
+    device_request_stage=3;
     if(count>boot->empty.end-next_slot) stop();
     seL4_CPtr first=next_slot;
     for(unsigned made=0;made<count;) {
@@ -128,9 +136,15 @@ static void *map_device_rights(seL4_Word pa,seL4_Word va,unsigned bits,seL4_CapR
     cursor[i]+=size;
     for(unsigned j=0;j<count;j++) {
         seL4_Word offset=(seL4_Word)j<<piece;
+        device_request_stage=4;
         seL4_ARM_Page_GetAddress_t a=seL4_ARM_Page_GetAddress(first+j);
-        if(a.error || a.paddr!=pa+offset ||
-           seL4_ARM_Page_Map(first+j,mapping->pd,va+offset,rights,device_attrs | seL4_ARM_ExecuteNever)) stop();
+        device_request_error=a.error;
+        if(a.error || a.paddr!=pa+offset) stop();
+        device_request_stage=5;
+        int error=seL4_ARM_Page_Map(first+j,mapping->pd,va+offset,rights,device_attrs | seL4_ARM_ExecuteNever);
+        device_request_error=error;
+        if(error) stop();
+        device_request_stage=6;
     }
     window_first=first;
     window_count=count;
