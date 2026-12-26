@@ -437,9 +437,9 @@ BOOT_CODE void cpu_initLocalIRQController(void)
     active_irq[CURRENT_CPU_INDEX()] = IRQ_NONE;
 
 #ifdef CONFIG_PLAT_TOKAY
-    /* setIRQState() still masks each IRQ through the redistributor. Preserve
-     * ABL's distributor/CPU-interface setup, but publish the bank addresses. */
-    gicr_locate_interface();
+    /* Initialize only the first redistributor's SGI/PPI bank. Preserve ABL's
+     * distributor and CPU-interface setup, including its group assignment. */
+    gicr_init();
 #else
     gicr_init();
     cpu_iface_init();

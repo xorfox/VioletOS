@@ -260,6 +260,8 @@ drop_to_el1:
 // seL4's AArch64 entry convention: x0..x5 are root-task arguments, x6 entry.
     .globl enter_kernel
 enter_kernel:
+    msr     cntp_ctl_el0, xzr      // no stale ABL physical-timer interrupt
+    msr     tpidr_el1, xzr         // seL4's boot-core logical ID
     dsb     sy
     ic      iallu
     dsb     sy

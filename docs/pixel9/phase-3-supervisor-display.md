@@ -83,3 +83,9 @@ Nearest-neighbour at 1.5 gives uneven pixel widths. That is accepted for the mil
 ## 3.5 Home on the panel (person)
 
 Timed `fastboot boot`. Pass: Home is visible, correctly proportioned, and stable until the reset. Photograph it. Record the image SHA-256.
+
+### Native scaler result, December 26, 2026
+
+[scale.rs](../../targets/pixel-9/scale.rs) and its four host tests implement the planned nearest-neighbour scaler and dirty-row bounds. Display retains a 720 × 1600 logical buffer and scales into an independent 1080 × 2424 native mapping with cache cleaning. The existing staged test, run with the actual Tokay QEMU system (`VIOLET_TOKAY_QEMU=1`), reached `home: shown`, counted 25,664 nonblack native samples, matched every sampled native pixel to its logical source, and found all bottom 24 rows black. The original generic qemu64 staging check also remains green.
+
+A handset RAM image with SHA-256 `f1b720910fff00c881f9db781e8aaf6e8321a9e17ab3b9e7ce148647fc63806f` returned to Android after 188 seconds. No observer was present, so this is not visual confirmation of the panel output; section 3.5 remains open until a person confirms correctly proportioned Home on the handset.

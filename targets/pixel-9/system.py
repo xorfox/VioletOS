@@ -5,7 +5,8 @@
 
 Builds seL4, all components, the Supervisor and /apps, then stages them with
 build.py. No partition is flashed. Display uses the DPP0 live framebuffer;
-touch and USB remain disabled.
+the handset includes the experimental polled Touch backend and QEMU uses its
+no-hardware fixture. USB remains disabled.
 """
 from __future__ import annotations
 
@@ -45,6 +46,8 @@ def find_rustc(target):
 def build(out: Path, timeout_sec: int = 60, cores: int = 1, console: str = "ramoops") -> Path:
     if timeout_sec < 0:
         raise ValueError("timeout_sec must not be negative")
+    if cores != 1:
+        raise ValueError("tokay currently supports only --cores 1; secondary CPU startup is not implemented")
     out = out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     kernel = build_kernel(out / "kernel", cores=cores, timeout_sec=timeout_sec, console=console)

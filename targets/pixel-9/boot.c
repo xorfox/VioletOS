@@ -284,18 +284,14 @@ BOOT_CODE static bool_t init_cpu(void)
 
     /* FPU init must come after vcpu_boot_init(), which sets the default HYP
      * FPU traps that the FPU init then adjusts. */
-#ifdef CONFIG_PLAT_TOKAY
-    haveHWFPU = 0;
-#else
     haveHWFPU = fpsimd_HWCapTest();
-#endif
 
     /* Disable FPU to avoid channels where a platform has an FPU but doesn't make use of it */
     if (haveHWFPU) {
         disableFpu();
     }
 
-#if defined(CONFIG_HAVE_FPU) && !defined(CONFIG_PLAT_TOKAY)
+#if defined(CONFIG_HAVE_FPU)
     if (haveHWFPU) {
         if (!fpsimd_init()) {
             return false;
@@ -313,11 +309,10 @@ BOOT_CODE static bool_t init_cpu(void)
     arm_init_ccnt();
 #endif /* CONFIG_ENABLE_BENCHMARKS */
 
-    /* Export selected CPU features for access by PL0 */
-#ifndef CONFIG_PLAT_TOKAY
+    /* Export selected CPU features for access by PL0 and start the kernel's
+     * architectural virtual timer; the Supervisor's CNTP timekeeper is separate. */
     armv_init_user_access();
     initTimer();
-#endif
 
     return true;
 }

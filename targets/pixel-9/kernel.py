@@ -75,8 +75,8 @@ def kernel_source(parent, out):
 
 def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_sec: int = 0) -> Path:
     """Build tokay's kernel. Return the CMake build directory containing kernel.elf."""
-    if not 1 <= cores <= 8:
-        raise ValueError("tokay has eight cores; --cores must be between 1 and 8")
+    if cores != 1:
+        raise ValueError("tokay currently supports only --cores 1; secondary CPU startup is not implemented")
     if console not in ("ramoops", "uart"):
         raise ValueError("console must be ramoops or uart")
     if timeout_sec < 0:
@@ -206,7 +206,16 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
         check=True,
     )
 
+    generated_config = (kernel / "gen_config/kernel/gen_config.h").read_text()
+    for name, value in (("CONFIG_HAVE_FPU", 1), ("CONFIG_TIMER_FREQUENCY", 24_576_000), ("CONFIG_MAX_NUM_NODES", 1)):
+        if not re.search(rf"^#define\s+{name}\s+{value}\s*$", generated_config, re.M):
+            sys.exit(f"Tokay kernel must have {name}={value}")
+    if "/* disabled: CONFIG_ARM_HYPERVISOR_SUPPORT */" not in generated_config:
+        sys.exit("Tokay's non-hypervisor kernel timer must remain INTID 27")
+
     devices = (kernel / "gen_headers/plat/machine/devices_gen.h").read_text()
+    if "#define KERNEL_TIMER_IRQ 27" not in devices:
+        sys.exit("Tokay kernel must use the architectural virtual timer at INTID 27")
     frames = {int(pa, 16) for pa in re.findall(r"\.paddr = (0x[0-9a-fA-F]+),", devices)}
     console_address = 0x10870000 if console == "uart" else 0x48040000 if qemu else 0xfd3ff000
     mappings = (0x08000000, 0x080a0000, 0x09000000, 0x48000000, 0x48010000, 0x48020000, 0x48030000) if qemu else (
@@ -215,6 +224,12 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
     for address in (*mappings, console_address):
         if address not in frames:
             sys.exit(f"Tokay kernel is missing its {address:#x} device mapping")
+    if not qemu:
+        # The one-core initializer uses only the first 128 KiB redistributor
+        # bank. Do not silently widen this check until SMP startup exists.
+        for address in range(0x10440000, 0x10460000, 4096):
+            if address not in frames:
+                sys.exit(f"Tokay kernel is missing its first redistributor page at {address:#x}")
     ramoops_start = 0x48040000 if qemu else 0xfd3ff000
     if console == "ramoops" and not all(pa in frames for pa in range(ramoops_start, ramoops_start + 0x10000, 4096)):
         sys.exit("Tokay kernel must map the 64 KiB ramoops console")
