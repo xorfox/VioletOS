@@ -13,6 +13,12 @@
 
 // ---- text output -----------------------------------------------------------
 
+#ifdef TOKAY_QUIET_FDT
+// Staged trials can keep the parser and every later stage log without paying
+// for thousands of per-glyph FDT writes. Only this header's report is quiet.
+#define out_char(c) ((void)0)
+#endif
+
 static void out_str(const char *s) { while (*s) out_char(*s++); }
 
 static void out_hex(uint64_t v) {

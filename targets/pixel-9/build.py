@@ -159,6 +159,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         flags.append(f"-DTOKAY_STOP_AFTER={stop_after}")
     if stage:
         flags.append("-DTOKAY_STAGE")
+    if os.environ.get("VIOLET_TOKAY_QUIET_FDT") == "1":
+        flags.append("-DTOKAY_QUIET_FDT")
     if fastboot_reset or fastboot_log:
         flags.append("-DTOKAY_FASTBOOT_RESET")
     if fastboot_log:

@@ -89,7 +89,7 @@ static void uart_char(char c) {
 #endif
 }
 
-static void out_char(char c) {
+__attribute__((unused)) static void out_char(char c) {
     plog_char(&plog, c);
     display_log_char(c);
     if (uart_on) {
