@@ -23,6 +23,9 @@ pub const CH_CPOL_L: u32 = 1 << 3;
 pub const CH_CPHA_B: u32 = 1 << 2;
 pub const ENCLK_ENABLE: u32 = 1 << 8;
 pub const SLAVE_SIG_INACT: u32 = 1 << 0;
+pub const SLAVE_AUTO: u32 = 1 << 1;
+pub const SLAVE_NSC_CNT_2: u32 = 2 << 4;
+pub const MODE_TRAILCNT_MAX: u32 = 0x3ff << 19;
 pub const PACKET_CNT_EN: u32 = 1 << 16;
 pub const MODE_4BURST: u32 = 1 << 0;
 pub const MODE_TXDMA_ON: u32 = 1 << 1;
@@ -58,10 +61,9 @@ pub struct PortConfig {
 }
 
 impl PortConfig {
-    /// Exynos4/5 controller shape used by the stock driver: 128-byte FIFO,
-    /// RX level at 15 and TX-done at 25. Keep this explicit for the board probe.
+    /// Stock SPI20 shape: 64-byte FIFO, RX level at 15 and TX-done at 25.
     pub const fn exynos_default() -> Self {
-        Self { fifo_bytes: 128, rx_level_offset: 15, tx_done: 25, timeout_polls: 100_000 }
+        Self { fifo_bytes: 64, rx_level_offset: 15, tx_done: 25, timeout_polls: 100_000 }
     }
 }
 
@@ -92,7 +94,7 @@ impl Bus {
         }
         Self::write(io, SLAVE_SEL, SLAVE_SIG_INACT)?;
         Self::write(io, INT_EN, 0)?;
-        Self::write(io, MODE_CFG, 0)?;
+        Self::write(io, MODE_CFG, MODE_TRAILCNT_MAX)?;
         Self::write(io, PACKET_CNT, 0)?;
         Self::write(io, PENDING_CLR, PENDING_ALL)?;
         Self::write(io, PENDING_CLR, 0)?;

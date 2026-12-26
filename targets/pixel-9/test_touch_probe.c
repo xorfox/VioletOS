@@ -20,6 +20,7 @@ static struct transfer transfers[2];
 static uint32_t rx_offsets[2];
 static uint32_t regs[0x30 / 4];
 static int current, next_transfer, cs_asserts, cs_inactive = 1;
+static uint32_t last_cs_assert;
 static uint32_t tx_count, tx_values[8];
 static uint64_t counter;
 static int failures;
@@ -63,9 +64,10 @@ int probe_write32(u64 addr, u32 value) {
     if (off > FB_CLK) return 1;
     regs[off / 4] = value;
     if (off == SLAVE_SEL) {
-        if (!(value & SLAVE_SIG_INACT)) {
+        if ((value & SLAVE_AUTO) || !(value & SLAVE_SIG_INACT)) {
             cs_asserts++;
             cs_inactive = 0;
+            last_cs_assert = value;
             current = next_transfer++;
         } else {
             cs_inactive = 1;
@@ -95,6 +97,7 @@ static void reset_model(uint32_t clock) {
     current = -1;
     next_transfer = cs_asserts = tx_count = 0;
     cs_inactive = 1;
+    last_cs_assert = 0;
     memset(tx_values, 0, sizeof tx_values);
     counter = 0;
 }
@@ -115,6 +118,8 @@ static void test_valid_identify(void) {
     valid_identify(0xa5);
     CHECK(tokay_touch_probe() == 1);
     CHECK(cs_asserts == 2 && cs_inactive);
+    CHECK(last_cs_assert == (SLAVE_SIG_INACT | SLAVE_AUTO | SLAVE_NSC_CNT_2));
+    CHECK(regs[MODE_CFG / 4] == MODE_TRAILCNT_MAX);
     check_identify_write();
 }
 
@@ -128,8 +133,16 @@ static void test_bad_marker_releases_chip_select(void) {
 
 static void test_clock_off_does_no_transfer(void) {
     reset_model(0);
+#ifdef TOKAY_TOUCH_ENABLE_CLOCK
+    valid_identify(0xa5);
+    CHECK(tokay_touch_probe() == 1);
+    CHECK(regs[CLK_CFG / 4] == ENCLK_ENABLE);
+    CHECK(cs_asserts == 2 && cs_inactive);
+    check_identify_write();
+#else
     CHECK(tokay_touch_probe() == 0);
     CHECK(cs_asserts == 0 && tx_count == 0 && cs_inactive);
+#endif
 }
 
 int main(void) {

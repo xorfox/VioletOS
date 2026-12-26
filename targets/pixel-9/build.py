@@ -92,7 +92,8 @@ def pack_boot_v4(image_bytes, out_path):
 def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           stage=False, kernel=None, root=None, initfs=None, console="ramoops",
           fastboot_reset=False, fastboot_log=False, usb=False, display_probe=False, touch_probe=False, handoff_only=False,
-          touch_probe_marker=False, handoff_check="all", touch_probe_stage=5):
+          touch_probe_marker=False, handoff_check="all", touch_probe_stage=5, touch_probe_enable_clock=False,
+          touch_probe_expect_timeout=False):
     out.mkdir(parents=True, exist_ok=True)
     if usb and (qemu or stage):
         sys.exit("pixel-9: --usb currently supports only the on-handset probe")
@@ -104,10 +105,16 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         sys.exit("pixel-9: --handoff-only requires --touch-probe")
     if touch_probe_marker and (not touch_probe or handoff_only):
         sys.exit("pixel-9: --touch-probe-marker requires the SPI --touch-probe")
-    if handoff_check not in ("all", "cpu", "gic", "affinity"):
-        sys.exit("pixel-9: --handoff-check must be all, cpu, gic or affinity")
-    if touch_probe_stage not in range(1, 6) or (touch_probe_stage != 5 and handoff_only):
-        sys.exit("pixel-9: --touch-probe-stage must be 1..5 and applies only to the SPI probe")
+    if handoff_check not in ("all", "cpu", "gic", "affinity", "modifier", "timer-redist", "timer-cpu"):
+        sys.exit("pixel-9: unsupported --handoff-check")
+    if handoff_check in ("timer-redist", "timer-cpu") and not handoff_only:
+        sys.exit("pixel-9: timer handoff checks require --handoff-only")
+    if touch_probe_stage not in range(0, 6) or (touch_probe_stage != 5 and handoff_only):
+        sys.exit("pixel-9: --touch-probe-stage must be 0..5 and applies only to the SPI probe")
+    if touch_probe_enable_clock and (not touch_probe or handoff_only):
+        sys.exit("pixel-9: --touch-probe-enable-clock requires the SPI --touch-probe")
+    if touch_probe_expect_timeout and (not touch_probe or handoff_only):
+        sys.exit("pixel-9: --touch-probe-expect-timeout requires the SPI --touch-probe")
     if stage and (root is None or initfs is None):
         sys.exit("pixel-9: --stage needs --root ROOT.bin and --initfs INITFS.cpio")
     if stage and kernel is None:
@@ -157,8 +164,14 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         flags.append("-DTOKAY_HANDOFF_ONLY")
     if touch_probe_marker:
         flags.append("-DTOKAY_TOUCH_PROBE_MARKER")
-    flags.append(f"-DTOKAY_HANDOFF_CHECK={ {'all': 0, 'cpu': 1, 'gic': 2, 'affinity': 3}[handoff_check] }")
+    flags.append(f"-DTOKAY_HANDOFF_CHECK={ {'all': 0, 'cpu': 1, 'gic': 2, 'affinity': 3, 'modifier': 4, 'timer-redist': 5, 'timer-cpu': 6}[handoff_check] }")
+    if handoff_check in ("timer-redist", "timer-cpu"):
+        flags.append("-DTOKAY_TIMER_ONLY")
     flags.append(f"-DTOKAY_TOUCH_PROBE_STAGE={touch_probe_stage}")
+    if touch_probe_enable_clock:
+        flags.append("-DTOKAY_TOUCH_ENABLE_CLOCK")
+    if touch_probe_expect_timeout:
+        flags.append("-DTOKAY_TOUCH_EXPECT_TIMEOUT")
     tag = "-qemu" if qemu else ""
     objects = []
     for source in ("loader/head.S", "loader/loader.c"):
@@ -223,13 +236,16 @@ def main():
     p.add_argument("--touch-probe", action="store_true", help="send Synaptics IDENTIFY over SPI20 without reset or clock changes")
     p.add_argument("--handoff-only", action="store_true", help="with --touch-probe, check GIC/timer handoff state instead of SPI")
     p.add_argument("--touch-probe-marker", action="store_true", help="with --touch-probe, test the read-marker-prefixed command form")
-    p.add_argument("--handoff-check", choices=("all", "cpu", "gic", "affinity"), default="all")
-    p.add_argument("--touch-probe-stage", type=int, default=5, choices=range(1, 6))
+    p.add_argument("--handoff-check", choices=("all", "cpu", "gic", "affinity", "modifier", "timer-redist", "timer-cpu"), default="all")
+    p.add_argument("--touch-probe-stage", type=int, default=5, choices=range(0, 6))
+    p.add_argument("--touch-probe-enable-clock", action="store_true", help="with --touch-probe, set only ENCLK_ENABLE and preserve the divider")
+    p.add_argument("--touch-probe-expect-timeout", action="store_true", help="with --touch-probe, succeed only when the write reaches the RX timeout")
     args = p.parse_args()
     build(args.out.resolve(), args.hold_sec, args.qemu, args.stop_after, args.entry_hold,
           args.stage, args.kernel, args.root, args.initfs, args.console,
           args.fastboot_reset, args.fastboot_log, args.usb, args.display_probe, args.touch_probe, args.handoff_only,
-          args.touch_probe_marker, args.handoff_check, args.touch_probe_stage)
+          args.touch_probe_marker, args.handoff_check, args.touch_probe_stage, args.touch_probe_enable_clock,
+          args.touch_probe_expect_timeout)
 
 
 if __name__ == "__main__":

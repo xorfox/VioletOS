@@ -8,7 +8,7 @@ mod tcm;
 #[path = "scale.rs"]
 mod scale;
 
-use spi::{Bus, PortConfig, RegisterIo, SLAVE_SEL, SLAVE_SIG_INACT};
+use spi::{Bus, PortConfig, RegisterIo, CLK_CFG, ENCLK_ENABLE, SLAVE_AUTO, SLAVE_NSC_CNT_2, SLAVE_SEL, SLAVE_SIG_INACT};
 use tcm::{ApplicationInfo, Identify, ReportLayout, TouchReport};
 
 // Supervisor maps physical SPI20 (0x111d0000) here in Touch's VSpace.
@@ -26,7 +26,9 @@ impl RegisterIo for Mmio {
         Some(())
     }
     fn chip_select(&mut self, asserted: bool) {
-        let value = if asserted { 0 } else { SLAVE_SIG_INACT };
+        // The stock node has no controller-data override: automatic CS with
+        // two non-sequential clock cycles, quiesced after the packet.
+        let value = if asserted { SLAVE_SIG_INACT | SLAVE_AUTO | SLAVE_NSC_CNT_2 } else { SLAVE_SIG_INACT };
         let _ = self.write32(SLAVE_SEL, value);
     }
     fn reset(&mut self, _asserted: bool) {
@@ -95,6 +97,13 @@ fn write_command(io: &mut Mmio, bus: &Bus, message: &tcm::Message) -> Result<(),
 fn initialize(error: *mut u8) {
     log(b"touch: init\n");
     let mut io = Mmio;
+    if let Some(clock) = io.read32(CLK_CFG) {
+        if clock & ENCLK_ENABLE == 0 {
+            // ABL leaves this clock disabled. Set only ENCLK_ENABLE and keep
+            // the source/divider fields exactly as handed off.
+            let _ = io.write32(CLK_CFG, clock | ENCLK_ENABLE);
+        }
+    }
     let mut bus = Bus::new(PortConfig::exynos_default());
     if bus.configure(&mut io).is_err() {
         status(error, b"SPI CLOCK FAILED");

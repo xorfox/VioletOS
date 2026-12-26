@@ -30,7 +30,7 @@ impl RegisterIo for Model {
     fn read32(&mut self, offset: u32) -> Option<u32> {
         match offset {
             CLK_CFG => Some(self.clock),
-            STATUS => Some((self.rx.len() as u32) << 15),
+            STATUS => Some((self.rx.len().min(64) as u32) << 15),
             RX_DATA => Some(self.rx.pop_front().unwrap_or(0) as u32),
             _ => Some(self.regs[(offset / 4) as usize]),
         }
@@ -45,6 +45,8 @@ impl RegisterIo for Model {
     }
     fn chip_select(&mut self, asserted: bool) {
         self.selects.push(asserted);
+        let value = if asserted { SLAVE_SIG_INACT | SLAVE_AUTO | SLAVE_NSC_CNT_2 } else { SLAVE_SIG_INACT };
+        self.write32(SLAVE_SEL, value);
     }
     fn reset(&mut self, asserted: bool) {
         self.resets.push((asserted, 0));
@@ -63,6 +65,7 @@ fn configure_preserves_clock_and_resets_touch() {
     bus.configure(&mut model).unwrap();
     assert_eq!(bus.clock_config, ENCLK_ENABLE);
     assert_eq!(model.writes(SWAP_CFG), [0]);
+    assert_eq!(model.writes(MODE_CFG), [MODE_TRAILCNT_MAX, MODE_TRAILCNT_MAX]);
     assert_eq!(model.writes(INT_EN), [0]);
     assert_eq!(model.writes(PENDING_CLR), [PENDING_ALL, 0]);
     bus.reset_touch(&mut model);
@@ -80,20 +83,22 @@ fn full_duplex_uses_packet_count_and_chip_select() {
     assert_eq!(model.tx_bytes, [0xa5, 2, 0, 0]);
     assert_eq!(model.writes(TX_DATA), [0xa5, 2, 0, 0]);
     assert_eq!(model.writes(PACKET_CNT), [0, 0, 0, 4, 0x10004, 0]);
+    assert_eq!(model.writes(SLAVE_SEL), [SLAVE_SIG_INACT, SLAVE_SIG_INACT | SLAVE_AUTO | SLAVE_NSC_CNT_2, SLAVE_SIG_INACT]);
     assert_eq!(model.selects, [true, false]);
 }
 
 #[test]
 fn long_transfers_split_at_fifo_capacity() {
     let input: Vec<u8> = (0..130).map(|v| v as u8).collect();
-    let mut model = Model::new(&input);
+    let mut model = Model::new(&[]);
     let mut bus = Bus::new(PortConfig::exynos_default());
     bus.configure(&mut model).unwrap();
+    model.rx = input.iter().copied().collect();
     let mut rx = [0u8; 130];
     bus.transfer(&mut model, &input, &mut rx).unwrap();
     assert_eq!(rx.as_slice(), input.as_slice());
     let counts = model.writes(PACKET_CNT);
-    assert!(counts.windows(2).any(|pair| pair == [128, 0x10080]));
+    assert!(counts.windows(2).any(|pair| pair == [64, 0x10040]));
     assert!(counts.windows(2).any(|pair| pair == [2, 0x10002]));
 }
 
