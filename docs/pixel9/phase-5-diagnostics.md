@@ -20,6 +20,12 @@ The Pixel's controller is also a DWC3 (0x11210000, interrupt 434), so the endpoi
 
 **Check:** it builds for both boards (`cc ... $(pkg-config --cflags --libs libusb-1.0)`); there is an existing host test for the fogona USB logic (`tests/integration/kernel/fogona_usb.c`, built by `tools/run_unit_tests.py`); extend it if the control-request parsing is shared.
 
+### Host result, December 26, 2026
+
+[tokay_host.c](../../targets/pixel-9/tokay_host.c) selects the Tokay build of the shared [fogona_host.c](../../targets/moto-g-play-2024/fogona_host.c) implementation. The Pixel uses `1209:0002` and accepts both the `VioletOS Tokay` diagnostics product and the existing read-only `VioletOS Tokay Probe`. With no command, `tokay-host` retains the original probe-log behavior; `log` is equivalent. The common commands are `list`, `status`, `log`, `all`, `touch`, `screenshot`, `reboot` and `reboot-bootloader`; Wi-Fi, fingerprint, audio and install commands stay Fogona-only.
+
+`--location HEX` and `TOKAY_LOCATION` select a handset. Screenshot source geometry defaults to 1080 × 2424 on Tokay and 720 × 1600 on Fogona, with `--panel WIDTHxHEIGHT` as an explicit override; the transfer and PPM writer use the selected half-resolution dimensions rather than shared literals. Both host binaries compile with `-Wall -Wextra -Werror` against the installed x86_64 libusb. `python3 tools/test_usb_access.py` passes 38 tests against the fake phone, including product selection, probe-log compatibility, common commands and screenshot sizes. The native-ARM `make test-unit` run passes 369 tests, and `make test-system` and `make test-ci` pass. `make test-system32` builds, but this base branch's slot-A viewer-status check failed twice under TCG; this package changes no phone or QEMU code. This is host-side evidence only: the full-system USB device endpoint remains 5.2, and no new handset USB trial has been performed.
+
 ## 5.2 USB status endpoint (needs probe data)
 
 **Blocked on:** 1.3 (the DWC3 and S2MPU dumps) and 3.4.

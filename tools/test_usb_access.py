@@ -1,8 +1,9 @@
 """The computer's side of USB access (targets/moto-g-play-2024/README.md): what every tool says
 when the phone keeps it out, and that a phone nobody has set up still takes its key.
 
-fogona-host and moto-package are built from their own sources against a pretend phone
-(fake_usb/fake_phone.c), which refuses by the USB worker's own check. No USB, no libusb.
+fogona-host, tokay-host and moto-package are built from their own sources against a
+pretend phone (fake_usb/fake_phone.c), which refuses by the USB worker's own check.
+No USB hardware or libusb installation is needed.
 """
 import contextlib
 import importlib.machinery
@@ -39,11 +40,12 @@ STARTING = "0"
 
 
 def setUpModule():
-    global BUILD, FOGONA, PACKAGE
+    global BUILD, FOGONA, TOKAY, PACKAGE
     BUILD = tempfile.TemporaryDirectory()
     out = Path(BUILD.name)
-    FOGONA, PACKAGE = out / "fogona-host", out / "moto-package"
+    FOGONA, TOKAY, PACKAGE = out / "fogona-host", out / "tokay-host", out / "moto-package"
     for source, binary in ((ROOT / "targets/moto-g-play-2024/fogona_host.c", FOGONA),
+                           (ROOT / "targets/pixel-9/tokay_host.c", TOKAY),
                            (ROOT / "services/usb-diagnostics/host/moto_package.c", PACKAGE)):
         subprocess.run([os.environ.get("CC") or "cc", "-std=gnu11", "-O1", "-Wall", "-Wextra",
                         "-Dusleep=fake_usleep", "-I", ROOT / "tools/fake_usb", "-I", ROOT / "targets/moto-g-play-2024",
@@ -64,7 +66,7 @@ class Phone:
 
     def environ(self):
         self.log.write_bytes(b"")
-        return {**{k: v for k, v in os.environ.items() if not k.startswith(("FAKE_", "FOGONA_", "VIOLET_"))}, **self.env}
+        return {**{k: v for k, v in os.environ.items() if not k.startswith(("FAKE_", "FOGONA_", "TOKAY_", "VIOLET_"))}, **self.env}
 
     def run(self, binary, *args, data=b""):
         done = subprocess.run([binary, *args], input=data, capture_output=True, env=self.environ(), timeout=60)
@@ -149,6 +151,57 @@ class FogonaHost(unittest.TestCase):
         self.assertEqual(Phone(ON).run(FOGONA, "mic-record").returncode, 1)
         # what an app writes into its log is not the phone's word
         self.assertEqual(Phone(old="1").run(FOGONA, "status").said, [])
+
+
+class TokayHost(unittest.TestCase):
+    def phone(self, word=ON, product="VioletOS Tokay", **env):
+        return Phone(word, product=product, **env)
+
+    def test_the_tokay_id_and_product_select_only_a_tokay(self):
+        done = self.phone().run(TOKAY, "list")
+        self.assertEqual(done.returncode, 0)
+        self.assertIn(b"VioletOS Tokay location=0x04100000", done.stdout)
+        self.assertEqual(self.phone().run(FOGONA, "list").returncode, 2)
+        self.assertEqual(Phone(ON).run(TOKAY, "list").returncode, 2)
+
+    def test_the_original_probe_log_command_is_unchanged(self):
+        for args in ([], ["log"]):
+            done = self.phone(product="VioletOS Tokay Probe").run(TOKAY, *args)
+            self.assertEqual((done.returncode, done.stdout), (0, b"kernel log\n"), done.said)
+            self.assertEqual(done.requests, ["c0 52 yes"])
+
+    def test_common_diagnostics_commands_share_the_protocol(self):
+        for args in (["status"], ["log"], ["all"], ["touch", "100", "200", "1"],
+                     ["reboot"], ["reboot-bootloader"]):
+            done = self.phone().run(TOKAY, *args)
+            self.assertEqual(done.returncode, 0, (args, done.said))
+
+    def test_moto_only_commands_are_not_in_the_tokay_tool(self):
+        for args in (["wifi-health"], ["fp", "ids"], ["bundle-push=notes"], ["mic-record"]):
+            done = self.phone().run(TOKAY, *args, data=b"x")
+            self.assertEqual(done.returncode, 1, args)
+            self.assertIn(b"Usage:", done.stderr)
+
+    def test_screenshots_use_the_tokay_panel_or_an_explicit_panel(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "shot.ppm"
+            done = self.phone().run(TOKAY, "screenshot", out)
+            self.assertEqual(done.returncode, 0, done.said)
+            header = b"P6\n540 1212\n255\n"
+            self.assertTrue(out.read_bytes().startswith(header))
+            self.assertEqual(out.stat().st_size, 540 * 1212 * 3 + len(header))
+
+            done = self.phone().run(TOKAY, "--panel", "720x1600", "screenshot", out)
+            self.assertEqual(done.returncode, 0, done.said)
+            header = b"P6\n360 800\n255\n"
+            self.assertTrue(out.read_bytes().startswith(header))
+            self.assertEqual(out.stat().st_size, 360 * 800 * 3 + len(header))
+
+    def test_bad_panel_geometry_is_refused_before_usb(self):
+        for geometry in ("1081x2424", "2390x2424", "1080x2425", "1080x65538", "panel"):
+            done = self.phone().run(TOKAY, "--panel", geometry, "screenshot", "unused.ppm")
+            self.assertEqual((done.returncode, done.requests), (2, []), geometry)
+            self.assertIn(b"Bad panel", done.stderr)
 
 
 class Provisioning(unittest.TestCase):

@@ -1,14 +1,18 @@
-/* Host USB diagnostics tool for VioletOS on Moto G Play 2024 (fogona, 1209:0001).
- * Build: cc -O2 fogona_host.c $(pkg-config --cflags --libs libusb-1.0) -o fogona-host
+/* Host USB diagnostics for VioletOS handsets.
+ * Fogona build: cc -O2 fogona_host.c $(pkg-config --cflags --libs libusb-1.0) -o fogona-host
+ * Tokay build:  cc -O2 tokay_host.c $(pkg-config --cflags --libs libusb-1.0) -o tokay-host
+ * tokay_host.c defines VIOLET_HOST_TOKAY and includes this one implementation.
  *
  * Multi-handset targeting:
- *   Pass `--location 0x04100000` (or env FOGONA_LOCATION=0x04100000) to select a
+ *   Pass `--location 0x04100000` (or FOGONA_LOCATION/TOKAY_LOCATION) to select a
  *   specific attached handset by macOS IOKit locationID (`bus<<24 | p0<<20 | p1<<16 ...`).
- *   Use `fogona-host list` to print all attached VioletOS Fogona units and their locationIDs.
- *   If >1 VioletOS Fogona units are connected without `--location`, refuses to proceed.
+ *   Use `list` to print attached units and their locationIDs. If more than one
+ *   matching handset is connected without `--location`, refuses to proceed.
+ *   `--panel WIDTHxHEIGHT` overrides the screenshot source geometry; both
+ *   dimensions must be even. The saved PPM is half that size in each dimension.
  *
- * Exit codes: 0 done, 1 failed, 2 no phone, 3 several phones, 4 the phone refused
- * (README "USB access"); standard error then says what to do on the phone.
+ * Exit codes: 0 done, 1 failed, 2 no phone or bad arguments, 3 several phones,
+ * 4 the phone refused (README "USB access"); standard error then says what to do.
  */
 #include <libusb.h>
 #include <stdint.h>
@@ -17,6 +21,30 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifdef VIOLET_HOST_TOKAY
+#define VIOLET_PRODUCT "VioletOS Tokay"
+#define VIOLET_PRODUCT_ID 0x0002
+#define VIOLET_WAIT_NAME "VioletOS tokay"
+#define VIOLET_LOCATION_ENV "TOKAY_LOCATION"
+#define VIOLET_PANEL_WIDTH 1080u
+#define VIOLET_PANEL_HEIGHT 2424u
+#define VIOLET_FIND_ATTEMPTS 600
+#else
+#define VIOLET_PRODUCT_ID 0x0001
+#define VIOLET_WAIT_NAME "VioletOS fogona"
+#define VIOLET_LOCATION_ENV "FOGONA_LOCATION"
+#define VIOLET_PANEL_WIDTH 720u
+#define VIOLET_PANEL_HEIGHT 1600u
+#define VIOLET_FIND_ATTEMPTS 300
+#ifdef FOGONA_RESET_PRODUCT
+#define VIOLET_PRODUCT FOGONA_RESET_PRODUCT
+#else
+#define VIOLET_PRODUCT "VioletOS Fogona"
+#endif
+#endif
+
+static const char *matched_product;
 
 static uint32_t device_location_id(libusb_device *dev, char *path_out, size_t path_cap) {
     uint8_t bus = libusb_get_bus_number(dev);
@@ -33,20 +61,28 @@ static uint32_t device_location_id(libusb_device *dev, char *path_out, size_t pa
     return loc;
 }
 
-static int is_violet_fogona(libusb_device *dev, libusb_device_handle **out_handle) {
+static int product_is(const unsigned char *got, int length, const char *expected) {
+    return length == (int)strlen(expected) && !memcmp(got, expected, (size_t)length);
+}
+
+static int is_violet_phone(libusb_device *dev, libusb_device_handle **out_handle) {
     struct libusb_device_descriptor d;
     if (libusb_get_device_descriptor(dev, &d) != 0) return 0;
-    if (d.idVendor != 0x1209 || d.idProduct != 0x0001) return 0;
+    if (d.idVendor != 0x1209 || d.idProduct != VIOLET_PRODUCT_ID) return 0;
     libusb_device_handle *h = NULL;
     if (libusb_open(dev, &h) != 0) return 0;
     unsigned char prod[128] = {0};
     int nprod = libusb_get_string_descriptor_ascii(h, d.iProduct, prod, sizeof(prod));
-#ifdef FOGONA_RESET_PRODUCT
-    const char product[] = FOGONA_RESET_PRODUCT;
-#else
-    const char product[] = "VioletOS Fogona";
+    const char *product = NULL;
+    if (product_is(prod, nprod, VIOLET_PRODUCT)) product = VIOLET_PRODUCT;
+#ifdef VIOLET_HOST_TOKAY
+    /* The early probe has only request 0x52. It remains readable with `log`,
+     * while the full diagnostics product uses the same USB id and commands. */
+    if (!product && product_is(prod, nprod, "VioletOS Tokay Probe"))
+        product = "VioletOS Tokay Probe";
 #endif
-    if (nprod == (int)sizeof(product) - 1 && memcmp(prod, product, (size_t)nprod) == 0) {
+    if (product) {
+        matched_product = product;
         if (out_handle) *out_handle = h;
         else libusb_close(h);
         return 1;
@@ -55,6 +91,18 @@ static int is_violet_fogona(libusb_device *dev, libusb_device_handle **out_handl
     return 0;
 }
 
+static int parse_panel(const char *text, unsigned *width, unsigned *height) {
+    char extra;
+    unsigned w, h;
+    if (sscanf(text, "%ux%u%c", &w, &h, &extra) != 2 ||
+        !w || !h || (w & 1u) || (h & 1u) || w / 2u * 3u > 3584u || h > 65536u)
+        return 0;
+    *width = w;
+    *height = h;
+    return 1;
+}
+
+#ifndef VIOLET_HOST_TOKAY
 static int valid_data_relpath(const char *rel) {
     if (!strcmp(rel, ".publish-code") || !strcmp(rel, ".publish-key")) return 1;
     if (!rel[0] || rel[0] == '/' || rel[0] == '.') return 0;
@@ -70,6 +118,7 @@ static int valid_data_relpath(const char *rel) {
     }
     return 1;
 }
+#endif
 
 static char text[19 * 3584 + 1]; /* what read_req read last */
 static size_t text_len;
@@ -133,6 +182,7 @@ static const char *why_refused(libusb_device_handle *h, enum ask ask) {
     return ask == ASK_BENCH ? NULL : SAY_AGAIN;
 }
 
+#ifndef VIOLET_HOST_TOKAY
 /* A phone that has just started cannot say yet that nobody has set it up (its
  * /data is still closed) and refuses its first key: wait for its first health
  * check and 10 s more, for at most a minute. 1: try again. */
@@ -149,11 +199,13 @@ static int wait_for_start(libusb_device_handle *h) {
     waited += 500;
     return 1;
 }
+#endif
 
 int main(int argc, char **argv) {
     int has_loc = 0;
     uint32_t want_loc = 0;
-    const char *env_loc = getenv("FOGONA_LOCATION");
+    unsigned panel_width = VIOLET_PANEL_WIDTH, panel_height = VIOLET_PANEL_HEIGHT;
+    const char *env_loc = getenv(VIOLET_LOCATION_ENV);
     if (env_loc && env_loc[0]) {
         want_loc = (uint32_t)strtoul(env_loc, NULL, 0);
         has_loc = 1;
@@ -169,12 +221,28 @@ int main(int argc, char **argv) {
             want_loc = (uint32_t)strtoul(argv[argi] + 11, NULL, 0);
             has_loc = 1;
             argi += 1;
+        } else if (!strcmp(argv[argi], "--panel") && argi + 1 < argc) {
+            if (!parse_panel(argv[argi + 1], &panel_width, &panel_height)) {
+                fprintf(stderr, "Bad panel %s; use even WIDTHxHEIGHT, row bytes <= 3584\n", argv[argi + 1]);
+                return 2;
+            }
+            argi += 2;
+        } else if (!strncmp(argv[argi], "--panel=", 8)) {
+            if (!parse_panel(argv[argi] + 8, &panel_width, &panel_height)) {
+                fprintf(stderr, "Bad panel %s; use even WIDTHxHEIGHT, row bytes <= 3584\n", argv[argi] + 8);
+                return 2;
+            }
+            argi += 1;
         } else {
             break;
         }
     }
 
+#ifdef VIOLET_HOST_TOKAY
+    const char *cmd = argi < argc ? argv[argi] : "log";
+#else
     const char *cmd = argi < argc ? argv[argi] : "status";
+#endif
     libusb_context *ctx = NULL;
     if (libusb_init(&ctx) < 0) return 1;
 
@@ -183,10 +251,10 @@ int main(int argc, char **argv) {
         ssize_t n = libusb_get_device_list(ctx, &list);
         int found = 0;
         for (ssize_t i = 0; i < n; i++) {
-            if (is_violet_fogona(list[i], NULL)) {
+            if (is_violet_phone(list[i], NULL)) {
                 char path[64] = {0};
                 uint32_t loc = device_location_id(list[i], path, sizeof(path));
-                printf("VioletOS Fogona location=0x%08x (%u) port=%s\n", loc, loc, path);
+                printf("%s location=0x%08x (%u) port=%s\n", matched_product, loc, loc, path);
                 found++;
             }
         }
@@ -197,11 +265,12 @@ int main(int argc, char **argv) {
 
     libusb_device_handle *h = NULL;
     int ambiguous = 0;
-    for (int attempt = 0; attempt < 300 && !h && !ambiguous; attempt++) {
+    for (int attempt = 0; attempt < VIOLET_FIND_ATTEMPTS && !h && !ambiguous; attempt++) {
         libusb_device **list = NULL;
         ssize_t n = libusb_get_device_list(ctx, &list);
         int matches = 0;
         libusb_device_handle *cand = NULL;
+        const char *cand_product = NULL;
         uint32_t cand_loc = 0;
         char cand_path[64] = {0};
 
@@ -210,15 +279,16 @@ int main(int argc, char **argv) {
             uint32_t loc = device_location_id(list[i], path, sizeof(path));
             if (has_loc && loc != want_loc) continue;
             libusb_device_handle *tmp = NULL;
-            if (is_violet_fogona(list[i], &tmp)) {
+            if (is_violet_phone(list[i], &tmp)) {
                 matches++;
                 if (matches == 1) {
                     cand = tmp;
+                    cand_product = matched_product;
                     cand_loc = loc;
                     snprintf(cand_path, sizeof(cand_path), "%s", path);
                 } else {
                     if (matches == 2) {
-                        fprintf(stderr, "Multiple VioletOS Fogona devices connected; pass --location <hex>:\n");
+                        fprintf(stderr, "Multiple %s devices connected; pass --location <hex>:\n", VIOLET_PRODUCT);
                         fprintf(stderr, "  location=0x%08x port=%s\n", cand_loc, cand_path);
                     }
                     fprintf(stderr, "  location=0x%08x port=%s\n", loc, path);
@@ -230,8 +300,8 @@ int main(int argc, char **argv) {
 
         if (matches == 1) {
             h = cand;
-            fprintf(stderr, "Connected: 'VioletOS Fogona' (1209:0001, location=0x%08x, port=%s)\n",
-                    cand_loc, cand_path);
+            fprintf(stderr, "Connected: '%s' (1209:%04x, location=0x%08x, port=%s)\n",
+                    cand_product, VIOLET_PRODUCT_ID, cand_loc, cand_path);
         } else if (matches > 1) {
             if (cand) libusb_close(cand);
             ambiguous = 1;
@@ -246,9 +316,9 @@ int main(int argc, char **argv) {
     }
     if (!h) {
         if (has_loc) {
-            fprintf(stderr, "Timed out waiting for VioletOS fogona at location=0x%08x\n", want_loc);
+            fprintf(stderr, "Timed out waiting for %s at location=0x%08x\n", VIOLET_WAIT_NAME, want_loc);
         } else {
-            fprintf(stderr, "Timed out waiting for VioletOS fogona (1209:0001)\n");
+            fprintf(stderr, "Timed out waiting for %s (1209:%04x)\n", VIOLET_WAIT_NAME, VIOLET_PRODUCT_ID);
         }
         libusb_exit(ctx);
         return 2;
@@ -256,9 +326,12 @@ int main(int argc, char **argv) {
 
     int rc = 0;
     enum ask ask = ASK_ANY;
+#ifndef VIOLET_HOST_TOKAY
     if (strcmp(cmd, "wifi-health") == 0) {
         rc = dump_req(h, 0x57);
-    } else if (strcmp(cmd, "status") == 0) {
+    } else
+#endif
+    if (strcmp(cmd, "status") == 0) {
         rc = dump_req(h, 0x51);
         unsigned long access = 1, test = 0;
         status_value("usb_test_image", &test);
@@ -279,6 +352,7 @@ int main(int argc, char **argv) {
         ask = ASK_GLASS;
         rc = libusb_control_transfer(h, 0x40, 0x54, (uint16_t)((x & 0x7fff) | (down << 15)), y, NULL, 0, 1000);
         if (rc == 0) fprintf(stderr, "Injected touch (%u, %u, down=%u)\n", x, y, down);
+#ifndef VIOLET_HOST_TOKAY
     } else if (!strcmp(cmd, "route-speaker") || !strcmp(cmd, "route-auto")) {
         ask = ASK_BENCH;
         rc = libusb_control_transfer(h, 0x40, 0x4e, !strcmp(cmd, "route-speaker"), 0x0400, NULL, 0, 1000);
@@ -307,24 +381,34 @@ int main(int argc, char **argv) {
             rc = libusb_control_transfer(h, 0x40, 0x56, op, arg, NULL, 0, 1000);
             if (rc == 0) fprintf(stderr, "Sent fp cmd=%s (op=%u arg=%u)\n", sub, op, arg);
         }
+#endif
     } else if (strcmp(cmd, "screenshot") == 0 && argi + 1 < argc) {
-        /* The file is written once the whole picture is here. */
-        static unsigned char picture[800][1080];
+        /* Request 0x55 returns one half-resolution RGB row for every two
+         * source rows. The panel is a board default or an explicit --panel
+         * parameter, never a shared 720 x 1600 assumption. */
+        const unsigned width = panel_width / 2u, height = panel_height / 2u;
+        const size_t row_bytes = (size_t)width * 3u, picture_bytes = row_bytes * height;
+        unsigned char *picture = malloc(picture_bytes);
         ask = ASK_GLASS;
-        for (uint16_t y = 0; y < 1600 && rc == 0; y += 2) {
-            int got = libusb_control_transfer(h, 0xc0, 0x55, y, 0, picture[y / 2], sizeof(picture[0]), 1000);
-            if (got != (int)sizeof(picture[0])) rc = got < 0 ? got : LIBUSB_ERROR_IO;
+        if (!picture) rc = LIBUSB_ERROR_IO;
+        for (unsigned y = 0; y < panel_height && rc == 0; y += 2) {
+            int got = libusb_control_transfer(h, 0xc0, 0x55, (uint16_t)y, 0,
+                                              picture + (size_t)(y / 2u) * row_bytes,
+                                              (uint16_t)row_bytes, 1000);
+            if (got != (int)row_bytes) rc = got < 0 ? got : LIBUSB_ERROR_IO;
         }
         if (rc == 0) {
             FILE *f = fopen(argv[argi + 1], "wb");
             if (!f) { perror(argv[argi + 1]); rc = LIBUSB_ERROR_IO; }
             else {
-                fprintf(f, "P6\n360 800\n255\n");
-                fwrite(picture, 1, sizeof(picture), f);
+                fprintf(f, "P6\n%u %u\n255\n", width, height);
+                fwrite(picture, 1, picture_bytes, f);
                 if (fclose(f)) { perror(argv[argi + 1]); rc = LIBUSB_ERROR_IO; }
-                else fprintf(stderr, "Saved 360x800 screenshot to %s\n", argv[argi + 1]);
+                else fprintf(stderr, "Saved %ux%u screenshot to %s\n", width, height, argv[argi + 1]);
             }
         }
+        free(picture);
+#ifndef VIOLET_HOST_TOKAY
     } else if (!strncmp(cmd, "bundle-push=", 12) || !strncmp(cmd, "data-push=", 10)) {
         /* bundle-push=NAME[:TITLE] < FILE.vbdl or data-push=RELPATH < FILE, as
          * moto-package's: each 64 KiB block as one bulk transfer on EP1 OUT
@@ -433,6 +517,7 @@ int main(int argc, char **argv) {
         else if (rc >= 0) printf("\nInstalled bundle /apps/%.*s (%zu bytes in %.1f s, %.2f MB/s).\n",
                             colon ? (int)(colon - spec) : (int)strlen(spec), spec, total, secs, secs > 0 ? total / secs / 1e6 : 0);
         if (bulk) libusb_release_interface(h, 0);
+#endif
     } else if (strcmp(cmd, "reboot-bootloader") == 0) {
         rc = libusb_control_transfer(h, 0x40, 0x5e, 0, 0, NULL, 0, 500);
         if (rc == 0) fprintf(stderr, "Sent reboot-bootloader (0x5e)\n");
@@ -441,7 +526,11 @@ int main(int argc, char **argv) {
         if (rc == 0) fprintf(stderr, "Sent reboot (0x5f)\n");
     } else {
         rc = LIBUSB_ERROR_INVALID_PARAM;
-        fprintf(stderr, "Usage: %s [--location HEX] [list|status|wifi-health|log|all|touch X Y DOWN|fp ...|screenshot OUT|bundle-push=NAME[:TITLE] < FILE|data-push=RELPATH < FILE|mic-record|mic-stop|mic-play|reboot-bootloader|reboot]\n", argv[0]);
+#ifdef VIOLET_HOST_TOKAY
+        fprintf(stderr, "Usage: %s [--location HEX] [--panel WIDTHxHEIGHT] [list|status|log|all|touch X Y DOWN|screenshot OUT|reboot-bootloader|reboot]\n", argv[0]);
+#else
+        fprintf(stderr, "Usage: %s [--location HEX] [--panel WIDTHxHEIGHT] [list|status|wifi-health|log|all|touch X Y DOWN|fp ...|screenshot OUT|bundle-push=NAME[:TITLE] < FILE|data-push=RELPATH < FILE|mic-record|mic-stop|mic-play|reboot-bootloader|reboot]\n", argv[0]);
+#endif
     }
 
     /* Nothing refuses `status`: a stall there is a fault of the cable or the phone. */

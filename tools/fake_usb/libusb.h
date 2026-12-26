@@ -1,5 +1,5 @@
 /* The part of libusb-1.0 the host tools use, for a pretend phone (fake_phone.c):
- * tools/test_usb_access.py builds fogona-host and moto-package against it. */
+ * tools/test_usb_access.py builds fogona-host, tokay-host and moto-package against it. */
 #pragma once
 #include <stdint.h>
 #include <stddef.h>

@@ -34,7 +34,7 @@ Read this page, the plan's two hardware tables, and [AGENTS.md](../../AGENTS.md)
 | 4.2 | Polled Exynos SPI master | host | none | open |
 | 4.3 | Touch backend wired into the image | needs probe data | 3.4, 4.1, 4.2 | blocked |
 | 4.4 | Finger on the glass | **person** | 3.5, 4.3 | blocked |
-| 5.1 | Host diagnostics tool shared with the Moto G Play | host | none | open |
+| 5.1 | Host diagnostics tool shared with the Moto G Play | host | none | done |
 | 5.2 | USB status endpoint on the handset | needs probe data | 1.3, 3.4 | blocked |
 | 5.3 | Ten timed trials that return to Fastboot | **person** | 5.2 or UART | blocked |
 | 6.1 | Tests, README, `make pixel9` | host | all of the above | open |

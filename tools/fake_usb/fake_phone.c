@@ -2,7 +2,8 @@
  * Moto G Play's USB worker does, by the worker's own check (usb_access.h), or as the
  * Moto G Pure's where the tool needs it; the tools under test are the real ones.
  *
- *   FAKE_PRODUCT   "VioletOS Fogona" (default) or "VioletOS Diagnostics"
+ *   FAKE_PRODUCT   "VioletOS Fogona" (default), "VioletOS Diagnostics",
+ *                  "VioletOS Tokay" or "VioletOS Tokay Probe"
  *   FAKE_STATES    MS:WORD:HEALTHY,...: Display's word (hex) and the health flag from
  *                  each moment on, by the clock that the tool's own usleep moves
  *   FAKE_OLD       an image from before USB access: no such lines, and nothing asked
@@ -30,7 +31,12 @@ static int key_there = -1;
 int usleep(useconds_t us) { now_us += us; return 0; } /* -Dusleep=fake_usleep in every file */
 
 static int env(const char *name) { const char *v = getenv(name); return v && *v; }
-static int pure(void) { const char *v = getenv("FAKE_PRODUCT"); return v && !strcmp(v, "VioletOS Diagnostics"); }
+static const char *product(void) {
+    const char *v = getenv("FAKE_PRODUCT");
+    return v && *v ? v : "VioletOS Fogona";
+}
+static int pure(void) { return !strcmp(product(), "VioletOS Diagnostics"); }
+static int tokay(void) { return !strncmp(product(), "VioletOS Tokay", 14); }
 
 static void note(const char *what, const void *data, int n) {
     const char *path = getenv("FAKE_LOG");
@@ -167,7 +173,7 @@ ssize_t libusb_get_device_list(libusb_context *c, libusb_device ***list) {
 void libusb_free_device_list(libusb_device **list, int unref) { (void)list; (void)unref; }
 int libusb_get_device_descriptor(libusb_device *d, struct libusb_device_descriptor *out) {
     (void)d;
-    *out = (struct libusb_device_descriptor){0x1209, 1, 2};
+    *out = (struct libusb_device_descriptor){0x1209, (uint16_t)(tokay() ? 2 : 1), 2};
     return 0;
 }
 uint8_t libusb_get_bus_number(libusb_device *d) { (void)d; return 4; }
@@ -177,7 +183,7 @@ void libusb_close(libusb_device_handle *h) { (void)h; }
 libusb_device *libusb_get_device(libusb_device_handle *h) { (void)h; return &phone; }
 int libusb_get_string_descriptor_ascii(libusb_device_handle *h, uint8_t i, unsigned char *out, int n) {
     (void)h; (void)i;
-    return snprintf((char *)out, (size_t)n, "%s", pure() ? "VioletOS Diagnostics" : "VioletOS Fogona");
+    return snprintf((char *)out, (size_t)n, "%s", product());
 }
 int libusb_get_configuration(libusb_device_handle *h, int *c) { (void)h; *c = 1; return 0; }
 int libusb_set_configuration(libusb_device_handle *h, int c) { (void)h; (void)c; return 0; }
