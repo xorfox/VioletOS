@@ -422,7 +422,8 @@ int tokay_touch_probe(void) {
     u32 affinity = ((u32)((mpidr >> 32) & 0xff) << 24) |
                    ((u32)((mpidr >> 16) & 0xff) << 16) |
                    ((u32)((mpidr >> 8) & 0xff) << 8) | (u32)(mpidr & 0xff);
-    for (u64 off = 0; off < 0x120000ul; off += 0x20000ul) {
+    u32 bank = 0;
+    for (u64 off = 0; off < 0x120000ul; off += 0x20000ul, bank++) {
         u32 typer_hi;
         if (probe_read32(0x1044000cul + off, &typer_hi)) return 0;
         if (typer_hi == affinity) {
@@ -576,6 +577,6 @@ int tokay_touch_probe(void) {
     int ok = !!(pending & TIMER_BIT);
 #endif
     out_str(ok ? "timer: pending delivery works\n" : "timer: pending delivery missing\n");
-    return ok;
+    return 3 + bank;
 }
 #endif

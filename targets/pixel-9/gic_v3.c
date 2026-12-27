@@ -259,8 +259,9 @@ BOOT_CODE static void gicr_locate_interface(void)
     word_t mpidr = get_current_mpidr();
     uint32_t val;
 
-#ifdef TOKAY_QEMU
-    /* The emulator's boot core is the first redistributor. */
+#if defined(TOKAY_QEMU) || defined(CONFIG_PLAT_TOKAY)
+    /* QEMU uses bank 0. The handset probe measured bank 2 for its boot CPU;
+     * board.dts maps that bank directly, keeping bootinfo within one page. */
     gic_rdist_map[core_id] = (void *)gicr_base;
     gic_rdist_sgi_ppi_map[core_id] = (void *)((word_t)gicr_base + RDIST_BANK_SZ);
     val = gic_rdist_map[core_id]->waker;

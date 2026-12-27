@@ -45,8 +45,8 @@ devices:
       # GICRedistributor
       - index: 1
         kernel: GICR_PPTR
-        # Tokay has nine interfaces; other boards use the smaller DT region.
-        kernel_size: 0x120000
+        # Only the measured boot CPU's redistributor bank is needed.
+        kernel_size: 0x20000
     interrupts:
       INTERRUPT_VGIC_MAINTENANCE: 0
   # Broadcom second level IRQ controller (interrupt-controller/brcm,bcm2835-armctrl-ic.txt),

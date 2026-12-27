@@ -397,6 +397,10 @@ static void checkpoint(const char *reached) {
 
 void loader_main(u64 image, u64 image_end) {
 #if defined(TOKAY_DISPLAY_PROBE) || defined(TOKAY_TOUCH_PROBE)
+  /* Leave a small marker in the probe's own RAM-boot image buffer. ABL's
+   * get_staged command can then return it without a serial cable. */
+  *(volatile u32 *)(image_end - 16) = 0x564c4e44ul;
+  *(volatile u32 *)(image_end - 12) = 0x12345678ul;
 #ifdef TOKAY_DISPLAY_PROBE
     display_probe();
 #endif
@@ -409,7 +413,8 @@ void loader_main(u64 image, u64 image_end) {
 #ifdef TOKAY_FASTBOOT_RESET
     tokay_reboot_mode = touch_ok == 1 ? TOKAY_REBOOT_MODE : 0;
 #endif
-    if (touch_ok == 2) probe_hold += 40;
+    if (touch_ok >= 3) probe_hold += touch_ok * 20;
+    else if (touch_ok == 2) probe_hold += 200;
     else if (!touch_ok) probe_hold += 20;
 #endif
     out_str("log: "); out_dec(plog.total); out_str(" bytes; holding "); out_dec(probe_hold);

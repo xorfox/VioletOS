@@ -226,7 +226,7 @@ read_cpu_state:
 // Enter a C function at EL1, preserving the current stack and vector table.
     .globl drop_to_el1
 drop_to_el1:
-    mov     x2, #3                  // CNTKCTL_EL1: root reads CNTVCT/CNTPCT/CNTFRQ
+    mov     x2, #7                  // CNTKCTL_EL1: EVNTEN plus root counter reads
     msr     cntkctl_el1, x2         // Required for both EL1 and EL2 loader entries.
     mrs     x2, CurrentEL
     cmp     x2, #(2 << 2)

@@ -150,10 +150,12 @@ static void tokay_map_devices(void) {
     }
 #else
   /* Touch owns its USI2 clock gate and SPI20; no other process sees them. */
-  device(TOUCH, 0x11000000u, 0x09007000u, 12);
-  device(TOUCH, 0x11020000u, 0x09008000u, 12);
-  device(TOUCH, 0x111d0000u, 0x09006000u, 12);
-  tokay_log_puts("tokay touch: SPI20 mapped\n");
+  if (procs[TOUCH].task.pd) {
+    device(TOUCH, 0x11000000u, 0x09007000u, 12);
+    device(TOUCH, 0x11020000u, 0x09008000u, 12);
+    device(TOUCH, 0x111d0000u, 0x09006000u, 12);
+    tokay_log_puts("tokay touch: SPI20 mapped\n");
+  }
   /* Required offline services get ordinary RAM fixtures, not QEMU MMIO. */
   if (procs[STORAGE].task.pd) {
     /* Zero means "no virtio block device": Storage answers offline normally. */

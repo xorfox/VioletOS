@@ -232,17 +232,17 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
     frames = {int(pa, 16) for pa in re.findall(r"\.paddr = (0x[0-9a-fA-F]+),", devices)}
     console_address = 0x10870000 if console == "uart" else 0x48040000 if qemu else 0xfd3ff000
     mappings = (0x08000000, 0x080a0000, 0x09000000, 0x48000000, 0x48010000, 0x48020000, 0x48030000) if qemu else (
-        0x10060000, 0x10070000, 0x10400000, 0x10440000, 0x19470000, 0x19900000
+        0x10060000, 0x10070000, 0x10400000, 0x10480000, 0x19470000, 0x19900000
     )
     for address in (*mappings, console_address):
         if address not in frames:
             sys.exit(f"Tokay kernel is missing its {address:#x} device mapping")
     if not qemu:
-        # One running core can still have any MPIDR affinity. Map all nine
-        # redistributor banks so the initializer can select its own by TYPER.
-        for address in range(0x10440000, 0x10560000, 4096):
+        # The standalone MPIDR/TYPER probe measured bank 2 for the boot CPU.
+        # Mapping only it keeps bootinfo within its one-page untyped limit.
+        for address in range(0x10480000, 0x104a0000, 4096):
             if address not in frames:
-                sys.exit(f"Tokay kernel is missing its redistributor page at {address:#x}")
+                sys.exit(f"Tokay kernel is missing its boot redistributor page at {address:#x}")
     ramoops_start = 0x48040000 if qemu else 0xfd3ff000
     if console == "ramoops" and not all(pa in frames for pa in range(ramoops_start, ramoops_start + 0x10000, 4096)):
         sys.exit("Tokay kernel must map the 64 KiB ramoops console")
