@@ -407,9 +407,10 @@ void loader_main(u64 image, u64 image_end) {
     // also returns to Fastboot instead of Android for an unattended trial.
     int touch_ok = tokay_touch_probe();
 #ifdef TOKAY_FASTBOOT_RESET
-    tokay_reboot_mode = touch_ok ? TOKAY_REBOOT_MODE : 0;
+    tokay_reboot_mode = touch_ok == 1 ? TOKAY_REBOOT_MODE : 0;
 #endif
-    if (!touch_ok) probe_hold += 20;
+    if (touch_ok == 2) probe_hold += 40;
+    else if (!touch_ok) probe_hold += 20;
 #endif
     out_str("log: "); out_dec(plog.total); out_str(" bytes; holding "); out_dec(probe_hold);
     out_str(" s, then PSCI SYSTEM_RESET\n=== end ===\n");

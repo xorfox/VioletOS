@@ -8,14 +8,15 @@
 #include <config.h>
 #include <types.h>
 #include <arch/machine/gic_v3.h>
+#include <tokay-diagnostic.h>
 
 #define IRQ_SET_ALL 0xffffffff
 
 #define RDIST_BANK_SZ 0x00010000
 /* One GICR region and one GICR_SGI region */
 #define GICR_PER_CORE_SIZE  (0x20000)
-/* The Tokay DT describes a 2 MiB redistributor aperture and nine interfaces. */
-#define GICR_SIZE           (0x200000)
+/* Nine 128 KiB redistributor/SGI interfaces in Tokay's 2 MiB aperture. */
+#define GICR_SIZE           (0x120000)
 
 #define GIC_DEADLINE_MS 2
 #define GIC_REG_WIDTH   32
@@ -258,8 +259,8 @@ BOOT_CODE static void gicr_locate_interface(void)
     word_t mpidr = get_current_mpidr();
     uint32_t val;
 
-#ifdef CONFIG_PLAT_TOKAY
-    /* One-core bring-up: use the first redistributor without a TYPER match. */
+#ifdef TOKAY_QEMU
+    /* The emulator's boot core is the first redistributor. */
     gic_rdist_map[core_id] = (void *)gicr_base;
     gic_rdist_sgi_ppi_map[core_id] = (void *)((word_t)gicr_base + RDIST_BANK_SZ);
     val = gic_rdist_map[core_id]->waker;
@@ -432,14 +433,11 @@ BOOT_CODE void cpu_initLocalIRQController(void)
     active_irq[CURRENT_CPU_INDEX()] = IRQ_NONE;
 
 #ifdef CONFIG_PLAT_TOKAY
-    /* Initialize only the first redistributor's SGI/PPI bank. The physical
-     * timer used by VioletOS must be non-secure Group 1 on this handset. */
+    /* The kernel's virtual tick and the userspace physical timer are both
+     * non-secure Group 1. Initialize the boot CPU's own redistributor bank. */
     gicr_init();
-    gic_rdist_sgi_ppi_map[CURRENT_CPU_INDEX()]->igroupr0 |= 1u << 30;
-#ifndef TOKAY_QEMU
-    gic_rdist_sgi_ppi_map[CURRENT_CPU_INDEX()]->igrpmodr0 &= ~(1u << 30);
-#endif
-    /* gicv3_enable_sre() is a no-op here, avoiding the SoC's second-write trap. */
+    gic_rdist_sgi_ppi_map[CURRENT_CPU_INDEX()]->igroupr0 |= (1u << 27) | (1u << 30);
+    gic_rdist_sgi_ppi_map[CURRENT_CPU_INDEX()]->igrpmodr0 &= ~((1u << 27) | (1u << 30));
     cpu_iface_init();
 #else
     gicr_init();

@@ -3454,6 +3454,10 @@ fn boot() -> &'static mut Runtime {
         rt.fs.files(),
         rt.pool.available() / sys::MIB_PAGES
     );
+    // Tokay's timekeeper runs at 100 after startup. Test at that priority so
+    // the yield below lets it fire before timer_disarm() clears the request.
+    #[cfg(tokay_board)]
+    sys::set_own_priority(sys::PRIORITY);
     if sys::timer_selftest() {
         sys::set_own_priority(sys::EVENT_PRIORITY);
         log!("event-driven: the timer works; waiting for events at priority {}", sys::EVENT_PRIORITY);

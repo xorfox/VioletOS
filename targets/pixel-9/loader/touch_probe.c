@@ -401,39 +401,57 @@ int tokay_touch_probe(void) {
 // on an IRQ handler, seL4 scheduling, or a console log.
 #if TOKAY_HANDOFF_CHECK >= 20
 #define TIMER_BIT (1u << 29)
-#define TIMER_PRIORITY_REG 0x1045041cul
+#define TIMER_PRIORITY_OFF 0x41cul
 #define TIMER_GICD_ENABLE 1u
 #define TIMER_GROUP_VALUE(v) ((v) & ~TIMER_BIT)
 #elif TOKAY_HANDOFF_CHECK >= 15
 #define TIMER_BIT (1u << 30)
-#define TIMER_PRIORITY_REG 0x10450418ul
+#define TIMER_PRIORITY_OFF 0x418ul
 #define TIMER_GICD_ENABLE 2u
 #define TIMER_GROUP_VALUE(v) ((v) | TIMER_BIT)
 #else
 #define TIMER_BIT (1u << 27)
-#define TIMER_PRIORITY_REG 0x10450418ul
+#define TIMER_PRIORITY_OFF 0x418ul
 #define TIMER_GICD_ENABLE 2u
 #define TIMER_GROUP_VALUE(v) ((v) | TIMER_BIT)
 #endif
 int tokay_touch_probe(void) {
     u32 value, group, modifier;
+    u64 mpidr, sgi = 0;
+    __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+    u32 affinity = ((u32)((mpidr >> 32) & 0xff) << 24) |
+                   ((u32)((mpidr >> 16) & 0xff) << 16) |
+                   ((u32)((mpidr >> 8) & 0xff) << 8) | (u32)(mpidr & 0xff);
+    for (u64 off = 0; off < 0x120000ul; off += 0x20000ul) {
+        u32 typer_hi;
+        if (probe_read32(0x1044000cul + off, &typer_hi)) return 0;
+        if (typer_hi == affinity) {
+            sgi = 0x10450000ul + off;
+            break;
+        }
+    }
+    if (!sgi) {
+        out_str("timer: no redistributor matches the boot CPU\n");
+        return 2;
+    }
+    out_kv("timer: boot CPU SGI/PPI base ", sgi);
     if (probe_write32(0x101f0054ul, 0xffu)) {
         out_str("timer: GIC S2MPU protection clear faulted\n");
         return 0;
     }
     if (probe_read32(0x10400000ul, &value) || probe_write32(0x10400000ul, value | TIMER_GICD_ENABLE) ||
-        probe_read32(0x10450080ul, &group) || probe_write32(0x10450080ul, TIMER_GROUP_VALUE(group)) ||
-        probe_read32(0x10450d00ul, &modifier) || probe_write32(0x10450d00ul, modifier & ~TIMER_BIT) ||
-        probe_write32(0x10450180ul, 0xffff0000ul) ||
-        probe_write32(0x10450280ul, 0xffff0000ul) ||
-        probe_write32(TIMER_PRIORITY_REG, 0x80808080ul) ||
-        probe_write32(0x10450c04ul, 0) ||
-        probe_write32(0x10450100ul, TIMER_BIT)) {
+        probe_read32(sgi + 0x80ul, &group) || probe_write32(sgi + 0x80ul, TIMER_GROUP_VALUE(group)) ||
+        probe_read32(sgi + 0xd00ul, &modifier) || probe_write32(sgi + 0xd00ul, modifier & ~TIMER_BIT) ||
+        probe_write32(sgi + 0x180ul, 0xffff0000ul) ||
+        probe_write32(sgi + 0x280ul, 0xffff0000ul) ||
+        probe_write32(sgi + TIMER_PRIORITY_OFF, 0x80808080ul) ||
+        probe_write32(sgi + 0xc04ul, 0) ||
+        probe_write32(sgi + 0x100ul, TIMER_BIT)) {
         out_str("timer: GIC setup faulted\n");
         return 0;
     }
     u32 enabled, gicd;
-    if (probe_read32(0x10450100ul, &enabled) || !(enabled & TIMER_BIT) ||
+    if (probe_read32(sgi + 0x100ul, &enabled) || !(enabled & TIMER_BIT) ||
         probe_read32(0x10400000ul, &gicd) || !(gicd & TIMER_GICD_ENABLE)) {
         out_str("timer: GIC enable/group write did not stick\n");
         return 0;
@@ -503,7 +521,7 @@ int tokay_touch_probe(void) {
     __asm__ volatile("mrs %0, cntv_ctl_el0" : "=r"(timer_ctl));
     __asm__ volatile("mrs %0, cntvct_el0" : "=r"(counter_ended));
 #endif
-    int read_ok = probe_read32(0x10450200ul, &pending);
+    int read_ok = probe_read32(sgi + 0x200ul, &pending);
 #if TOKAY_HANDOFF_CHECK >= 20
     __asm__ volatile("mrs %0, icc_hppir0_el1" : "=r"(hppir));
 #else
@@ -515,8 +533,8 @@ int tokay_touch_probe(void) {
 #else
     __asm__ volatile("msr S3_3_C14_C3_1, %0" : : "r"(wide)); // disable timer
 #endif
-    (void)probe_write32(0x10450180ul, TIMER_BIT);
-    (void)probe_write32(0x10450280ul, TIMER_BIT);
+    (void)probe_write32(sgi + 0x180ul, TIMER_BIT);
+    (void)probe_write32(sgi + 0x280ul, TIMER_BIT);
     if (read_ok) {
         out_str("timer: pending register read faulted\n");
         return 0;

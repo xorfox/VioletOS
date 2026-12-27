@@ -323,11 +323,11 @@ static void tokay_fp_attach(seL4_CPtr state_frame, seL4_CPtr cmd_frame) {
   (void)cmd_frame;
 }
 static void tokay_watchdog_one(unsigned long va) {
-  // Exynos WDT: WTCON bit 0 enables reset, WTDAT holds the reload value and
-  // WTCNT0 is the live counter. Preserve a disabled watchdog; reload an enabled
-  // one without changing its clock, interrupt or reset configuration.
+  // Exynos WDT: WTCON bit 5 enables the timer, WTDAT holds the reload value
+  // and WTCNT0 is the live counter. Preserve a disabled watchdog; reload an
+  // enabled one without changing its clock, interrupt or reset configuration.
   volatile unsigned *wdt = (volatile unsigned *)va;
-  if (!(wdt[0] & 1u)) return;
+  if (!(wdt[0] & (1u << 5))) return;
   wdt[2] = wdt[1];
   __asm__ volatile("dsb sy" ::: "memory");
 }

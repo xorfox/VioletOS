@@ -310,7 +310,8 @@ BOOT_CODE static bool_t init_cpu(void)
 #endif /* CONFIG_ENABLE_BENCHMARKS */
 
     /* Export selected CPU features for access by PL0 and start the kernel's
-     * non-secure physical timer; the Supervisor's timekeeper only wakes on it. */
+     * architectural virtual timer; the Supervisor's polling timekeeper wakes
+     * on its recurring interrupts without taking ownership of the timer. */
     armv_init_user_access();
     initTimer();
 

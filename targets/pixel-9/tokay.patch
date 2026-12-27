@@ -104,25 +104,3 @@
      SYSTEM_WRITE_WORD(CNT_TVAL, TIMER_RELOAD);
      /* Ensure that the timer deasserts the IRQ before GIC EOIR/DIR.
       * This is sufficient to remove the pending state from the GICR
---- a/include/arch/arm/arch/64/mode/machine.h
-+++ b/include/arch/arm/arch/64/mode/machine.h
-@@ -25,12 +25,19 @@
- #ifdef CONFIG_ARM_HYPERVISOR_SUPPORT
- #define CNT_TVAL "cnthp_tval_el2"
- #define CNT_CVAL "cnthp_cval_el2"
- #define CNT_CTL  "cnthp_ctl_el2"
- #define CNT_CT   "cntpct_el0"
- #else
-+#ifdef CONFIG_PLAT_TOKAY
-+#define CNT_TVAL "cntp_tval_el0"
-+#define CNT_CVAL "cntp_cval_el0"
-+#define CNT_CTL  "cntp_ctl_el0"
-+#define CNT_CT   "cntpct_el0"
-+#else
- #define CNT_TVAL "cntv_tval_el0"
- #define CNT_CVAL "cntv_cval_el0"
- #define CNT_CTL  CNTV_CTL
- #define CNT_CT   "cntvct_el0"
-+#endif
- #endif
- #define CNTFRQ   "cntfrq_el0"
