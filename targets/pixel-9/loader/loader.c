@@ -59,7 +59,7 @@ volatile u64 probe_resume, probe_esr;
 static struct plog plog;
 static int uart_on;
 
-#if defined(TOKAY_DISPLAY_PROBE) || defined(TOKAY_STAGE)
+#if defined(TOKAY_DISPLAY_PROBE) || defined(TOKAY_STAGE) || defined(TOKAY_UFS_PROBE)
 static void display_log_char(char c);
 #else
 static void display_log_char(char c) { (void)c; }
@@ -106,6 +106,9 @@ static void out_kv2(const char *k, u64 a, const char *k2, u64 b) {
 
 #ifdef TOKAY_TOUCH_PROBE
 #include "touch_probe.c"
+#endif
+#ifdef TOKAY_UFS_PROBE
+#include "ufs_probe.c"
 #endif
 
 void loader_fault(u64 el, u64 esr, u64 elr, u64 far) {
@@ -229,7 +232,7 @@ __attribute__((unused)) static void fb_banner(const struct fdt_found *f) {
     out_str("fb: banner painted\n");
 }
 
-#if defined(TOKAY_DISPLAY_PROBE) || defined(TOKAY_STAGE)
+#if defined(TOKAY_DISPLAY_PROBE) || defined(TOKAY_STAGE) || defined(TOKAY_UFS_PROBE)
 static u32 display_base __attribute__((unused));
 static u32 display_x, display_y, display_live __attribute__((unused));
 
@@ -466,6 +469,32 @@ void loader_main(u64 image, u64 image_end) {
     stage_boot(image, (u64)initfs_cpio_end - (u64)initfs_cpio, &found);
     return;
 #else
+#ifdef TOKAY_UFS_PROBE
+    display_stage(0x7b4bc4);
+    int ufs_ok = ufs_probe();
+    out_str("ufs: probe result "); out_dec(ufs_ok);
+    out_str("\n=== end ===\n");
+    flush_logs();
+    hold(TOKAY_HOLD_SEC);
+    // A watchdog reset preserves ramoops for the following stock Android boot.
+    // Only reload an enabled watchdog; never change its clock or reset mode.
+    unsigned armed = 0;
+    for (unsigned i = 0; i < 2; i++) {
+        volatile u32 *wdt = (volatile u32 *)(i ? WDT_CL1 : WDT_CL0);
+        if (wdt[0] & (1u << 5)) {
+            wdt[2] = 1;
+        } else {
+            // Diagnostic-only: force a log-preserving reset when ABL left the
+            // watchdog disabled. Do not use PSCI, which loses ramoops here.
+            wdt[2] = 1;
+            wdt[0] |= 1u << 5;
+        }
+        armed++;
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+    if (!armed) psci_reset();
+    for (;;) __asm__ volatile("wfe");
+#endif
     // Devices, least risky first. Each line is logged before its read.
 #ifdef TOKAY_QEMU
     // Nothing is mapped above QEMU's RAM: this read must come back as a FAULT.

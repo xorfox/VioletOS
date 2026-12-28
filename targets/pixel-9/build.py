@@ -92,13 +92,15 @@ def pack_boot_v4(image_bytes, out_path):
 def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           stage=False, kernel=None, root=None, initfs=None, console="ramoops",
           fastboot_reset=False, fastboot_log=False, usb=False, display_probe=False, touch_probe=False, handoff_only=False,
-          touch_probe_marker=False, handoff_check="all", touch_probe_stage=5, touch_probe_enable_clock=False,
+          touch_probe_marker=False, handoff_check="all", touch_probe_stage=5, touch_probe_enable_clock=False, ufs_probe=False,
           touch_probe_expect_timeout=False, touch_probe_enable_qch=False, touch_probe_enable_gates=False,
           touch_probe_mux_osc=False, touch_probe_config_spi=False, touch_probe_reset_gpio=False,
           touch_probe_read_rails=False, touch_probe_enable_rails=False):
     out.mkdir(parents=True, exist_ok=True)
     if usb and (qemu or stage):
         sys.exit("pixel-9: --usb currently supports only the on-handset probe")
+    if ufs_probe and (qemu or stage or usb or display_probe or touch_probe):
+        sys.exit("pixel-9: --ufs-probe is a standalone on-handset read-only probe")
     if display_probe and (qemu or stage or usb):
         sys.exit("pixel-9: --display-probe is a standalone on-handset probe")
     if touch_probe and (qemu or stage or usb):
@@ -174,6 +176,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         flags.append("-DTOKAY_FASTBOOT_LOG")
     if usb:
         flags.append("-DTOKAY_USB")
+    if ufs_probe:
+        flags.append("-DTOKAY_UFS_PROBE")
     if display_probe:
         flags.append("-DTOKAY_DISPLAY_PROBE")
     if touch_probe:
@@ -268,6 +272,7 @@ def main():
     p.add_argument("--fastboot-reset", action="store_true", help="write reboot mode 0xfc before resetting")
     p.add_argument("--fastboot-log", action="store_true", help="also write a marker in the bootloader log at 0xfd800000")
     p.add_argument("--usb", action="store_true", help="expose the probe log over read-only DWC3 USB request 0x52")
+    p.add_argument("--ufs-probe", action="store_true", help="read UFS host state, GPT and Android A/B metadata without writing storage")
     p.add_argument("--display-probe", action="store_true", help="paint into the bootloader's existing DPP framebuffer")
     p.add_argument("--touch-probe", action="store_true", help="send Synaptics IDENTIFY over SPI20 without reset or clock changes")
     p.add_argument("--handoff-only", action="store_true", help="with --touch-probe, check GIC/timer handoff state instead of SPI")
@@ -287,7 +292,7 @@ def main():
     build(args.out.resolve(), args.hold_sec, args.qemu, args.stop_after, args.entry_hold,
           args.stage, args.kernel, args.root, args.initfs, args.console,
           args.fastboot_reset, args.fastboot_log, args.usb, args.display_probe, args.touch_probe, args.handoff_only,
-          args.touch_probe_marker, args.handoff_check, args.touch_probe_stage, args.touch_probe_enable_clock,
+          args.touch_probe_marker, args.handoff_check, args.touch_probe_stage, args.touch_probe_enable_clock, args.ufs_probe,
           args.touch_probe_expect_timeout, args.touch_probe_enable_qch, args.touch_probe_enable_gates, args.touch_probe_mux_osc,
           args.touch_probe_config_spi, args.touch_probe_reset_gpio,
           args.touch_probe_read_rails, args.touch_probe_enable_rails)
