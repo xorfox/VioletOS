@@ -470,7 +470,7 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
             *(["--cfg", "moto_touch_assets"] if target == "moto" and name == "touch" else []),
             *(["--cfg", "moto_board"] if target=="moto" and name in ("power", "open", "launcher", "display", "procmgr", "files", "storage") else []),
             *(["--cfg", "fogona_board"] if target=="fogona" and name in ("open", "procmgr", "files", "storage", "display") else []),
-            *(["--cfg", "tokay_board"] if target == "tokay" and name in ("open", "display") else []),
+            *(["--cfg", "tokay_board"] if target == "tokay" and name in ("open", "display", "procmgr", "files") else []),
             *(["--cfg", "tokay_no_touch"] if target == "tokay" and name == "touch" and env_snapshot.get("VIOLET_TOKAY_NO_TOUCH") == "1" else []),
             *(["--cfg", "fogona_beam"] if target == "fogona" and name in ("open", "display")
               and env_snapshot.get("VIOLET_FOGONA_BEAM") == "1" else []),

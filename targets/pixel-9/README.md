@@ -1,6 +1,6 @@
 # Pixel 9 (tokay)
 
-Experimental. Not a supported handset. This directory holds a **probe loader** that boots from `fastboot boot`, reports what the bootloader hands over, and resets, plus the `tokay` seL4 platform and kernel build. The probe runs in QEMU. On the handset, a ten-second entry-hold image and an otherwise identical immediate-reset control proved that the raw arm64 image **does execute**. The full probe's ramoops log has not been read back: production Android denies direct pstore access and the retrieved bugreports contain no probe marker. An opt-in, read-only USB retrieval path is implemented for the probe; see below and [findings](../../docs/pixel9/findings.md). The plan and the work packages are in [docs/pixel9](../../docs/pixel9/README.md).
+Experimental. Not yet a fully supported handset. This directory holds the `tokay` seL4 platform, probe/staging loaders and complete one-core system build. Physical Home, Synaptics Touch and app use are verified on the test Pixel 9; staged QEMU checks the same loader and native 1.5x display scaling. Storage, SMP, Wi-Fi, cellular, audio, camera, fingerprint, power management and USB diagnostics remain outside the current milestone. Earlier probe history and handset evidence are in [findings](../../docs/pixel9/findings.md); the plan and work packages are in [docs/pixel9](../../docs/pixel9/README.md).
 
 ## Build
 
@@ -37,6 +37,22 @@ python3 targets/qemu/test_system.py --tokay-stage build/sel4/tokay-qemu-stage-1c
 ```
 
 Pass: the existing harness reports the process manager, Open Runtime, Home ready/shown and a drawn 720 × 1600 screen. This opt-in boot adds no default CI or local-loop boot.
+
+## Slot-A installation on an unlocked test handset
+
+Keep stock Android and its signed metadata on slot B. First RAM-boot the **exact** `boot.img` and verify Home, app launches, Touch and scrolling. The installed path verifies the boot chain, unlike `fastboot boot`: the old signed `vbmeta_a` rejects a custom `boot_a` before the loader runs. With the owner's explicit permission for both slot-A partitions, fetch the matching factory metadata and create a verification-disabled copy:
+
+```sh
+python3 targets/pixel-9/fetch_stock.py FACTORY_ZIP_URL build/tokay/stock vbmeta.img
+python3 targets/pixel-9/vbmeta.py \
+  build/tokay/stock/vbmeta.img build/tokay/vbmeta-a-unlocked.img
+fastboot -s SERIAL flash boot_a build/sel4/tokay-pixel9-final84/boot.img
+fastboot -s SERIAL flash vbmeta_a build/tokay/vbmeta-a-unlocked.img
+fastboot -s SERIAL set_active a
+fastboot -s SERIAL reboot
+```
+
+`vbmeta.py` verifies the factory signature, preserves every descriptor and rollback value, and emits algorithm `NONE`, flags `3`; this is only for an unlocked handset. Never flash this metadata to `vbmeta_b`. The factory `build/tokay/stock/vbmeta.img` is the restoration input, but restoring it also requires a matching stock slot-A boot chain. VioletOS does not yet have the UFS/boot-control driver needed to mark slot A successful, so repeated reboots consume its retry allowance; use Fastboot `set_active a` to renew it or `set_active b` to return to stock. See [findings](../../docs/pixel9/findings.md) for the tested images' hashes and AVB failure evidence.
 
 ## What the probe does
 

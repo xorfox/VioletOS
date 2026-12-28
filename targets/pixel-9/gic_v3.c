@@ -260,7 +260,7 @@ BOOT_CODE static void gicr_locate_interface(void)
     uint32_t val;
 
 #if defined(TOKAY_QEMU) || defined(CONFIG_PLAT_TOKAY)
-    /* QEMU uses bank 0. The handset probe measured bank 2 for its boot CPU;
+    /* QEMU uses bank 0. The handset probe matches MPIDR/TYPER to bank 0 too;
      * board.dts maps that bank directly, keeping bootinfo within one page. */
     gic_rdist_map[core_id] = (void *)gicr_base;
     gic_rdist_sgi_ppi_map[core_id] = (void *)((word_t)gicr_base + RDIST_BANK_SZ);
@@ -434,8 +434,8 @@ BOOT_CODE void cpu_initLocalIRQController(void)
     active_irq[CURRENT_CPU_INDEX()] = IRQ_NONE;
 
 #ifdef CONFIG_PLAT_TOKAY
-    /* The kernel's virtual tick and the userspace physical timer are both
-     * non-secure Group 1. Initialize the boot CPU's own redistributor bank. */
+    /* The kernel and userspace timers are non-secure Group 1. Initialize the
+     * boot CPU's own redistributor bank. */
     gicr_init();
     gic_rdist_sgi_ppi_map[CURRENT_CPU_INDEX()]->igroupr0 |= (1u << 27) | (1u << 30);
     gic_rdist_sgi_ppi_map[CURRENT_CPU_INDEX()]->igrpmodr0 &= ~((1u << 27) | (1u << 30));

@@ -117,8 +117,13 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
     board = select_console((HERE / ("board-qemu.dts" if qemu else "board.dts")).read_text(), console)
     parent.update(plat / "board.dts", board.encode())
     parent.update(plat / "config.cmake", (HERE / "config.cmake").read_bytes())
-    parent.update(src / "tools/hardware.yml", (HERE / "hardware.yml").read_bytes())
+    hardware_yml = (HERE / "hardware.yml").read_text()
+    if qemu:
+        # Keep staged QEMU on its proven virtual timer (interrupt index 2).
+        hardware_yml = hardware_yml.replace("undef_index: 1", "undef_index: 2")
+    parent.update(src / "tools/hardware.yml", hardware_yml.encode())
     parent.update(src / "include/arch/arm/arch/64/mode/hardware.h", (HERE / "hardware64.h").read_bytes())
+    parent.update(src / "include/drivers/timer/arm_generic.h", (HERE / "arm_generic.h").read_bytes())
     parent.update(src / "src/arch/arm/machine/gic_v3.c", (HERE / "gic_v3.c").read_bytes())
     parent.update(src / "src/arch/arm/kernel/boot.c", (HERE / "boot.c").read_bytes())
     parent.update(src / "src/arch/arm/64/kernel/vspace.c", (HERE / "vspace.c").read_bytes())
@@ -130,7 +135,7 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
     diagnostic = "#pragma once\n"
     if qemu:
         diagnostic += "#define TOKAY_QEMU 1\n"
-    if os.environ.get("VIOLET_TOKAY_WDT_MAINTENANCE") == "1":
+    if os.environ.get("VIOLET_TOKAY_WDT_MAINTENANCE", "1") == "1":
         diagnostic += "#define TOKAY_WDT_MAINTENANCE 1\n"
     if os.environ.get("VIOLET_TOKAY_FB_CONSOLE") == "1":
         diagnostic += "#define TOKAY_FB_CONSOLE 1\n"
@@ -227,20 +232,21 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
         sys.exit("Tokay's non-hypervisor kernel timer must remain INTID 27")
 
     devices = (kernel / "gen_headers/plat/machine/devices_gen.h").read_text()
-    if "#define KERNEL_TIMER_IRQ 27" not in devices:
-        sys.exit("Tokay kernel must use the architectural virtual timer at INTID 27")
+    timer_irq = 27 if qemu else 30
+    if f"#define KERNEL_TIMER_IRQ {timer_irq}" not in devices:
+        sys.exit(f"Tokay kernel must use its selected timer at INTID {timer_irq}")
     frames = {int(pa, 16) for pa in re.findall(r"\.paddr = (0x[0-9a-fA-F]+),", devices)}
     console_address = 0x10870000 if console == "uart" else 0x48040000 if qemu else 0xfd3ff000
     mappings = (0x08000000, 0x080a0000, 0x09000000, 0x48000000, 0x48010000, 0x48020000, 0x48030000) if qemu else (
-        0x10060000, 0x10070000, 0x10400000, 0x10480000, 0x19470000, 0x19900000
+        0x10060000, 0x10070000, 0x10400000, 0x10440000, 0x19470000, 0x19900000
     )
     for address in (*mappings, console_address):
         if address not in frames:
             sys.exit(f"Tokay kernel is missing its {address:#x} device mapping")
     if not qemu:
-        # The standalone MPIDR/TYPER probe measured bank 2 for the boot CPU.
+        # The standalone MPIDR/TYPER probe matched bank 0 for this boot CPU.
         # Mapping only it keeps bootinfo within its one-page untyped limit.
-        for address in range(0x10480000, 0x104a0000, 4096):
+        for address in range(0x10440000, 0x10460000, 4096):
             if address not in frames:
                 sys.exit(f"Tokay kernel is missing its boot redistributor page at {address:#x}")
     ramoops_start = 0x48040000 if qemu else 0xfd3ff000

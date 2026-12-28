@@ -110,7 +110,7 @@ static int stage_phdr_at(const u8 *elf, int i, struct stage_phdr *ph) {
 
 static const char *stage_load_kernel(void) {
     const u8 *elf = kernel_elf;
-    u64 len = (u64)(kernel_elf_end - kernel_elf);
+    u64 len = (u64)kernel_elf_end - (u64)kernel_elf;
     if (!stage_elf_header(elf, len)) return "bad or truncated AArch64 kernel ELF";
     struct stage_phdr ph;
     u64 kend = 0;
@@ -280,7 +280,7 @@ static void stage_boot(u64 image, u64 initfs_bytes, const struct fdt_found *foun
     out_hex(stage.kernel_end); out_str(" root "); out_hex(stage.root_pa);
     out_str(" initfs "); out_hex(stage.initfs_pa); out_char('\n');
 
-    u64 root_len = (u64)(root_bin_end - root_bin);
+    u64 root_len = (u64)root_bin_end - (u64)root_bin;
     if (!root_len || root_len > TOKAY_ROOT_BYTES - 8192ul) stage_die("root.bin exceeds its window");
     if (!initfs_bytes) stage_die("empty initfs");
     const char *kernel_error = stage_load_kernel();

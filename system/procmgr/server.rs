@@ -217,6 +217,7 @@ impl Server {
                 Ok(value(s.ok_or(EINVAL)?.fault_ahead(k, pool, w[0], access, m.value & FAULT_ALONE == 0) as u32))
             }
             HOLDS => Ok(value(s.ok_or(EINVAL)?.holds(w[0]) as u32)),
+            POOL_INDEX => Ok(value(s.ok_or(EINVAL)?.pool_index(w[0]).ok_or(EINVAL)?)),
             READ | WRITE | POKE | POKE_CODE => self.copy(j, m.op, w, window).map(|()| none),
             READ_STRING => self.read_string(j, w[0], w[1] as usize, window).map(|(n, ended)| Ans { value: n as u32, arg: ended as u32, word: 0 }),
             ADD => self.add(j, w[0], w[1], m.value).map(|()| none),

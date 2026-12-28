@@ -379,9 +379,10 @@ static bool timekeeper_open(struct task *t, seL4_CPtr wake, seL4_CPtr badged) {
   check(seL4_CNode_Copy(t->caps, TK_WAIT_SLOT, OPEN_BITS, seL4_CapInitThreadCNode, wake, SEL4_DEPTH, seL4_AllRights));
   check(seL4_TCB_BindNotification(t->thread, wake));
 #ifdef CONFIG_PLAT_TOKAY
-  // Start the Open Runtime above this thread: initfs completes, while its
-  // timer self-test still yields to let the timekeeper fire.
-  check(seL4_TCB_SetPriority(t->thread, seL4_CapInitThreadTCB, OPEN_EVENT_PRIORITY));
+  // Initialize at the ordinary priority. Before its timer self-test the Open
+  // Runtime polls with seL4_Yield, which must also let Runtime and this thread
+  // run at 100. It rises to OPEN_EVENT_PRIORITY only after event delivery works.
+  check(seL4_TCB_SetPriority(t->thread, seL4_CapInitThreadTCB, TK_GUARD_PRIORITY));
 #endif
   return true;
 }
@@ -417,6 +418,14 @@ static void timekeeper_stop(void) {
 // timekeeper it blocks, and a deadline every TK_ROOT_MS returns with no badge
 // so the health checks still run; without, it polls as it always did.
 static seL4_MessageInfo_t timekeeper_receive(seL4_CPtr endpoint, seL4_Word *badge) {
+#ifdef CONFIG_PLAT_TOKAY
+  // The root health loop must keep polling even if the timekeeper's wake
+  // notification is not delivered on this board. Other clients keep their
+  // timekeeper deadlines; the root yields instead of blocking on that wake.
+  seL4_MessageInfo_t polled = IPC_NBRECV(endpoint, badge, root_reply);
+  seL4_Yield();
+  return polled;
+#endif
   if (!tk_ready || !tk_root_ntfn) return IPC_NBRECV(endpoint, badge, root_reply);
   // The deadline is not pushed back by a message that arrives before it.
   static unsigned long long due;

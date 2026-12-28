@@ -129,6 +129,46 @@ fn active_objects_stop_at_the_first_lift() {
 }
 
 #[test]
+fn tokay_descriptor_skips_wide_prefix_and_per_contact_fields() {
+    let mut config = [0u8; 128];
+    config[..35].copy_from_slice(&[
+        0x10, 0x08, 0x1b, 0x38, 0x1e, 0x08, 0x17, 0x08, 0x18, 0x08,
+        TOUCH_PAD_TO_NEXT_BYTE,
+        TOUCH_FOREACH_ACTIVE_OBJECT,
+        TOUCH_OBJECT_N_INDEX, 4,
+        TOUCH_OBJECT_N_CLASSIFICATION, 4,
+        TOUCH_PAD_TO_NEXT_BYTE,
+        TOUCH_OBJECT_N_X_POSITION, 16,
+        TOUCH_OBJECT_N_Y_POSITION, 16,
+        TOUCH_OBJECT_N_Z, 16,
+        0x0b, 0x08, 0x0c, 0x08, 0xd2, 0x08, 0xd3, 0x08, 0xd1, 0x08,
+        TOUCH_FOREACH_END,
+        TOUCH_END,
+    ]);
+    let layout = parse_report_layout(&config, false).unwrap();
+    let mut payload = [0u8; 256];
+    for (index, byte) in payload[..11].iter_mut().enumerate() {
+        *byte = index as u8 + 1; // nonzero report-wide data must be skipped
+    }
+    let mut offset = 88;
+    for &(id, class, x, y, z) in &[(3, 1, 5400, 12000, 77), (4, 0, 0, 0, 0)] {
+        put_bits(&mut payload, &mut offset, 4, id);
+        put_bits(&mut payload, &mut offset, 4, class);
+        put_bits(&mut payload, &mut offset, 16, x);
+        put_bits(&mut payload, &mut offset, 16, y);
+        put_bits(&mut payload, &mut offset, 16, z);
+        for value in [1, 2, 3, 4, 5] {
+            put_bits(&mut payload, &mut offset, 8, value);
+        }
+    }
+    payload[offset / 8..].fill(0x5a);
+    let report = parse_touch_report(&layout, &payload).unwrap();
+    assert_eq!(report.count, 2);
+    assert_eq!(report.contacts[0], Contact { id: 3, x: 5400, y: 12000, pressure: 77, down: true });
+    assert_eq!(report.contacts[1], Contact { id: 4, x: 0, y: 0, pressure: 0, down: false });
+}
+
+#[test]
 fn touch_reports_reject_truncation_and_bad_fields() {
     let config = [TOUCH_FOREACH_OBJECT, TOUCH_OBJECT_N_CLASSIFICATION, 0, TOUCH_FOREACH_END, TOUCH_END];
     assert_eq!(parse_report_layout(&config, false), Err(ParseError::InvalidField));

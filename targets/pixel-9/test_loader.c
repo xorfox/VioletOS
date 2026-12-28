@@ -232,6 +232,7 @@ static void test_fdt_report(void) {
     CHECK(f.ramoops && f.ramoops_addr == 0xfd3ff000u && f.ramoops_size == 0x400000u);
     CHECK(f.ramoops_console == 0x200000u && f.ramoops_pmsg == 0x200000u);
     CHECK(f.ramoops_record == 0 && f.ramoops_ecc == 0);
+#ifndef TOKAY_QUIET_FDT
     CHECK(strstr(text, "fdt: /model \"Test Tokay\""));
     CHECK(strstr(text, "fdt: /compatible \"google,tokay\", \"google,zumapro\""));
     CHECK(strstr(text, "fdt: memreserve [0x90000000 +0x60000]"));
@@ -245,11 +246,20 @@ static void test_fdt_report(void) {
     CHECK(strstr(text, "fdt: framebuffer framebuffer@fac00000 [0xfac00000 +0x9fc900] width 1080 height 2424"));
     CHECK(!strstr(text, "uart@10870000"));                   // ordinary nodes are not reported
     CHECK(!strstr(text, "no framebuffer node") && !strstr(text, "no ramoops node"));
+#else
+    CHECK(text_len == 0);
+    out_str("stage: quiet mode preserves later logs\n");
+    CHECK(!strcmp(text, "stage: quiet mode preserves later logs\n"));
+#endif
 
     // A size limit below the tree's own size refuses it.
     text_len = 0;
     f = fdt_report(blob, total - 1);
+#ifdef TOKAY_QUIET_FDT
+    CHECK(!f.ok && text_len == 0);
+#else
     CHECK(!f.ok && strstr(text, "not a device tree"));
+#endif
 }
 
 // Damage of every kind must end the walk, never read outside the blob. The

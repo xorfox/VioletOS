@@ -1,5 +1,5 @@
-// One-off Synaptics TouchComm IDENTIFY probe. No reset, PMIC or clock-divider
-// changes: only the normal polled SPI transactions needed for the command.
+// One-off Synaptics TouchComm IDENTIFY probe. No touch-controller reset, PMIC
+// or clock-divider changes: only the normal USI/SPI setup and transactions.
 #include <stdint.h>
 
 typedef uint64_t u64;
@@ -75,7 +75,8 @@ static int spi_transfer(const u8 *tx, u32 tx_len, u8 *rx, u32 rx_len) {
     u32 count = tx_len > rx_len ? tx_len : rx_len;
     if (!count || (tx_len && rx_len && tx_len != rx_len) || count > 64) return -3;
     int result = 0;
-    if (wr(SLAVE_SEL, SLAVE_SIG_INACT | SLAVE_AUTO | SLAVE_NSC_CNT_2)) return -13;
+    // Touch's controller-data selects MANUAL_CS_MODE: nSS low, not AUTO.
+    if (wr(SLAVE_SEL, 0)) return -13;
     u32 ch;
     if (rd(CH_CFG, &ch)) { result = -4; goto out; }
     ch &= ~(CH_TXCH_ON | CH_CPOL_L | CH_CPHA_B);
@@ -125,6 +126,8 @@ static void delay_ms(u32 ms) {
     while (read_counter() < until) {}
 }
 
+#include "acpm.h"
+
 #endif
 
 #ifndef TOKAY_HANDOFF_ONLY
@@ -144,13 +147,44 @@ static int usi2_force_gate(u64 addr) {
 // Return one only for a complete IDENTIFY report. The caller uses a longer
 // failure hold so an automated handset trial can distinguish the result by time.
 int tokay_touch_probe(void) {
-    out_str("touch: SPI20 IDENTIFY probe, no reset, PMIC or divider changes\n");
-#ifdef TOKAY_TOUCH_CONFIG_SPI
-    u32 reset, conf;
-    if (probe_read32(0x110200c4ul, &reset) || (reset & 1)) {
-        out_str("touch: USI reset is asserted; not changing it\n");
+    out_str("touch: SPI20 IDENTIFY probe\n");
+#if defined(TOKAY_TOUCH_READ_RAILS) || defined(TOKAY_TOUCH_ENABLE_RAILS)
+    if (!tokay_touch_rails()) return 0;
+#endif
+#ifdef TOKAY_TOUCH_RESET_GPIO
+    // gpp1-1, bank offset 0x20: CON pin 1 output, then the active-low pulse
+    // from synaptics,reset-active-ms/reset-delay-ms in the stock Touch node.
+    u32 gpio_con, gpio_dat;
+    if (probe_read32(0x10840020ul, &gpio_con) ||
+        probe_write32(0x10840020ul, (gpio_con & ~(0xfu << 4)) | (1u << 4)) ||
+        probe_read32(0x10840024ul, &gpio_dat) ||
+        probe_write32(0x10840024ul, gpio_dat & ~(1u << 1))) {
+        out_str("touch: reset GPIO assert failed\n");
         return 0;
     }
+    delay_ms(2);
+    if (probe_write32(0x10840024ul, gpio_dat | (1u << 1))) {
+        out_str("touch: reset GPIO release failed\n");
+        return 0;
+    }
+    delay_ms(50);
+    if (probe_read32(0x10840020ul, &gpio_con) || probe_read32(0x10840024ul, &gpio_dat) ||
+        (gpio_con & (0xfu << 4)) != (1u << 4) || !(gpio_dat & (1u << 1))) {
+        out_str("touch: reset GPIO did not stay released\n");
+        return 0;
+    }
+    out_kv2("touch: reset CON ", gpio_con, " DAT ", gpio_dat);
+#endif
+#ifdef TOKAY_TOUCH_CONFIG_SPI
+    u32 reset, conf;
+    // Google's exynos_usi_init() writes zero to this active-high USI reset.
+    if (probe_read32(0x111d00c4ul, &reset) ||
+        probe_write32(0x111d00c4ul, 0) ||
+        probe_read32(0x111d00c4ul, &reset) || (reset & 1)) {
+        out_str("touch: USI reset release failed\n");
+        return 0;
+    }
+    out_str("touch: USI reset released\n");
     if (probe_read32(0x1102101cul, &conf) ||
         ((conf & 7) != 2 && (probe_write32(0x1102101cul, (conf & ~7u) | 2u) ||
          probe_read32(0x1102101cul, &conf) || (conf & 7) != 2))) {
@@ -306,26 +340,38 @@ int tokay_touch_probe(void) {
     u32 gicd, waker, group, modifier, typer_lo, typer_hi, pd_status, usi2_qch;
     u32 usi2_gate, usi2_ipclk, usi2_pclk, usi2_reset_clk, usi2_mux, usi2_div;
     u32 usi2_conf, usi2_reset, usi2_option;
-    if (probe_read32(0x10400000ul, &gicd) ||
-        probe_read32(0x10440014ul, &waker) ||
-        probe_read32(0x10450080ul, &group) ||
-        probe_read32(0x10450d00ul, &modifier) ||
-        probe_read32(0x10440008ul, &typer_lo) ||
-        probe_read32(0x1044000cul, &typer_hi) ||
-        probe_read32(0x15462a84ul, &pd_status) ||
-        probe_read32(0x110030ccul, &usi2_qch) ||
-        probe_read32(0x11002120ul, &usi2_gate) ||
-        probe_read32(0x110020fcul, &usi2_ipclk) ||
-        probe_read32(0x11002100ul, &usi2_pclk) ||
-        probe_read32(0x110020bcul, &usi2_reset_clk) ||
-        probe_read32(0x1100101cul, &usi2_mux) ||
-        probe_read32(0x1100181cul, &usi2_div) ||
-        probe_read32(0x1102101cul, &usi2_conf) ||
-        probe_read32(0x110200c4ul, &usi2_reset) ||
-        probe_read32(0x110200c8ul, &usi2_option)) {
-        out_str("handoff: GIC register read faulted\n");
-        return 0;
-    }
+    u32 touch_reset_con, touch_reset_dat, touch_irq_con, touch_irq_dat;
+    int read_fault = 0;
+#define READ_HANDOFF(field, address) do { \
+        field = 0; \
+        if (probe_read32(address, &field)) { \
+            out_str("handoff: read fault " #field "\n"); \
+            read_fault = 1; \
+        } \
+    } while (0)
+    READ_HANDOFF(gicd, 0x10400000ul);
+    READ_HANDOFF(waker, 0x10440014ul);
+    READ_HANDOFF(group, 0x10450080ul);
+    READ_HANDOFF(modifier, 0x10450d00ul);
+    READ_HANDOFF(typer_lo, 0x10440008ul);
+    READ_HANDOFF(typer_hi, 0x1044000cul);
+    READ_HANDOFF(pd_status, 0x15462a84ul);
+    READ_HANDOFF(usi2_qch, 0x110030ccul);
+    READ_HANDOFF(usi2_gate, 0x11002120ul);
+    READ_HANDOFF(usi2_ipclk, 0x110020fcul);
+    READ_HANDOFF(usi2_pclk, 0x11002100ul);
+    READ_HANDOFF(usi2_reset_clk, 0x110020bcul);
+    READ_HANDOFF(usi2_mux, 0x1100101cul);
+    READ_HANDOFF(usi2_div, 0x1100181cul);
+    READ_HANDOFF(usi2_conf, 0x1102101cul);
+    READ_HANDOFF(usi2_reset, 0x111d00c4ul);
+    READ_HANDOFF(usi2_option, 0x111d00c8ul);
+    READ_HANDOFF(touch_reset_con, 0x10840020ul);
+    READ_HANDOFF(touch_reset_dat, 0x10840024ul);
+    READ_HANDOFF(touch_irq_con, 0x15060000ul);
+    READ_HANDOFF(touch_irq_dat, 0x15060004ul);
+#undef READ_HANDOFF
+    if (read_fault) return 0;
     u64 mpidr;
     __asm__ volatile("mrs %0, S3_0_C0_C0_5" : "=r"(mpidr));       // MPIDR_EL1
     out_kv("handoff: ICC_SRE_EL1 ", sre);
@@ -350,6 +396,10 @@ int tokay_touch_probe(void) {
     out_kv("handoff: USI2 config ", usi2_conf);
     out_kv("handoff: USI2 reset ", usi2_reset);
     out_kv("handoff: USI2 option ", usi2_option);
+    out_kv("handoff: Touch reset CON ", touch_reset_con);
+    out_kv("handoff: Touch reset DAT ", touch_reset_dat);
+    out_kv("handoff: Touch IRQ CON ", touch_irq_con);
+    out_kv("handoff: Touch IRQ DAT ", touch_irq_dat);
     out_kv("handoff: MPIDR_EL1 ", mpidr);
     out_kv2("handoff: GICR_TYPER lo ", typer_lo, " hi ", typer_hi);
     u32 affinity = ((u32)((mpidr >> 32) & 0xff) << 24) |
@@ -422,11 +472,14 @@ int tokay_touch_probe(void) {
     u32 affinity = ((u32)((mpidr >> 32) & 0xff) << 24) |
                    ((u32)((mpidr >> 16) & 0xff) << 16) |
                    ((u32)((mpidr >> 8) & 0xff) << 8) | (u32)(mpidr & 0xff);
+    out_kv("timer: MPIDR ", mpidr);
+    out_kv("timer: affinity ", affinity);
     u32 bank = 0;
     for (u64 off = 0; off < 0x120000ul; off += 0x20000ul, bank++) {
         u32 typer_hi;
         if (probe_read32(0x1044000cul + off, &typer_hi)) return 0;
         if (typer_hi == affinity) {
+            out_kv2("timer: matched bank ", bank, " TYPER hi ", typer_hi);
             sgi = 0x10450000ul + off;
             break;
         }

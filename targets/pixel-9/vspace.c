@@ -837,6 +837,23 @@ exception_t handleVMFault(tcb_t *thread, vm_fault_type_t vm_faultType)
         addr = getFAR();
         fault = getDFSR();
 
+#ifdef CONFIG_PLAT_TOKAY
+        /* Keep the original abort's active EL0 translation long enough to
+         * identify the physical backing page. No PTE or TLB state is changed. */
+        static unsigned tokay_fault_reports;
+        if ((fault & 0x3f) == 0x10 && tokay_fault_reports < 8) {
+            word_t par, ttbr0, tcr;
+            tokay_fault_reports++;
+            __asm__ volatile("at s1e0r, %0" :: "r"(addr) : "memory");
+            __asm__ volatile("mrs %0, par_el1" : "=r"(par));
+            __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(ttbr0));
+            __asm__ volatile("mrs %0, tcr_el1" : "=r"(tcr));
+            printf("TOKAY-ABORT far 0x%lx esr 0x%lx par 0x%lx ttbr0 0x%lx tcr 0x%lx\n",
+                   (unsigned long)addr, (unsigned long)fault,
+                   (unsigned long)par, (unsigned long)ttbr0, (unsigned long)tcr);
+        }
+#endif
+
 #ifdef CONFIG_ARM_HYPERVISOR_SUPPORT
         /* use the IPA */
         if (ARCH_NODE_STATE(armHSVCPUActive)) {

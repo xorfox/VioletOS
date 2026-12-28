@@ -232,16 +232,19 @@ static seL4_CPtr display_note;
 // 32 bytes), 2^17 for the 32-bit handset's 256 MiB (2 MiB), 2^20 for the
 // 64-bit Moto G Pure's 2 GiB (32 MiB, from the kernel's RAM at 0x80000000,
 // platform/sel4/board/moto_pool.h), and 2^20 for Fogona's 2 GiB (32 MiB, from
-// 0xc2000000, targets/moto-g-play-2024/board.dts). OPEN_BITS, the Open
-// Runtime's own: 2^14 (pages.rs RUNTIME_CNODE_BITS), no pool page in it.
+// 0xc2000000, targets/moto-g-play-2024/board.dts). Tokay's 272 MiB pool
+// also uses 2^18. OPEN_BITS, the Open Runtime's own: 2^14
+// (pages.rs RUNTIME_CNODE_BITS), no pool page in it.
 #if defined(VIOLET_QEMU) && !defined(VIOLET_FOGONA)
 enum { PROCMGR_BITS = 18 };
 #elif !VM_AARCH64
 enum { PROCMGR_BITS = 17 };
+#elif defined(VIOLET_FOGONA)
+enum { PROCMGR_BITS = 20 };
 #elif defined(VIOLET_MOTO)
 enum { PROCMGR_BITS = 20 };
 #else
-enum { PROCMGR_BITS = 20 };
+enum { PROCMGR_BITS = 18 };
 #endif
 enum { OPEN_BITS = 14 };
 // The Open Runtime's stack: 32 pages (128 KiB) under OPEN_STACK_TOP. With 16 it overflowed by
@@ -1818,7 +1821,7 @@ static void open_runtime(void) {
     display_open_wake_granted = true;
   }
 #endif
-#if defined(VIOLET_MOTO) || defined(VIOLET_FOGONA) || (defined(VIOLET_QEMU) && !defined(VIOLET_FOGONA) && VM_AARCH64 && !defined(VIOLET_TEST_ISOLATION))
+#if (defined(VIOLET_MOTO) || defined(VIOLET_FOGONA) || (defined(VIOLET_QEMU) && !defined(VIOLET_FOGONA) && VM_AARCH64 && !defined(VIOLET_TEST_ISOLATION))) && !defined(VIOLET_TOKAY_NO_TOUCH)
   // Touch interrupts (services/touch/events.c): the controller's interrupt line
   // (Moto EINT 10 -> GIC 203; Fogona TLMM summary GPIO80 -> GIC 259; QEMU
   // PL011 UART0 RX/RT doorbell -> GIC 33) reaches Touch's bound notification.
@@ -3712,6 +3715,9 @@ static void watch_map(void) {
 }
 #endif
 void root_main(seL4_BootInfo *bi) {
+#ifdef VIOLET_TOKAY_RESET_ROOT_ENTRY
+  tokay_diagnostic_reset();
+#endif
   unsigned freq = vm_counter_frequency();
   ticks_per_ms = freq / 1000;
   unsigned faults = 0;
@@ -3760,6 +3766,9 @@ void root_main(seL4_BootInfo *bi) {
         start(w);
       }
     start(LAUNCHER);
+#ifdef VIOLET_TOKAY_RESET_SERVICES_STARTED
+    tokay_diagnostic_reset();
+#endif
 #ifdef VIOLET_MOTO
     boot_stage(3);
 #endif
@@ -3783,6 +3792,15 @@ void root_main(seL4_BootInfo *bi) {
       watch_self(WATCH_WAIT, 0, 0);
       seL4_MessageInfo_t msg = timekeeper_receive(life, &badge);
       open_faulted = badge == 16 + OPEN_RT; // a fault message, not the stall check below
+#if defined(VIOLET_TOKAY_RESET_OPEN_READY) || defined(VIOLET_TOKAY_RESET_HOME_SHOWN)
+      tokay_diagnostic_log_check();
+#endif
+#ifdef VIOLET_TOKAY_RESET_HEALTH_TICK
+      tokay_diagnostic_health_tick();
+#endif
+#ifdef VIOLET_TOKAY_OPEN_CONSOLE
+      tokay_open_console_poll();
+#endif
       watch_self(WATCH_SERVE, (unsigned)badge, badge ? seL4_GetMR(0) << 24 | (seL4_GetMR(1) & 0xffff) << 8 | (seL4_GetMR(2) & 0xff) : 0);
 #ifdef VIOLET_MOTO
       if (usb_trial_bytes && ticks64() >= usb_deadline) {

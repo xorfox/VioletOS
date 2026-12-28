@@ -479,6 +479,9 @@ impl Space {
     pub fn holds(&self, va: Va) -> bool {
         self.pages.contains_key(&page_of(va))
     }
+    pub fn pool_index(&self, va: Va) -> Option<u32> {
+        self.pages.get(&page_of(va)).map(|page| page.pool)
+    }
     /// execve: this new space, loaded for a program `old`'s process now
     /// runs, counts against `old`'s family from here on.
     pub fn join(&mut self, old: &Space) {

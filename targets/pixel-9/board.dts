@@ -47,7 +47,7 @@
         compatible = "arm,gic-v3";
         #interrupt-cells = <3>;
         interrupt-controller;
-        reg = <0x0 0x10400000 0x0 0x10000>, <0x0 0x10480000 0x0 0x20000>;
+        reg = <0x0 0x10400000 0x0 0x10000>, <0x0 0x10440000 0x0 0x20000>;
     };
     wdt0: watchdog@10060000 {
         compatible = "violet,tokay-wdt0";
@@ -65,8 +65,8 @@
         compatible = "google,decon";
         reg = <0x0 0x19470000 0x0 0x1000>;
     };
-    /* Zumapro ARM generic timer: secure physical, non-secure physical,
-     * virtual, hypervisor PPIs. seL4's non-hypervisor tick uses virtual INTID 27. */
+    /* The handset delivers the non-secure physical timer (INTID 30) to this
+     * EL1 boot CPU. The virtual timer is retained only for staged QEMU. */
     timer: timer {
         compatible = "arm,armv8-timer";
         interrupts = <1 13 0xf08>, <1 14 0xf08>, <1 11 0xf08>, <1 10 0xf08>;

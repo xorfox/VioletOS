@@ -94,7 +94,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           fastboot_reset=False, fastboot_log=False, usb=False, display_probe=False, touch_probe=False, handoff_only=False,
           touch_probe_marker=False, handoff_check="all", touch_probe_stage=5, touch_probe_enable_clock=False,
           touch_probe_expect_timeout=False, touch_probe_enable_qch=False, touch_probe_enable_gates=False,
-          touch_probe_mux_osc=False, touch_probe_config_spi=False):
+          touch_probe_mux_osc=False, touch_probe_config_spi=False, touch_probe_reset_gpio=False,
+          touch_probe_read_rails=False, touch_probe_enable_rails=False):
     out.mkdir(parents=True, exist_ok=True)
     if usb and (qemu or stage):
         sys.exit("pixel-9: --usb currently supports only the on-handset probe")
@@ -124,6 +125,12 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         sys.exit("pixel-9: --touch-probe-mux-osc requires the SPI --touch-probe")
     if touch_probe_config_spi and (not touch_probe or handoff_only):
         sys.exit("pixel-9: --touch-probe-config-spi requires the SPI --touch-probe")
+    if touch_probe_reset_gpio and (not touch_probe or handoff_only):
+        sys.exit("pixel-9: --touch-probe-reset-gpio requires the SPI --touch-probe")
+    if touch_probe_read_rails and (not touch_probe or handoff_only):
+        sys.exit("pixel-9: --touch-probe-read-rails requires the SPI --touch-probe")
+    if touch_probe_enable_rails and (not touch_probe or handoff_only):
+        sys.exit("pixel-9: --touch-probe-enable-rails requires the SPI --touch-probe")
     if stage and (root is None or initfs is None):
         sys.exit("pixel-9: --stage needs --root ROOT.bin and --initfs INITFS.cpio")
     if stage and kernel is None:
@@ -191,6 +198,12 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         flags.append("-DTOKAY_TOUCH_MUX_OSC")
     if touch_probe_config_spi:
         flags.append("-DTOKAY_TOUCH_CONFIG_SPI")
+    if touch_probe_reset_gpio:
+        flags.append("-DTOKAY_TOUCH_RESET_GPIO")
+    if touch_probe_read_rails:
+        flags.append("-DTOKAY_TOUCH_READ_RAILS")
+    if touch_probe_enable_rails:
+        flags.append("-DTOKAY_TOUCH_ENABLE_RAILS")
     tag = "-qemu" if qemu else ""
     objects = []
     for source in ("loader/head.S", "loader/loader.c"):
@@ -203,6 +216,10 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         objects.append(str(payload_obj))
     elf, image = out / f"loader{tag}.elf", out / f"Image{tag}"
     subprocess.run([ld, "-z", "max-page-size=4096", "-T", str(HERE / "loader/link.ld"), *objects, "-o", str(elf)], check=True)
+    if stage:
+        symbols = subprocess.run([find_tool("llvm-nm"), str(elf)], capture_output=True, text=True, check=True).stdout
+        if "stage_el1_main" not in symbols.split():
+            sys.exit("pixel-9: optimized staged loader lost stage_el1_main; refusing a stub boot image")
     subprocess.run([objcopy, "-O", "binary", str(elf), str(image)], check=True)
     data = image.read_bytes()
     if data[0x38:0x3c] != b"ARM\x64":
@@ -262,14 +279,18 @@ def main():
     p.add_argument("--touch-probe-enable-qch", action="store_true", help="with --touch-probe, enable the USI2 HSI0 QCH")
     p.add_argument("--touch-probe-enable-gates", action="store_true", help="with --touch-probe, force USI2 clock gates on")
     p.add_argument("--touch-probe-mux-osc", action="store_true", help="with --touch-probe, select OSCCLK_HSI0 for USI2")
-    p.add_argument("--touch-probe-config-spi", action="store_true", help="with --touch-probe, select the USI SPI protocol without changing reset")
+    p.add_argument("--touch-probe-config-spi", action="store_true", help="with --touch-probe, select the USI SPI protocol and release its block reset")
+    p.add_argument("--touch-probe-reset-gpio", action="store_true", help="with --touch-probe, pulse the touch controller's active-low gpp1-1 reset")
+    p.add_argument("--touch-probe-read-rails", action="store_true", help="with --touch-probe, read LDO4/LDO25 through ACPM without changing them")
+    p.add_argument("--touch-probe-enable-rails", action="store_true", help="with --touch-probe, enable LDO4/LDO25 through ACPM after reading them")
     args = p.parse_args()
     build(args.out.resolve(), args.hold_sec, args.qemu, args.stop_after, args.entry_hold,
           args.stage, args.kernel, args.root, args.initfs, args.console,
           args.fastboot_reset, args.fastboot_log, args.usb, args.display_probe, args.touch_probe, args.handoff_only,
           args.touch_probe_marker, args.handoff_check, args.touch_probe_stage, args.touch_probe_enable_clock,
           args.touch_probe_expect_timeout, args.touch_probe_enable_qch, args.touch_probe_enable_gates, args.touch_probe_mux_osc,
-          args.touch_probe_config_spi)
+          args.touch_probe_config_spi, args.touch_probe_reset_gpio,
+          args.touch_probe_read_rails, args.touch_probe_enable_rails)
 
 
 if __name__ == "__main__":

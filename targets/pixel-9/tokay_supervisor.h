@@ -5,7 +5,11 @@
  *   0xa0000000  128 MiB kernel/root/service RAM, then 16 MiB initfs at 0xa8000000
  *   0xa9000000  two 8 MiB Open Runtime surfaces
  *   0xaa000000  fallback RAM scanout (not a claimed panel framebuffer)
- *   0xb0000000  128 MiB app pool, then 256 MiB at 0xc0000000 (384 MiB total)
+ *   0xb0000000  64 MiB app pool, then 32 MiB at 0xb4000000
+ *   0xb6200000  secure DRAM (0x9e00000): never assigned to applications
+ *   0xc0000000  32 MiB app pool, then 16 MiB at 0xc2000000
+ *   0xc3000000  seclog (0x90000): never assigned to applications
+ *   0xc8000000  128 MiB app pool (272 MiB total)
  *   0xd0000000  4 MiB camera fixture
  */
 #include "loader/display.h"
@@ -17,6 +21,9 @@
 #define TOKAY_PA_NATIVE   0x79c00000u
 #define TOKAY_PA_POOL0    0x50000000u
 #define TOKAY_PA_POOL1    0x60000000u
+#define TOKAY_PA_POOL2    0x62000000u
+#define TOKAY_PA_POOL3    0x64000000u
+#define TOKAY_PA_POOL4    0x68000000u
 #define TOKAY_PA_CAMERA   0x59000000u
 #define TOKAY_PA_DPP      0x48000000u
 #define TOKAY_PA_DECON    0x48010000u
@@ -29,7 +36,10 @@
 #define TOKAY_PA_SCANOUT  0xaa000000u
 #define TOKAY_PA_NATIVE   0xd1000000u /* fallback only; live DPP0 base is preferred */
 #define TOKAY_PA_POOL0    0xb0000000u
-#define TOKAY_PA_POOL1    0xc0000000u
+#define TOKAY_PA_POOL1    0xb4000000u
+#define TOKAY_PA_POOL2    0xc0000000u
+#define TOKAY_PA_POOL3    0xc2000000u
+#define TOKAY_PA_POOL4    0xc8000000u
 #define TOKAY_PA_CAMERA   0xd0000000u
 #define TOKAY_PA_DPP      0x19900000u
 #define TOKAY_PA_DECON    0x19470000u
@@ -44,8 +54,18 @@ _Static_assert(!(TOKAY_PA_SCANOUT & 0x0000ffffu), "scanout must be 64 KiB aligne
 _Static_assert(!(TOKAY_PA_NATIVE & 0x0000ffffu), "native scanout must be 64 KiB aligned");
 _Static_assert(1080u * 2424u * 4u <= 0x00a00000u, "native scanout fits its mapping");
 _Static_assert(1080u * 2424u * 4u > 0x009f0000u, "native scanout needs 160 frames");
-_Static_assert(!(TOKAY_PA_POOL0 & 0x07ffffffu), "pool 0 must be 128 MiB aligned");
-_Static_assert(!(TOKAY_PA_POOL1 & 0x0fffffffu), "pool 1 must be 256 MiB aligned");
+_Static_assert(!(TOKAY_PA_POOL0 & 0x03ffffffu), "pool 0 must be 64 MiB aligned");
+_Static_assert(!(TOKAY_PA_POOL1 & 0x01ffffffu), "pool 1 must be 32 MiB aligned");
+_Static_assert(!(TOKAY_PA_POOL2 & 0x01ffffffu), "pool 2 must be 32 MiB aligned");
+_Static_assert(!(TOKAY_PA_POOL3 & 0x00ffffffu), "pool 3 must be 16 MiB aligned");
+_Static_assert(!(TOKAY_PA_POOL4 & 0x07ffffffu), "pool 4 must be 128 MiB aligned");
+#ifndef TOKAY_QEMU
+_Static_assert(TOKAY_PA_POOL0 + (1ul << 26) <= 0xb6200000u, "pool 0 enters secure DRAM");
+_Static_assert(TOKAY_PA_POOL1 + (1ul << 25) <= 0xb6200000u, "pool 1 enters secure DRAM");
+_Static_assert(TOKAY_PA_POOL2 + (1ul << 25) <= 0xc3000000u, "pool 2 enters seclog");
+_Static_assert(TOKAY_PA_POOL3 + (1ul << 24) <= 0xc3000000u, "pool 3 enters seclog");
+_Static_assert(TOKAY_PA_POOL4 >= 0xc3090000u, "pool 4 enters seclog");
+#endif
 
 #define board_wire_devices tokay_wire_devices
 #define board_map_devices tokay_map_devices
@@ -63,7 +83,7 @@ static void tokay_log_puts(const char *s);
 static void tokay_log_hex(unsigned v);
 enum { DPP0_VA = 0x0e100000, DECON0_VA = 0x0e101000 };
 static unsigned tokay_report[6];
-#if defined(VIOLET_TOKAY_RESET_WIRE_DEVICES) || defined(VIOLET_TOKAY_RESET_AFTER_WIRE) || defined(VIOLET_TOKAY_RESET_ON_STOP)
+#if defined(VIOLET_TOKAY_RESET_ROOT_ENTRY) || defined(VIOLET_TOKAY_RESET_WIRE_DEVICES) || defined(VIOLET_TOKAY_RESET_AFTER_WIRE) || defined(VIOLET_TOKAY_RESET_SERVICES_STARTED) || defined(VIOLET_TOKAY_RESET_HEALTH_TICK) || defined(VIOLET_TOKAY_RESET_OPEN_READY) || defined(VIOLET_TOKAY_RESET_HOME_SHOWN) || defined(VIOLET_TOKAY_RESET_ON_STOP)
 static void tokay_diagnostic_reset(void);
 #endif
 
@@ -149,13 +169,26 @@ static void tokay_map_devices(void) {
                               seL4_ARM_PageCacheable | seL4_ARM_ExecuteNever));
     }
 #else
-  /* Touch owns its USI2 clock gate and SPI20; no other process sees them. */
+  /* Touch alone owns its reset GPIO, USI2 clocks/configuration, SPI20 and the
+   * ACPM channel used only for its two rails. Keep the event ring separate and
+   * allocate device untypeds in PA order. */
+#ifndef VIOLET_TOKAY_NO_TOUCH
   if (procs[TOUCH].task.pd) {
-    device(TOUCH, 0x11000000u, 0x09007000u, 12);
-    device(TOUCH, 0x11020000u, 0x09008000u, 12);
+    device(TOUCH, 0x10840000u, 0x0900d000u, 12);
+    device(TOUCH, 0x11001000u, 0x0900b000u, 12);
+    device(TOUCH, 0x11002000u, 0x0900c000u, 12);
+    device(TOUCH, 0x11003000u, 0x0900a000u, 12);
+    device(TOUCH, 0x11021000u, 0x09009000u, 12);
     device(TOUCH, 0x111d0000u, 0x09006000u, 12);
-    tokay_log_puts("tokay touch: SPI20 mapped\n");
+    device(TOUCH, 0x15060000u, 0x0900f000u, 12);
+    device(TOUCH, 0x15110000u, 0x0900e000u, 12);
+    for (unsigned off = 0; off < 0x50000u; off += 0x10000u)
+      device(TOUCH, 0x15700000u + off, 0x08c00000u + off, 16);
+    for (unsigned off = 0x50000u; off < 0x58000u; off += 0x1000u)
+      device(TOUCH, 0x15700000u + off, 0x08c00000u + off, 12);
+    tokay_log_puts("tokay touch: MMIO mapped\n");
   }
+#endif
   /* Required offline services get ordinary RAM fixtures, not QEMU MMIO. */
   if (procs[STORAGE].task.pd) {
     /* Zero means "no virtio block device": Storage answers offline normally. */
@@ -185,19 +218,30 @@ static void tokay_open_memory(struct task *t) {
   device_attrs = 0;
 #ifndef TOKAY_QEMU
   /* The hardware log is ordinary RAM; no fixed device-untyped is needed. */
-  map_shared(create(ram, seL4_ARM_SmallPageObject), &procs[OPEN_RT].task, 0x09000000u, seL4_AllRights);
+  seL4_CPtr open_log = create(ram, seL4_ARM_SmallPageObject);
+  map_shared(open_log, &procs[OPEN_RT].task, 0x09000000u, seL4_AllRights);
+#if defined(VIOLET_TOKAY_OPEN_CONSOLE) || defined(VIOLET_TOKAY_RESET_OPEN_READY) || defined(VIOLET_TOKAY_RESET_HOME_SHOWN)
+  map_shared(open_log, &bootstrap, 0x09750000u, seL4_CanRead);
 #endif
-#ifdef TOKAY_QEMU
-  /* 0x50000000, then the surfaces at 0x58000000/0x58800000. */
-  give_pm(PM_SLOT_POOL, device_untyped(TOKAY_PA_POOL0, 27));
 #endif
+  /* Pool 0 precedes the QEMU surfaces; the other four follow them. All five
+   * untypeds avoid secure DRAM and seclog and match BOARD_POOL_BITS_TOKAY. */
+  tokay_log_puts("tokay pool 0 ");
+  tokay_log_hex(TOKAY_PA_POOL0);
+  tokay_log_puts("\n");
+  give_pm(PM_SLOT_POOL, device_untyped(TOKAY_PA_POOL0, 26));
   open_surface(TOKAY_PA_SURFACE0, 0);
   open_surface(TOKAY_PA_SURFACE1, 1);
-  /* 384 MiB in two untypeds matches PROCMGR_BITS=18 on this board. */
-#ifndef TOKAY_QEMU
-  give_pm(PM_SLOT_POOL, device_untyped(TOKAY_PA_POOL0, 27));
-#endif
-  give_pm(PM_SLOT_POOL + 1, device_untyped(TOKAY_PA_POOL1, 28));
+  static const unsigned pool_pas[4] = {TOKAY_PA_POOL1, TOKAY_PA_POOL2, TOKAY_PA_POOL3, TOKAY_PA_POOL4};
+  static const unsigned char pool_bits[4] = {25, 25, 24, 27};
+  for (unsigned i = 0; i < 4; i++) {
+    tokay_log_puts("tokay pool ");
+    tokay_log_hex(i + 1);
+    tokay_log_puts(" ");
+    tokay_log_hex(pool_pas[i]);
+    tokay_log_puts("\n");
+    give_pm(PM_SLOT_POOL + 1 + i, device_untyped(pool_pas[i], pool_bits[i]));
+  }
   tokay_watchdog_tick();
 }
 
@@ -237,25 +281,72 @@ static void tokay_display_map(void) {
   __asm__ volatile("dsb sy" ::: "memory");
 }
 
-#if defined(VIOLET_TOKAY_RESET_WIRE_DEVICES) || defined(VIOLET_TOKAY_RESET_AFTER_WIRE) || defined(VIOLET_TOKAY_RESET_ON_STOP)
+#if defined(VIOLET_TOKAY_RESET_ROOT_ENTRY) || defined(VIOLET_TOKAY_RESET_WIRE_DEVICES) || defined(VIOLET_TOKAY_RESET_AFTER_WIRE) || defined(VIOLET_TOKAY_RESET_SERVICES_STARTED) || defined(VIOLET_TOKAY_RESET_HEALTH_TICK) || defined(VIOLET_TOKAY_RESET_OPEN_READY) || defined(VIOLET_TOKAY_RESET_HOME_SHOWN) || defined(VIOLET_TOKAY_RESET_ON_STOP)
 static void tokay_diagnostic_reset(void) {
-#ifdef VIOLET_TOKAY_RESET_AFTER_WIRE
-  /* A two-minute differential is unambiguous against the watchdog control.
-   * Stop petting afterwards so even a successful probe recovers automatically. */
-  seL4_Word started = vm_counter(), hz = vm_counter_frequency();
-  if (!hz) hz = 24576000;
-  while (vm_counter() - started < 120 * hz) {
-    tokay_watchdog_one(0x0e102000);
-    tokay_watchdog_one(0x0e103000);
-    seL4_Word nap = vm_counter();
-    while (vm_counter() - nap < hz) seL4_Yield();
-  }
+#if defined(VIOLET_TOKAY_RESET_AFTER_WIRE) || defined(VIOLET_TOKAY_RESET_ROOT_ENTRY) || defined(VIOLET_TOKAY_RESET_SERVICES_STARTED) || defined(VIOLET_TOKAY_RESET_HEALTH_TICK) || defined(VIOLET_TOKAY_RESET_OPEN_READY) || defined(VIOLET_TOKAY_RESET_HOME_SHOWN)
+  /* Exit before the early APC watchdog: an Android return in roughly a normal
+   * boot window proves this milestone, while a watchdog return proves it was
+   * not reached. This is diagnostic-only and never enabled in the Home build. */
+  register unsigned long x0 __asm__("x0") = 0x84000009ul;
+  register unsigned long x1 __asm__("x1") = 0;
+  register unsigned long x2 __asm__("x2") = 0;
+  register unsigned long x3 __asm__("x3") = 0;
+  __asm__ volatile("dsb sy; smc #0" :: "r"(x0), "r"(x1), "r"(x2), "r"(x3) : "memory");
 #else
   *(volatile unsigned *)0x0e102008u = 1;
   *(volatile unsigned *)0x0e103008u = 1;
   __asm__ volatile("dsb sy" ::: "memory");
 #endif
   for (;;) seL4_Yield();
+}
+#endif
+
+#if defined(VIOLET_TOKAY_RESET_OPEN_READY) || defined(VIOLET_TOKAY_RESET_HOME_SHOWN)
+static int tokay_open_log_contains(const char *marker) {
+  volatile unsigned char *page = (volatile unsigned char *)0x09750000u;
+  if (page[0] != 'O' || page[1] != 'L' || page[2] != 'O' || page[3] != 'G') return 0;
+  const unsigned size = 4096 - 8;
+  unsigned total = *(volatile unsigned *)(page + 4);
+  unsigned valid = total < size ? total : size;
+  for (unsigned at = 0; at < valid; at++) {
+    unsigned i = 0;
+    while (marker[i] && page[8 + (at + i) % size] == (unsigned char)marker[i]) i++;
+    if (i && !marker[i]) return 1;
+  }
+  return 0;
+}
+
+#if defined(VIOLET_TOKAY_RESET_OPEN_READY) || defined(VIOLET_TOKAY_RESET_HOME_SHOWN)
+static void tokay_diagnostic_log_check(void) {
+#ifdef VIOLET_TOKAY_RESET_OPEN_READY
+  static const char marker[] = "[open] ready: ";
+#else
+  static const char marker[] = "home: shown";
+#endif
+  if (tokay_open_log_contains(marker)) tokay_diagnostic_reset();
+}
+#endif
+#endif
+
+#ifdef VIOLET_TOKAY_RESET_HEALTH_TICK
+static void tokay_diagnostic_health_tick(void) {
+  static unsigned passes;
+  if (++passes == 10) tokay_diagnostic_reset();
+}
+#endif
+
+#ifdef VIOLET_TOKAY_OPEN_CONSOLE
+static void tokay_open_console_poll(void) {
+  volatile unsigned char *page = (volatile unsigned char *)0x09750000u;
+  if (page[0] != 'O' || page[1] != 'L' || page[2] != 'O' || page[3] != 'G') return;
+  const unsigned size = 4096 - 8;
+  static unsigned seen;
+  unsigned total = *(volatile unsigned *)(page + 4);
+  if (seen > total || total - seen > size) seen = total < size ? 0 : total - size;
+  while (seen < total) {
+    seL4_DebugPutChar(page[8 + seen % size]);
+    seen++;
+  }
 }
 #endif
 
@@ -293,7 +384,7 @@ void tokay_on_stop(void) {
 #ifndef TOKAY_QEMU
   for (unsigned i = 0; i < boot->untyped.end - boot->untyped.start; i++) {
     seL4_UntypedDesc d = boot->untypedList[i];
-    if (!d.isDevice || d.paddr < 0xa0000000u || d.paddr >= 0xc0000000u) continue;
+    if (!d.isDevice || d.paddr < 0xa0000000u || d.paddr >= 0xd0000000u) continue;
     tokay_log_puts("U ");
     tokay_log_hex(i);
     tokay_log_puts(" ");
@@ -336,12 +427,34 @@ static void tokay_watchdog_one(unsigned long va) {
 
 static void tokay_watchdog_tick(void) {
 #ifdef VIOLET_TOKAY_WDT_MAINTENANCE
-  // RAM trials recover automatically even if the health loop keeps running.
-  static unsigned long long started;
-  if (!started) started = vm_counter();
-  unsigned long long hz = vm_counter_frequency();
-  if (hz && vm_counter() - started > 180ull * hz) return;
+  // Keep a running system alive. RAM-trial deadlines use the physical timer's
+  // explicit PSCI reset, so there is no maintenance cutoff to force a reset.
   tokay_watchdog_one(0x0e102000);
   tokay_watchdog_one(0x0e103000);
+#ifdef VIOLET_TOKAY_WDT_DEBUG
+  // A low-rate handset-only check that this loop runs and both enabled
+  // watchdogs accept their reload. It is independent of Open Runtime logging.
+  static unsigned long long next_report;
+  unsigned long long now = vm_counter();
+  if (now >= next_report) {
+    unsigned long long hz = vm_counter_frequency();
+    next_report = now + (hz ? hz : 24576000) * 30;
+    volatile unsigned *wdt0 = (volatile unsigned *)0x0e102000;
+    volatile unsigned *wdt1 = (volatile unsigned *)0x0e103000;
+    tokay_log_puts("tokay wdt: ");
+    tokay_log_hex(wdt0[0]);
+    tokay_log_puts(" ");
+    tokay_log_hex(wdt0[1]);
+    tokay_log_puts(" ");
+    tokay_log_hex(wdt0[2]);
+    tokay_log_puts(" / ");
+    tokay_log_hex(wdt1[0]);
+    tokay_log_puts(" ");
+    tokay_log_hex(wdt1[1]);
+    tokay_log_puts(" ");
+    tokay_log_hex(wdt1[2]);
+    tokay_log_puts("\n");
+  }
+#endif
 #endif
 }

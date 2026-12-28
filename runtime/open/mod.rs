@@ -498,6 +498,20 @@ fn badge(app: usize, thread: usize) -> u32 {
     sender::fault_badge(app, thread)
 }
 
+#[cfg(tokay_board)]
+fn pool_physical(index: u32) -> u64 {
+    const BASES: [u64; 5] = [0xb000_0000, 0xb400_0000, 0xc000_0000, 0xc200_0000, 0xc800_0000];
+    let mut at = index as usize;
+    for (piece, &bits) in sys::POOL_BITS.iter().enumerate() {
+        let pages = 1usize << (bits - sys::PAGE_BITS);
+        if at < pages {
+            return BASES[piece] + (at * sys::PAGE) as u64;
+        }
+        at -= pages;
+    }
+    0
+}
+
 impl Runtime {
     fn new() -> Result<Runtime, i32> {
         let mut k = Kernel::new();
@@ -1545,7 +1559,13 @@ impl Runtime {
                 } else {
                     let app = self.apps[index].as_mut().unwrap();
                     let (pages, tables) = app.space.usage();
-                    log!("{} (pid {}): bad memory access ({:?}) at {:#x}, pc {:#x} ({} KiB free; it held {} KiB in {} tables)", app.name, app.pid, access, addr, pc, self.pool.available() * sys::PAGE_KIB, pages * sys::PAGE_KIB, tables);
+                    let layout = app.space.layout;
+                    let held = app.space.holds(addr);
+                    #[cfg(tokay_board)]
+                    let backing = app.space.pool_index(addr).map(pool_physical).unwrap_or(0);
+                    #[cfg(not(tokay_board))]
+                    let backing = 0;
+                    log!("{} (pid {}): bad memory access ({:?}) at {:#x}, pc {:#x}, base {:#x}, pc-relative {:#x}, address-relative {:#x}, valid {}, held {}, resolved {}, brk {:#x}..{:#x}, mmap {:#x}..{:#x}, esr {:#x}, paddr {:#x} ({} KiB free; it held {} KiB in {} tables)", app.name, app.pid, access, addr, pc, layout.pie_base, pc.wrapping_sub(layout.pie_base as _), addr.wrapping_sub(layout.pie_base as _), valid, held, resolved, app.space.brk_start, app.space.brk, layout.mmap_base, layout.mmap_top, r.mrs[3], backing, self.pool.available() * sys::PAGE_KIB, pages * sys::PAGE_KIB, tables);
                     app.exit_code = Some(139);
                     self.reap(index);
                 }

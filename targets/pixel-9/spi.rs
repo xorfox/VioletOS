@@ -23,8 +23,6 @@ pub const CH_CPOL_L: u32 = 1 << 3;
 pub const CH_CPHA_B: u32 = 1 << 2;
 pub const ENCLK_ENABLE: u32 = 1 << 8;
 pub const SLAVE_SIG_INACT: u32 = 1 << 0;
-pub const SLAVE_AUTO: u32 = 1 << 1;
-pub const SLAVE_NSC_CNT_2: u32 = 2 << 4;
 pub const MODE_TRAILCNT_MAX: u32 = 0x3ff << 19;
 pub const PACKET_CNT_EN: u32 = 1 << 16;
 pub const MODE_4BURST: u32 = 1 << 0;
@@ -47,6 +45,8 @@ pub enum SpiError {
 pub trait RegisterIo {
     fn read32(&mut self, offset: u32) -> Option<u32>;
     fn write32(&mut self, offset: u32, value: u32) -> Option<()>;
+    /// Drive the controller's nSS pin. Tokay's Touch controller-data selects
+    /// MANUAL_CS_MODE: zero asserts CS, SLAVE_SIG_INACT releases it.
     fn chip_select(&mut self, asserted: bool);
     fn reset(&mut self, asserted: bool);
     fn delay_ms(&mut self, ms: u32);
@@ -58,12 +58,21 @@ pub struct PortConfig {
     pub rx_level_offset: u32,
     pub tx_done: u32,
     pub timeout_polls: u32,
+    /// Older Exynos ports gate SCLK with CLK_CFG.ENCLK. Zuma's SPI20 is
+    /// clocked by the CMU instead, so ENCLK is not a validity requirement.
+    pub require_enclk: bool,
 }
 
 impl PortConfig {
     /// Stock SPI20 shape: 64-byte FIFO, RX level at 15 and TX-done at 25.
     pub const fn exynos_default() -> Self {
-        Self { fifo_bytes: 64, rx_level_offset: 15, tx_done: 25, timeout_polls: 100_000 }
+        Self { fifo_bytes: 64, rx_level_offset: 15, tx_done: 25, timeout_polls: 100_000, require_enclk: true }
+    }
+
+    /// SPI20 on Zuma Pro: the four CMU gates and oscillator mux control the
+    /// clock. CLK_CFG is preserved for diagnostics, not treated as a gate.
+    pub const fn zuma_cmu() -> Self {
+        Self { require_enclk: false, ..Self::exynos_default() }
     }
 }
 
@@ -85,11 +94,12 @@ impl Bus {
         io.write32(offset, value).ok_or(SpiError::Fault)
     }
 
-    /// Initialize polling without recomputing the boot clock divider. The
-    /// bootloader must have left ENCLK set; its exact value is retained.
+    /// Initialize polling without recomputing the boot clock divider. Ports
+    /// with an ENCLK gate require it; CMU-clocked ports retain CLK_CFG only for
+    /// diagnostics after their external clocks have been enabled.
     pub fn configure(&mut self, io: &mut impl RegisterIo) -> Result<(), SpiError> {
         self.clock_config = Self::read(io, CLK_CFG)?;
-        if self.clock_config & ENCLK_ENABLE == 0 {
+        if self.config.require_enclk && self.clock_config & ENCLK_ENABLE == 0 {
             return Err(SpiError::ClockOff);
         }
         Self::write(io, SLAVE_SEL, SLAVE_SIG_INACT)?;

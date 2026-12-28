@@ -117,7 +117,7 @@ devices:
       KERNEL_TIMER_IRQ:
         sel_macro: CONFIG_ARM_HYPERVISOR_SUPPORT
         index: 3
-        undef_index: 2
+        undef_index: 1
       INTERRUPT_VTIMER_EVENT: 2
   # ARM per-core timer-watchdog (timer/arm,twd.txt)
   - compatible:

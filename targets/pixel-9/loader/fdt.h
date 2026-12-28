@@ -13,30 +13,32 @@
 
 // ---- text output -----------------------------------------------------------
 
-#ifdef TOKAY_QUIET_FDT
-// Staged trials can keep the parser and every later stage log without paying
-// for thousands of per-glyph FDT writes. Only this header's report is quiet.
-#define out_char(c) ((void)0)
-#endif
+// Suppress only fdt_report(), not the stage logs that share these helpers.
+// Keep this as a real function: a macro that discards its argument would also
+// discard the *s++ side effect in out_str() and loop forever on every string.
+static int fdt_report_quiet;
+static void fdt_char(char c) {
+    if (!fdt_report_quiet) out_char(c);
+}
 
-static void out_str(const char *s) { while (*s) out_char(*s++); }
+static void out_str(const char *s) { while (*s) fdt_char(*s++); }
 
 static void out_hex(uint64_t v) {
     out_str("0x");
     int started = 0;
     for (int i = 60; i >= 0; i -= 4) {
         unsigned d = (unsigned)(v >> i) & 15;
-        if (d || started || i == 0) { out_char((char)(d < 10 ? '0' + d : 'a' + d - 10)); started = 1; }
+        if (d || started || i == 0) { fdt_char((char)(d < 10 ? '0' + d : 'a' + d - 10)); started = 1; }
     }
 }
 
 static void out_dec(uint64_t v) {
     char b[20]; int n = 0;
     do { b[n++] = (char)('0' + v % 10); v /= 10; } while (v);
-    while (n) out_char(b[--n]);
+    while (n) fdt_char(b[--n]);
 }
 
-__attribute__((unused)) static void out_kv(const char *k, uint64_t v) { out_str(k); out_hex(v); out_char('\n'); }
+__attribute__((unused)) static void out_kv(const char *k, uint64_t v) { out_str(k); out_hex(v); fdt_char('\n'); }
 
 // ---- strings ---------------------------------------------------------------
 
@@ -108,7 +110,7 @@ static int fdt_open(struct fdt *f, const void *blob, uint32_t max_total) {
     const uint8_t *b = (const uint8_t *)blob;
     if (!b) { out_str("fdt: OPEN null pointer\n"); return 0; }
     if (fdt_be32(b) != FDT_MAGIC) {
-        out_str("fdt: OPEN bad magic "); out_hex(fdt_be32(b)); out_char('\n');
+        out_str("fdt: OPEN bad magic "); out_hex(fdt_be32(b)); fdt_char('\n');
         return 0;
     }
     f->blob = b;
@@ -121,7 +123,7 @@ static int fdt_open(struct fdt *f, const void *blob, uint32_t max_total) {
     f->size_struct = fdt_be32(b + 36);
     if (f->version < 17 || f->total < 40 || f->total > max_total) {
         out_str("fdt: OPEN bad total/version "); out_hex(f->total);
-        out_str(" limit "); out_hex(max_total); out_str(" version "); out_dec(f->version); out_char('\n');
+        out_str(" limit "); out_hex(max_total); out_str(" version "); out_dec(f->version); fdt_char('\n');
         return 0;
     }
     if (f->off_struct > f->total || f->size_struct > f->total - f->off_struct ||
@@ -129,7 +131,7 @@ static int fdt_open(struct fdt *f, const void *blob, uint32_t max_total) {
         f->off_rsvmap > f->total - 16) {
         out_str("fdt: OPEN bad blocks struct "); out_hex(f->off_struct); out_str(" +"); out_hex(f->size_struct);
         out_str(" strings "); out_hex(f->off_strings); out_str(" +"); out_hex(f->size_strings);
-        out_str(" rsv "); out_hex(f->off_rsvmap); out_str(" total "); out_hex(f->total); out_char('\n');
+        out_str(" rsv "); out_hex(f->off_rsvmap); out_str(" total "); out_hex(f->total); fdt_char('\n');
         return 0;
     }
     return 1;
@@ -144,7 +146,7 @@ static int fdt_strnlen(const uint8_t *p, uint32_t limit) {
 static int fdt_walk_error(const struct fdt *f, const struct fdt_cursor *c, const char *why) {
     out_str("fdt: WALK "); out_str(why); out_str(" at "); out_hex(c->off);
     out_str(" depth "); out_dec((uint64_t)c->depth);
-    out_str(" struct-size "); out_hex(f->size_struct); out_char('\n');
+    out_str(" struct-size "); out_hex(f->size_struct); fdt_char('\n');
     return -1;
 }
 
@@ -190,7 +192,7 @@ static int fdt_next(const struct fdt *f, struct fdt_cursor *c, struct fdt_event 
             c->off += (len + 3) & ~3u;
             return 1;
         }
-        out_str("fdt: WALK tag "); out_hex(tag); out_char('\n');
+        out_str("fdt: WALK tag "); out_hex(tag); fdt_char('\n');
         return fdt_walk_error(f, c, "unknown tag");
     }
 }
@@ -243,21 +245,21 @@ static int fdt_is_text(const uint8_t *d, uint32_t n) {
 static void fdt_out_value(const char *name, const uint8_t *d, uint32_t n) {
     if (str_has(name, "seed")) { out_str("<"); out_dec(n); out_str(" bytes withheld>"); return; }
     if (fdt_is_text(d, n)) {
-        out_char('"');
-        for (uint32_t i = 0; i + 1 < n; i++) { if (d[i]) out_char((char)d[i]); else out_str("\", \""); }
-        out_char('"');
+        fdt_char('"');
+        for (uint32_t i = 0; i + 1 < n; i++) { if (d[i]) fdt_char((char)d[i]); else out_str("\", \""); }
+        fdt_char('"');
         return;
     }
     if (!n) { out_str("<empty>"); return; }
-    out_char('<');
+    fdt_char('<');
     uint32_t shown = n < 32 ? n : 32;
     if (n % 4 == 0) {
-        for (uint32_t i = 0; i < shown; i += 4) { if (i) out_char(' '); out_hex(fdt_be32(d + i)); }
+        for (uint32_t i = 0; i < shown; i += 4) { if (i) fdt_char(' '); out_hex(fdt_be32(d + i)); }
     } else {
-        for (uint32_t i = 0; i < shown; i++) { if (i) out_char(' '); out_hex(d[i]); }
+        for (uint32_t i = 0; i < shown; i++) { if (i) fdt_char(' '); out_hex(d[i]); }
     }
     if (shown < n) { out_str(" ... "); out_dec(n); out_str(" bytes"); }
-    out_char('>');
+    fdt_char('>');
 }
 
 // reg as (address, size) pairs with the parent's cell counts.
@@ -266,7 +268,7 @@ static void fdt_out_reg(const uint8_t *reg, uint32_t len, unsigned ac, unsigned 
     if (!reg || !step || len < step) { out_str(" reg <none>"); return; }
     for (uint32_t i = 0; i + step <= len; i += step) {
         out_str(" ["); out_hex(fdt_cells(reg + i, ac));
-        out_str(" +"); out_hex(fdt_cells(reg + i + 4 * ac, sc)); out_char(']');
+        out_str(" +"); out_hex(fdt_cells(reg + i + 4 * ac, sc)); fdt_char(']');
     }
 }
 
@@ -298,15 +300,15 @@ static void fdt_note_finish(struct fdt_node_note *n, struct fdt_found *found,
     uint32_t step = 4 * (ac + sc);
     int has_reg = n->reg && step && n->reg_len >= step;
     if (in_memory) {
-        out_str("fdt: memory "); out_str(n->name); fdt_out_reg(n->reg, n->reg_len, ac, sc); out_char('\n');
+        out_str("fdt: memory "); out_str(n->name); fdt_out_reg(n->reg, n->reg_len, ac, sc); fdt_char('\n');
     }
     if (in_reserved) {
         found->reserved_nodes++;
         out_str("fdt: reserved "); out_str(n->name); fdt_out_reg(n->reg, n->reg_len, ac, sc);
         if (n->no_map) out_str(" no-map");
         if (n->reusable) out_str(" reusable");
-        if (n->compatible) { out_char(' '); fdt_out_value("compatible", n->compatible, n->compatible_len); }
-        out_char('\n');
+        if (n->compatible) { fdt_char(' '); fdt_out_value("compatible", n->compatible, n->compatible_len); }
+        fdt_char('\n');
     }
     if (has_reg) fdt_store_ranges(found, in_reserved, in_memory, n->reg, n->reg_len, ac, sc);
     if (n->is_ramoops) {
@@ -321,7 +323,7 @@ static void fdt_note_finish(struct fdt_node_note *n, struct fdt_found *found,
         out_str(" console-size "); out_hex(n->console);
         out_str(" pmsg-size "); out_hex(n->pmsg);
         out_str(" record-size "); out_hex(n->record);
-        out_str(" ecc-size "); out_hex(n->ecc); out_char('\n');
+        out_str(" ecc-size "); out_hex(n->ecc); fdt_char('\n');
     }
     if (n->is_fb) {
         found->fb = 1;
@@ -341,10 +343,19 @@ static void fdt_note_finish(struct fdt_node_note *n, struct fdt_found *found,
 
 // Walk the tree at `blob` once, print the report, and return what was found.
 static struct fdt_found fdt_report(const void *blob, uint32_t max_total) {
+#ifdef TOKAY_QUIET_FDT
+    fdt_report_quiet = 1;
+#endif
     struct fdt_found found = {0};
     struct fdt f;
-    if (!fdt_open(&f, blob, max_total)) { out_str("fdt: not a device tree\n"); return found; }
-    out_str("fdt: totalsize "); out_hex(f.total); out_str(" version "); out_dec(f.version); out_char('\n');
+    if (!fdt_open(&f, blob, max_total)) {
+        out_str("fdt: not a device tree\n");
+#ifdef TOKAY_QUIET_FDT
+        fdt_report_quiet = 0;
+#endif
+        return found;
+    }
+    out_str("fdt: totalsize "); out_hex(f.total); out_str(" version "); out_dec(f.version); fdt_char('\n');
 
     // The header's memory reservation block: (address, size) pairs until a zero pair.
     for (uint32_t off = f.off_rsvmap; off <= f.total - 16; off += 16) {
@@ -393,10 +404,10 @@ static struct fdt_found fdt_report(const void *blob, uint32_t max_total) {
             if (str_eq(p, "#size-cells") && ev.len == 4) sc[d] = fdt_be32(ev.data);
             if (ac[d] > 2 || sc[d] > 2) ac[d] = 2, sc[d] = 2;  // nothing here uses wider cells
             if (d == 0 && (str_eq(p, "model") || str_eq(p, "compatible"))) {
-                out_str("fdt: /"); out_str(p); out_char(' '); fdt_out_value(p, ev.data, ev.len); out_char('\n');
+                out_str("fdt: /"); out_str(p); fdt_char(' '); fdt_out_value(p, ev.data, ev.len); fdt_char('\n');
             }
             if (in_chosen && d == 1) {
-                out_str("fdt: chosen "); out_str(p); out_char(' '); fdt_out_value(p, ev.data, ev.len); out_char('\n');
+                out_str("fdt: chosen "); out_str(p); fdt_char(' '); fdt_out_value(p, ev.data, ev.len); fdt_char('\n');
             }
             if (!note.live || note.depth != d) continue;
             if (str_eq(p, "reg")) note.reg = ev.data, note.reg_len = ev.len;
@@ -424,6 +435,9 @@ static struct fdt_found fdt_report(const void *blob, uint32_t max_total) {
     out_str(found.ok ? "fdt: walked " : "fdt: MALFORMED after "); out_dec(found.nodes); out_str(" nodes\n");
     if (!found.fb) out_str("fdt: no framebuffer node\n");
     if (!found.ramoops) out_str("fdt: no ramoops node\n");
+#ifdef TOKAY_QUIET_FDT
+    fdt_report_quiet = 0;
+#endif
     return found;
 }
 

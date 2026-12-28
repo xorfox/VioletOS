@@ -24,12 +24,17 @@ pub const MIB_PAGES: usize = (1 << 20) / PAGE;
 /// found reserved on a unit arrives as an empty slot, and its pages are left
 /// out. Fogona's are the 6 pieces of targets/moto-g-play-2024/fogona_supervisor.h
 /// (`fg_pool`).
-pub const BOARD_CNODE_BITS: [u32; 4] = [18, 17, 20, 20];
+pub const BOARD_CNODE_BITS: [u32; 5] = [18, 17, 20, 20, 18];
 pub const BOARD_POOL_BITS_MOTO64: &[u32] =
     &[27, 27, 28, 28, 25, 28, 27, 26, 25, 24, 23, 24, 25, 26, 27, 27, 26, 25, 24, 23, 28];
 pub const BOARD_POOL_BITS_FOGONA: &[u32] = &[28, 29, 27, 27, 29, 29];
-pub const BOARD_POOL_BITS: [&[u32]; 4] = [&[27, 28], &[28], BOARD_POOL_BITS_MOTO64, BOARD_POOL_BITS_FOGONA];
-const BOARD: usize = if cfg!(fogona_board) {
+/// Tokay: safe RAM below the secure DRAM region at 0xb6200000, two ranges
+/// before seclog at 0xc3000000, and 128 MiB after it (272 MiB total).
+pub const BOARD_POOL_BITS_TOKAY: &[u32] = &[26, 25, 25, 24, 27];
+pub const BOARD_POOL_BITS: [&[u32]; 5] = [&[27, 28], &[28], BOARD_POOL_BITS_MOTO64, BOARD_POOL_BITS_FOGONA, BOARD_POOL_BITS_TOKAY];
+const BOARD: usize = if cfg!(tokay_board) {
+    4
+} else if cfg!(fogona_board) {
     3
 } else if !cfg!(moto_board) {
     0

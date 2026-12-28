@@ -71,9 +71,17 @@ def build(out: Path, timeout_sec: int = 60, cores: int = 1, console: str = "ramo
     qemu = os.environ.get("VIOLET_TOKAY_QEMU") == "1"
     if qemu:
         defines.append("-DTOKAY_QEMU=1")
-    for checkpoint in ("WIRE_DEVICES", "AFTER_WIRE", "ON_STOP"):
+    for checkpoint in ("ROOT_ENTRY", "WIRE_DEVICES", "AFTER_WIRE", "SERVICES_STARTED", "HEALTH_TICK", "OPEN_READY", "HOME_SHOWN", "ON_STOP"):
         if os.environ.get(f"VIOLET_TOKAY_RESET_{checkpoint}") == "1":
             defines.append(f"-DVIOLET_TOKAY_RESET_{checkpoint}=1")
+    if os.environ.get("VIOLET_TOKAY_OPEN_CONSOLE") == "1":
+        defines.append("-DVIOLET_TOKAY_OPEN_CONSOLE=1")
+    if os.environ.get("VIOLET_TOKAY_WDT_MAINTENANCE", "1") == "1":
+        defines.append("-DVIOLET_TOKAY_WDT_MAINTENANCE=1")
+    if os.environ.get("VIOLET_TOKAY_WDT_DEBUG") == "1":
+        defines.append("-DVIOLET_TOKAY_WDT_DEBUG=1")
+    if os.environ.get("VIOLET_TOKAY_NO_TOUCH") == "1":
+        defines.append("-DVIOLET_TOKAY_NO_TOUCH=1")
 
     def run(cmd, **kwargs):
         subprocess.run([str(c) for c in cmd], cwd=out, check=True, **kwargs)

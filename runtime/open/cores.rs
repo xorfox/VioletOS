@@ -81,13 +81,18 @@ pub fn family_on(app: usize, cores: u32, big_first: bool) -> u32 {
 /// services' priority run once (4 ms: half a frame).
 pub const RELIEF_NS: u64 = 4_000_000;
 
+/// Whether this core layout needs lower-priority relief. Tokay's one-core
+/// build raises Runtime above the Supervisor and polling services, so it needs
+/// the same relief as multicore layouts. Other one-core systems retain their
+/// established scheduling: their app must run to make a call, which yields.
+fn relief_core(cores: u32, tokay_one_core: bool) -> bool {
+    cores > 1 || tokay_one_core
+}
+
 /// Whether the serve loop, busy since `busy_since` without sleeping, must
-/// step down to the services' priority for a moment at `now`. Only with
-/// more than one core: there an app on another core can keep this thread
-/// (above the services, on their core) runnable without end; with one core
-/// the app must itself be scheduled to call, and the services run then.
+/// step down to the services' priority for a moment at `now`.
 pub fn relief_due(cores: u32, busy_since: u64, now: u64) -> bool {
-    cores > 1 && busy_since != 0 && now.wrapping_sub(busy_since) >= RELIEF_NS
+    relief_core(cores, cfg!(tokay_board)) && busy_since != 0 && now.wrapping_sub(busy_since) >= RELIEF_NS
 }
 
 #[cfg(test)]
@@ -158,9 +163,13 @@ mod tests {
     }
 
     #[test]
-    fn relief_only_with_more_cores_and_only_after_a_busy_stretch() {
+    fn relief_after_a_busy_stretch_with_tokay_one_core_scoped() {
         let t = 1_000_000_000;
-        assert!(!relief_due(1, t, t + 10 * RELIEF_NS), "one core never needs it");
+        assert!(!relief_core(1, false), "other one-core systems keep their scheduling");
+        assert!(relief_core(1, true), "Tokay lets its watchdog service run");
+        assert!(relief_core(4, false));
+        assert!(!relief_due(1, 0, t), "not busy");
+        assert!(!relief_due(1, t, t + 10 * RELIEF_NS));
         assert!(!relief_due(4, 0, t), "not busy");
         assert!(!relief_due(4, t, t + RELIEF_NS - 1));
         assert!(relief_due(4, t, t + RELIEF_NS));

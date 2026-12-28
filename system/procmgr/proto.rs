@@ -121,6 +121,8 @@ pub const POKE_CODE: u32 = 29;
 /// [counter frequency, wall-clock base in ns], written under its sequence
 /// word (vdso64.rs `publish`) while the app may be reading it.
 pub const CLOCK64: u32 = 40;
+/// Diagnostic: the pool index backing the page at words[0], if it is mapped.
+pub const POOL_INDEX: u32 = 42;
 
 // ---- shared memory objects (memfd_create) ----
 // Pages the process manager keeps for no address space, which any number of

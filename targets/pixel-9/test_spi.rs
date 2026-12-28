@@ -45,7 +45,7 @@ impl RegisterIo for Model {
     }
     fn chip_select(&mut self, asserted: bool) {
         self.selects.push(asserted);
-        let value = if asserted { SLAVE_SIG_INACT | SLAVE_AUTO | SLAVE_NSC_CNT_2 } else { SLAVE_SIG_INACT };
+        let value = if asserted { 0 } else { SLAVE_SIG_INACT };
         self.write32(SLAVE_SEL, value);
     }
     fn reset(&mut self, asserted: bool) {
@@ -73,6 +73,15 @@ fn configure_preserves_clock_and_resets_touch() {
 }
 
 #[test]
+fn cmu_clocked_port_does_not_require_enclk() {
+    let mut model = Model::new(&[]);
+    model.clock = 0;
+    let mut bus = Bus::new(PortConfig::zuma_cmu());
+    bus.configure(&mut model).unwrap();
+    assert_eq!(bus.clock_config, 0);
+}
+
+#[test]
 fn full_duplex_uses_packet_count_and_chip_select() {
     let mut model = Model::new(&[1, 2, 3, 4]);
     let mut bus = Bus::new(PortConfig::exynos_default());
@@ -83,7 +92,7 @@ fn full_duplex_uses_packet_count_and_chip_select() {
     assert_eq!(model.tx_bytes, [0xa5, 2, 0, 0]);
     assert_eq!(model.writes(TX_DATA), [0xa5, 2, 0, 0]);
     assert_eq!(model.writes(PACKET_CNT), [0, 0, 0, 4, 0x10004, 0]);
-    assert_eq!(model.writes(SLAVE_SEL), [SLAVE_SIG_INACT, SLAVE_SIG_INACT | SLAVE_AUTO | SLAVE_NSC_CNT_2, SLAVE_SIG_INACT]);
+    assert_eq!(model.writes(SLAVE_SEL), [SLAVE_SIG_INACT, 0, SLAVE_SIG_INACT]);
     assert_eq!(model.selects, [true, false]);
 }
 

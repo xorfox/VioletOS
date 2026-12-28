@@ -294,6 +294,10 @@ impl Space {
     pub fn holds(&self, va: Va) -> bool {
         call(request(HOLDS, self.index, 0, 0, &[va])).value == 1
     }
+    pub fn pool_index(&self, va: Va) -> Option<u32> {
+        let r = call(request(POOL_INDEX, self.index, 0, 0, &[va]));
+        status(&r).ok().map(|_| r.value)
+    }
     /// execve: this new space counts with `old`'s family.
     pub fn join(&mut self, old: &Space) {
         call(request(JOIN, self.index, old.index as u32, 0, &[]));

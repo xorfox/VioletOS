@@ -7,6 +7,7 @@ pub const MESSAGE_MARKER: u8 = 0xa5;
 pub const MESSAGE_PADDING: u8 = 0x5a;
 pub const MESSAGE_HEADER_SIZE: usize = 4;
 pub const STATUS_CONTINUED_READ: u8 = 0x03;
+pub const RESPONSE_OK: u8 = 0x01;
 pub const REPORT_IDENTIFY: u8 = 0x10;
 pub const REPORT_TOUCH: u8 = 0x11;
 pub const CMD_IDENTIFY: u8 = 0x02;
@@ -210,56 +211,92 @@ pub struct Field {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ReportLayout {
     pub active_only: bool,
+    prefix: [Field; MAX_FIELDS],
+    prefix_count: usize,
     fields: [Field; MAX_FIELDS],
     count: usize,
+    suffix: [Field; MAX_FIELDS],
+    suffix_count: usize,
 }
 
 impl ReportLayout {
     pub const fn new(active_only: bool) -> Self {
-        Self { active_only, fields: [Field { kind: 0, bits: 0 }; MAX_FIELDS], count: 0 }
-    }
-    fn push(&mut self, kind: u8, bits: u8) -> Result<(), ParseError> {
-        if bits == 0 || bits > 32 {
-            return Err(ParseError::InvalidField);
+        Self {
+            active_only,
+            prefix: [Field { kind: 0, bits: 0 }; MAX_FIELDS],
+            prefix_count: 0,
+            fields: [Field { kind: 0, bits: 0 }; MAX_FIELDS],
+            count: 0,
+            suffix: [Field { kind: 0, bits: 0 }; MAX_FIELDS],
+            suffix_count: 0,
         }
-        if self.count == MAX_FIELDS {
-            return Err(ParseError::TooManyFields);
-        }
-        self.fields[self.count] = Field { kind, bits };
-        self.count += 1;
-        Ok(())
     }
 }
 
-/// Read the firmware's report configuration. Only fields needed to publish
-/// contacts are retained; timestamp and tuning fields are safely skipped.
+fn push_field(fields: &mut [Field; MAX_FIELDS], count: &mut usize, kind: u8, bits: u8) -> Result<(), ParseError> {
+    if *count == MAX_FIELDS {
+        return Err(ParseError::TooManyFields);
+    }
+    if kind != TOUCH_PAD_TO_NEXT_BYTE && bits == 0 {
+        return Err(ParseError::InvalidField);
+    }
+    if matches!(kind, TOUCH_OBJECT_N_INDEX | TOUCH_OBJECT_N_CLASSIFICATION |
+        TOUCH_OBJECT_N_X_POSITION | TOUCH_OBJECT_N_Y_POSITION | TOUCH_OBJECT_N_Z) && bits > 32 {
+        return Err(ParseError::InvalidField);
+    }
+    fields[*count] = Field { kind, bits };
+    *count += 1;
+    Ok(())
+}
+
+/// Read every field in the firmware's report configuration. Contact values are
+/// decoded, while report-wide, tuning and other skipped fields retain their
+/// widths so the live decoder still lands on the right bit.
 pub fn parse_report_layout(config: &[u8], active_only: bool) -> Result<ReportLayout, ParseError> {
     let mut layout = ReportLayout::new(active_only);
     let mut index = 0;
     let mut in_foreach = false;
+    let mut after_foreach = false;
     while index < config.len() {
         let kind = config[index];
         index += 1;
         match kind {
             TOUCH_END => break,
             TOUCH_FOREACH_ACTIVE_OBJECT | TOUCH_FOREACH_OBJECT => {
+                if in_foreach {
+                    return Err(ParseError::InvalidField);
+                }
                 in_foreach = true;
                 layout.active_only = kind == TOUCH_FOREACH_ACTIVE_OBJECT;
             }
-            TOUCH_FOREACH_END => in_foreach = false,
-            TOUCH_PAD_TO_NEXT_BYTE => {}
+            TOUCH_FOREACH_END => {
+                if !in_foreach {
+                    return Err(ParseError::InvalidField);
+                }
+                in_foreach = false;
+                after_foreach = true;
+            }
+            TOUCH_PAD_TO_NEXT_BYTE => {
+                if in_foreach {
+                    push_field(&mut layout.fields, &mut layout.count, kind, 0)?;
+                } else if after_foreach {
+                    push_field(&mut layout.suffix, &mut layout.suffix_count, kind, 0)?;
+                } else {
+                    push_field(&mut layout.prefix, &mut layout.prefix_count, kind, 0)?;
+                }
+            }
             _ => {
                 if index == config.len() {
                     return Err(ParseError::Truncated);
                 }
                 let bits = config[index];
                 index += 1;
-                if in_foreach && matches!(kind,
-                    TOUCH_OBJECT_N_INDEX | TOUCH_OBJECT_N_CLASSIFICATION |
-                    TOUCH_OBJECT_N_X_POSITION | TOUCH_OBJECT_N_Y_POSITION | TOUCH_OBJECT_N_Z) {
-                    layout.push(kind, bits)?;
-                } else if bits == 0 || bits > 32 {
-                    return Err(ParseError::InvalidField);
+                if in_foreach {
+                    push_field(&mut layout.fields, &mut layout.count, kind, bits)?;
+                } else if after_foreach {
+                    push_field(&mut layout.suffix, &mut layout.suffix_count, kind, bits)?;
+                } else {
+                    push_field(&mut layout.prefix, &mut layout.prefix_count, kind, bits)?;
                 }
             }
         }
@@ -304,6 +341,24 @@ fn bits(input: &[u8], offset: &mut usize, width: u8) -> Result<u32, ParseError> 
     Ok(value)
 }
 
+fn skip_bits(input: &[u8], offset: &mut usize, width: u8) -> Result<(), ParseError> {
+    let end = offset.checked_add(width as usize).ok_or(ParseError::Length)?;
+    if end > input.len() * 8 {
+        return Err(ParseError::Truncated);
+    }
+    *offset = end;
+    Ok(())
+}
+
+fn advance_field(input: &[u8], offset: &mut usize, field: &Field) -> Result<(), ParseError> {
+    if field.kind == TOUCH_PAD_TO_NEXT_BYTE {
+        let padding = (8 - *offset % 8) % 8;
+        skip_bits(input, offset, padding as u8)
+    } else {
+        skip_bits(input, offset, field.bits)
+    }
+}
+
 /// Decode contacts using the bit widths and object order supplied by the
 /// firmware. Active-only reports stop at the first lifted object; full reports
 /// include that lifted object so its release is visible to the caller.
@@ -312,20 +367,26 @@ pub fn parse_touch_report(layout: &ReportLayout, payload: &[u8]) -> Result<Touch
     let mut object = 0usize;
     let mut offset = 0usize;
     let mut stopped_at_lift = false;
+    for field in &layout.prefix[..layout.prefix_count] {
+        advance_field(payload, &mut offset, field)?;
+    }
     while object < MAX_CONTACTS {
         if offset == payload.len() * 8 {
             break;
         }
         let mut contact = Contact { id: object as u32, x: 0, y: 0, pressure: 0, down: false };
         for field in &layout.fields[..layout.count] {
-            let value = bits(payload, &mut offset, field.bits)?;
+            if field.kind == TOUCH_PAD_TO_NEXT_BYTE {
+                advance_field(payload, &mut offset, field)?;
+                continue;
+            }
             match field.kind {
-                TOUCH_OBJECT_N_INDEX => contact.id = value,
-                TOUCH_OBJECT_N_CLASSIFICATION => contact.down = value != 0,
-                TOUCH_OBJECT_N_X_POSITION => contact.x = value,
-                TOUCH_OBJECT_N_Y_POSITION => contact.y = value,
-                TOUCH_OBJECT_N_Z => contact.pressure = value,
-                _ => return Err(ParseError::InvalidField),
+                TOUCH_OBJECT_N_INDEX => contact.id = bits(payload, &mut offset, field.bits)?,
+                TOUCH_OBJECT_N_CLASSIFICATION => contact.down = bits(payload, &mut offset, field.bits)? != 0,
+                TOUCH_OBJECT_N_X_POSITION => contact.x = bits(payload, &mut offset, field.bits)?,
+                TOUCH_OBJECT_N_Y_POSITION => contact.y = bits(payload, &mut offset, field.bits)?,
+                TOUCH_OBJECT_N_Z => contact.pressure = bits(payload, &mut offset, field.bits)?,
+                _ => advance_field(payload, &mut offset, field)?,
             }
         }
         report.contacts[object] = contact;
@@ -334,6 +395,11 @@ pub fn parse_touch_report(layout: &ReportLayout, payload: &[u8]) -> Result<Touch
         if layout.active_only && !contact.down {
             stopped_at_lift = true;
             break;
+        }
+    }
+    if !stopped_at_lift {
+        for field in &layout.suffix[..layout.suffix_count] {
+            advance_field(payload, &mut offset, field)?;
         }
     }
     if offset < payload.len() * 8 {

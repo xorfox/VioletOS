@@ -30,7 +30,7 @@ u64 el3_write_reg(u64 addr, u32 value);
 void psci_reset(void);
 
 // Written by head.S: x0..x3 and the counter at entry; the probe guard.
-u64 boot_regs[5];
+volatile u64 boot_regs[5];
 volatile u64 probe_resume, probe_esr;
 
 #ifndef TOKAY_HOLD_SEC
@@ -397,10 +397,13 @@ static void checkpoint(const char *reached) {
 
 void loader_main(u64 image, u64 image_end) {
 #if defined(TOKAY_DISPLAY_PROBE) || defined(TOKAY_TOUCH_PROBE)
-  /* Leave a small marker in the probe's own RAM-boot image buffer. ABL's
-   * get_staged command can then return it without a serial cable. */
-  *(volatile u32 *)(image_end - 16) = 0x564c4e44ul;
-  *(volatile u32 *)(image_end - 12) = 0x12345678ul;
+#ifdef TOKAY_TOUCH_PROBE
+    // This branch returns before the ordinary probe's console setup. Attach
+    // the same persistent console here so a guarded Touch read is observable
+    // after the RAM trial instead of only as a different reset time.
+    log_to_ramoops(RAMOOPS_DEFAULT, RAMOOPS_CONSOLE, "Touch probe console");
+    out_str("\n=== VioletOS probe loader (tokay) ===\n");
+#endif
 #ifdef TOKAY_DISPLAY_PROBE
     display_probe();
 #endif
@@ -460,7 +463,7 @@ void loader_main(u64 image, u64 image_end) {
     checkpoint("device tree");                             // 3
 
 #ifdef TOKAY_STAGE
-    stage_boot(image, (u64)(initfs_cpio_end - initfs_cpio), &found);
+    stage_boot(image, (u64)initfs_cpio_end - (u64)initfs_cpio, &found);
     return;
 #else
     // Devices, least risky first. Each line is logged before its read.
