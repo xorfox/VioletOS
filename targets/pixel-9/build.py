@@ -103,7 +103,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           bt_bringup=False, bt_baud_rate=24576000, bt_rts=False, bt_field=None, bt_nibble=0, bt_sweep=False,
           bt_power_cycle=False, bt_sweep_const=None, bt_diag=False, bt_sweep_pair=None, bt_raw=False,
           bt_clocks=False, bt_patch=None, bt_patch_baud=2000000, bt_init_baud=115200,
-          bt_baud_sweep=False, bt_divider=None, bt_no_power_cycle=False,
+          bt_baud_sweep=False, bt_divider=None, bt_no_power_cycle=False, bt_power_sweep=False,
+          bt_sweep_minidriver=False, bt_line=False,
           wifi_bringup=False, wifi_stage=1, wifi_field=None):
     out.mkdir(parents=True, exist_ok=True)
     if usb and (qemu or stage):
@@ -283,6 +284,12 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
             flags.append("-DTOKAY_BT_CLOCKS")
         if bt_baud_sweep:
             flags.append("-DTOKAY_BT_BAUD_SWEEP")
+        if bt_power_sweep:
+            flags.append("-DTOKAY_BT_POWER_SWEEP")
+        if bt_sweep_minidriver:
+            flags.append("-DTOKAY_BT_SWEEP_MINIDRIVER")
+        if bt_line:
+            flags.append("-DTOKAY_BT_LINE")
         if bt_no_power_cycle:
             flags.append("-DTOKAY_BT_NO_POWER_CYCLE")
         if bt_divider is not None:
@@ -461,6 +468,15 @@ def main():
     p.add_argument("--bt-patch-baud", type=int, default=2000000,
                    help="the speed to switch to before the patch (default 2000000; the controller clock here is "
                         "about 40 MHz, so 3 Mbit/s is out of reach)")
+    p.add_argument("--bt-line", action="store_true",
+                   help="with --bt-bringup, power the controller and read UART18's four pins as GPIO inputs: a "
+                        "powered controller holds its transmit line high")
+    p.add_argument("--bt-sweep-minidriver", action="store_true",
+                   help="with --bt-baud-sweep, send the vendor minidriver command (0xfc2e) instead of HCI Reset: a "
+                        "controller a half-finished download left in download mode ignores Reset")
+    p.add_argument("--bt-power-sweep", action="store_true",
+                   help="with --bt-bringup, try six ways to power the controller and report the position of the "
+                        "one that answered HCI Reset (0 for none)")
     p.add_argument("--bt-no-power-cycle", action="store_true",
                    help="with --bt-bringup, do not power-cycle the controller: try each speed against the chip as "
                         "the bootloader left it, which is how a chip the stock driver left powered is reached")
@@ -532,7 +548,8 @@ def main():
           args.bt_bringup, args.bt_baud_rate, args.bt_rts, args.bt_field, args.bt_nibble, args.bt_sweep,
           args.bt_power_cycle, args.bt_sweep_const, args.bt_diag, args.bt_sweep_pair, args.bt_raw,
           args.bt_clocks, args.bt_patch, args.bt_patch_baud, args.bt_init_baud, args.bt_baud_sweep,
-          args.bt_divider, args.bt_no_power_cycle,
+          args.bt_divider, args.bt_no_power_cycle, args.bt_power_sweep, args.bt_sweep_minidriver,
+          args.bt_line,
           args.wifi_bringup, args.wifi_stage, wifi_field)
 
 

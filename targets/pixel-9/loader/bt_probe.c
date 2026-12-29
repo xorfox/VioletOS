@@ -538,6 +538,11 @@ static int bt_patch_download(void) {
 }
 #endif
 
+// The clock path would not take the writes the trial asked for. Without a code
+// of its own a sweep reports it as "no speed answered", which is a different
+// thing: the controller was never given a clock.
+#define BT_CLOCK_FAILED 9
+
 #ifndef TOKAY_BT_ATTEMPTS
 #define TOKAY_BT_ATTEMPTS 3
 #endif
@@ -581,7 +586,7 @@ static int bt_power_and_reset(unsigned attempt) {
 int tokay_bt_bringup(void) {
     bt_ticks();
     bt_saw_bytes = 0;
-    if (!bt_clocks_enable()) { out_str("bt: clock gates did not take\n"); return 0; }
+    if (!bt_clocks_enable()) { out_str("bt: clock path did not take\n"); return BT_CLOCK_FAILED; }
     out_str("bt: Broadcom controller on UART18, rate ");
     out_dec(TOKAY_BT_BAUD_RATE); out_str(" rts "); out_dec(TOKAY_BT_RTS); out_char('\n');
     if (!bt_bus_setup()) return 0;
@@ -694,6 +699,96 @@ int tokay_bt_diag(void) {
 }
 #endif
 
+#ifdef TOKAY_BT_LINE
+// Which of UART18's four pins does the controller drive? A powered controller
+// holds its transmit line at the idle level, which is high; an unpowered one
+// leaves the line low. The pins are muxed back to GPIO inputs after the power
+// sequence and read: one bit per pin, so a high bit is a line something drives.
+// UART18's four pins as GPIO inputs, one bit each.
+static unsigned bt_line_read(void) {
+    unsigned bits = 0;
+    for (unsigned pin = 0; pin < BT_UART_PINS_COUNT; pin++) {
+        uint32_t con = 0, dat = 0;
+        if (bt_read(BT_UART_PINS, &con) || bt_read(BT_UART_PINS + 4, &dat)) return 0;
+        if (bt_write(BT_UART_PINS, con & ~(0xfu << (4 * pin)))) return 0;   // function 0, input
+        bt_delay_us(10);
+        if (bt_read(BT_UART_PINS + 4, &dat)) return 0;
+        if ((dat >> pin) & 1u) bits |= 1u << pin;
+    }
+    return bits;
+}
+
+int tokay_bt_line(void) {
+    bt_ticks();
+    if (!bt_clocks_enable()) return BT_CLOCK_FAILED;
+    unsigned before = bt_line_read();
+    if (!bt_bus_setup()) return 0;
+    if (!bt_power_off() || !bt_power_on()) return 0;
+    bt_delay_us(200000);
+    unsigned after = bt_line_read();
+    out_str("bt: line before "); out_hex(before);
+    out_str(" after "); out_hex(after); out_char('\n');
+    // The low nibble is what the pins read after the power sequence, the high
+    // nibble what they read at handoff: a pin that went high is one the
+    // controller drives.
+    return (int)(after | (before << 4));
+}
+#endif
+
+#ifdef TOKAY_BT_POWER_SWEEP
+// Six ways to wake the controller, in case the one the bring-up uses is not what
+// this chip wants after the stock driver has had it. The report is the position
+// of the sequence that answered HCI Reset, or 0.
+#define BT_POWER_COUNT 6
+
+static int bt_power_sequence(unsigned which) {
+    // Every sequence starts from a clean off, except the last, which does not
+    // power the chip off at all.
+    if (which != 5) {
+        if (!bt_power_off()) return 0;
+        bt_delay_us(which == 2 ? 1000000u : 300000u);
+    }
+    if (!bt_pin_output(BT_REG_ON, 0, 0) || !bt_pin_output(BT_DEV_WAKE, 0, 0) ||
+        !bt_pin_output(BT_DBO, BT_DBO_PIN, 1) || !bt_pin_input(BT_HOST_WAKE, BT_HOST_WAKE_PIN)) return 0;
+    bt_delay_us(10);
+    if (which != 3 && !bt_dbo_pulse()) return 0;      // sequence 3 leaves the flip-flop alone
+    bt_delay_us(30000);
+    if (which == 4 && !bt_pin_output(BT_DEV_WAKE, 0, 1)) return 0;   // device wake first
+    if (!bt_pin_output(BT_REG_ON, 0, 1)) return 0;
+    if (which != 3 && !bt_dbo_pulse()) return 0;
+    if (!bt_pin_output(BT_DEV_WAKE, 0, 1)) return 0;
+    // The chip's own boot time is what the settle is for: 100 ms is what the
+    // bring-up uses, and 500 ms and a second are the two longer tries.
+    bt_delay_us(which == 1 ? 500000u : (which == 2 ? 1000000u : 100000u));
+    return 1;
+}
+
+int tokay_bt_power_sweep(void) {
+    bt_ticks();
+    out_str("bt: sweeping "); out_dec(BT_POWER_COUNT); out_str(" power sequences\n");
+    if (!bt_clocks_enable()) return BT_CLOCK_FAILED;
+    if (!bt_bus_setup()) return 0;
+    for (unsigned i = 0; i < BT_POWER_COUNT; i++) {
+        if (!bt_power_sequence(i)) return 0;
+        if (!bt_uart_configure(TOKAY_BT_BAUD_RATE, 0)) return 0;
+        bt_uart_flush();
+        bt_uart_drain(100000);
+        bt_saw_bytes = 0;
+        bt_delay_us(1000);
+        int status = bt_hci_reset(200000u);
+        out_str("bt: power "); out_dec(i + 1);
+        out_str(" reset status "); out_dec(status < 0 ? 999 : (uint64_t)status);
+        out_str(" bytes "); out_dec(bt_saw_bytes ? 1 : 0); out_char('\n');
+        if (status == 0) {
+            out_str("bt: the controller answered after sequence "); out_dec(i + 1); out_char('\n');
+            return (int)(i + 1);
+        }
+    }
+    out_str("bt: no power sequence answered\n");
+    return 0;
+}
+#endif
+
 #ifdef TOKAY_BT_BAUD_SWEEP
 // The speeds a controller may have been left at. A chip that a failed baud
 // switch, or the stock driver, left running keeps that speed until its power is
@@ -710,7 +805,7 @@ static const uint32_t bt_baud_list[] = {
 int tokay_bt_baud_sweep(void) {
     bt_ticks();
     out_str("bt: sweeping "); out_dec(BT_BAUD_COUNT); out_str(" speeds\n");
-    if (!bt_clocks_enable()) return 0;
+    if (!bt_clocks_enable()) return BT_CLOCK_FAILED;
     if (!bt_bus_setup()) return 0;
     for (unsigned i = 0; i < BT_BAUD_COUNT; i++) {
 #ifndef TOKAY_BT_NO_POWER_CYCLE
@@ -724,7 +819,13 @@ int tokay_bt_baud_sweep(void) {
         bt_uart_drain(100000);
         bt_saw_bytes = 0;
         bt_delay_us(1000);
+#ifdef TOKAY_BT_SWEEP_MINIDRIVER
+        uint8_t reply[16];
+        uint8_t length = 0;
+        int status = bt_hci_call(0xfc2e, reply, sizeof reply, &length, 200000u);
+#else
         int status = bt_hci_reset(200000u);
+#endif
         out_str("bt: baud "); out_dec(bt_baud_list[i]);
         out_str(" reset status "); out_dec(status < 0 ? 999 : (uint64_t)status);
         out_str(" bytes "); out_dec(bt_saw_bytes ? 1 : 0); out_char('\n');
@@ -772,7 +873,7 @@ int tokay_bt_clocks(void) {
 int tokay_bt_raw(void) {
     uint8_t first = 0, discard;
     bt_ticks();
-    if (!bt_clocks_enable()) return 0;
+    if (!bt_clocks_enable()) return BT_CLOCK_FAILED;
     if (!bt_bus_setup()) return 0;
     if (!bt_power_off() || !bt_power_on()) return 0;
     bt_delay_us(30000);
@@ -795,7 +896,7 @@ int tokay_bt_raw(void) {
 // for the first rate, 2 for the second and 0 when neither answered.
 int tokay_bt_sweep_pair(void) {
     bt_ticks();
-    if (!bt_clocks_enable()) return 0;
+    if (!bt_clocks_enable()) return BT_CLOCK_FAILED;
     if (!bt_bus_setup()) return 0;
     for (unsigned k = 0; k < 4; k++) {
         unsigned rate_index = 2 * TOKAY_BT_SWEEP_PAIR + (k / 2), table = k & 1;
@@ -828,7 +929,7 @@ int tokay_bt_sweep_pair(void) {
 int tokay_bt_sweep(void) {
     bt_ticks();
     out_str("bt: sweeping "); out_dec(BT_SWEEP_COUNT); out_str(" clock rates\n");
-    if (!bt_clocks_enable()) return 0;
+    if (!bt_clocks_enable()) return BT_CLOCK_FAILED;
     if (!bt_bus_setup()) return 0;
     for (unsigned i = 0; i < BT_SWEEP_ATTEMPTS; i++) {
         unsigned rate_index = i / 2, table = i & 1;

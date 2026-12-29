@@ -258,12 +258,22 @@ does reach the Mac and a zero is a real zero.
   which is what makes a speed sweep mean anything.
 - **The controller answered until the baud switch, and not since.** The one
   patch trial that reached the download reported 4 in the patch path: the chip
-  id answered and `0xfc18` did not. Since then no power sequence, no clock rate
-  (twelve), no speed (ten, from 115200 to 4 Mbit/s with the divider forced to a
-  known 100 MHz) and no chip left as the bootloader had it gets a reply, while
-  the bus diagnostic still reads all eight bits set. Android's own stack has the
-  adapter up with an address, so the controller is alive; what is missing is the
-  reset that puts it back at 115200.
+  id answered and `0xfc18` did not. Since then nothing gets a reply, and each
+  attempt rules out one more thing:
+  - twelve clock rates at 115200, and ten speeds from 115200 to 4 Mbit/s with
+    the divider forced to a known 100 MHz (the clock path takes its writes, and
+    a path that would not now reports 9 rather than a silent controller);
+  - the vendor minidriver command at all ten speeds, in case a half-finished
+    download left the chip in download mode;
+  - six power sequences, including a five-hundred millisecond and a one-second
+    settle, no flip-flop pulses at all, device wake first, and no power-off;
+  - the chip exactly as the bootloader left it, with no power sequence.
+
+  The bus diagnostic still reads all eight bits set, and reading UART18's four
+  pins as inputs gives the same two high lines before and after a power cycle.
+  Android's own stack brings the adapter up in 1.5 s with an address, so the
+  controller is alive; what is missing is whatever the stock driver does that
+  these do not.
 
 ## What remains outside this milestone
 
