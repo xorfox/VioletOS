@@ -212,4 +212,34 @@ static uint32_t ufs_nexus_xfer(uint32_t type, unsigned slot, int scsi) {
     return scsi ? type | (1u << slot) : type & ~(1u << slot);
 }
 
+// Whether the bootloader's own last command may be sent again by a read-only
+// probe: a NOP OUT, or a SCSI command that moves no data and whose operation
+// code only reads or flushes what is already there. Everything else, including
+// every write, format, erase, unmap and start/stop command, is refused.
+static int ufs_replay_safe(uint8_t transaction, uint8_t opcode, uint32_t expected_bytes) {
+    if (expected_bytes)
+        return 0;
+    if (transaction == UFS_UPIU_NOP_OUT)
+        return 1;
+    if (transaction != UFS_UPIU_COMMAND)
+        return 0;
+    switch (opcode) {
+    case 0x00: // TEST UNIT READY
+    case 0x03: // REQUEST SENSE
+    case 0x12: // INQUIRY
+    case 0x1a: // MODE SENSE(6)
+    case 0x25: // READ CAPACITY(10)
+    case 0x28: // READ(10)
+    case 0x35: // SYNCHRONIZE CACHE(10)
+    case 0x5a: // MODE SENSE(10)
+    case 0x88: // READ(16)
+    case 0x91: // SYNCHRONIZE CACHE(16)
+    case 0x9e: // READ CAPACITY(16)
+    case 0xa0: // REPORT LUNS
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 #endif

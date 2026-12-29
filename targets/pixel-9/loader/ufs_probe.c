@@ -431,22 +431,35 @@ static void ufs_restart_lists(void) {
 static int ufs_ladder(void) {
     static const uint8_t unit_ready[16] = {0};
     static const uint8_t inquiry[16] = {0x12, 0, 0, 0, 36};
-    struct ufs_attempt a = {.name = "A replay-abl", .slot = 0, .abl_request = 1, .nexus = -1};
-    struct ufs_result r = ufs_send(&a);
-    int a_done = r.completed;
+    // A and B send the bootloader's own last command again, so it is only
+    // replayed when its UPIU is a NOP or a SCSI command that reads or flushes.
+    uint32_t abl_expected = (uint32_t)ufs_abl_upiu[12] << 24 | (uint32_t)ufs_abl_upiu[13] << 16 |
+                            (uint32_t)ufs_abl_upiu[14] << 8 | ufs_abl_upiu[15];
+    int replayable = ufs_replay_safe(ufs_abl_upiu[0], ufs_abl_upiu[16], abl_expected);
+    out_str("ufs: ABL command: transaction "); out_hex(ufs_abl_upiu[0]);
+    out_str(" opcode "); out_hex(ufs_abl_upiu[16]);
+    out_str(" expected bytes "); out_dec(abl_expected);
+    out_str(replayable ? ", replayable\n" : ", not replayed: not a read-only command\n");
+    int a_done = 0, b_done = 0;
+    if (replayable) {
+        // A: the request itself, re-armed in its own slot, nothing else touched.
+        struct ufs_attempt a = {.name = "A replay-abl", .slot = 0, .abl_request = 1, .nexus = -1};
+        struct ufs_result r = ufs_send(&a);
+        a_done = r.completed;
 
-    // B: the same request with the one register write the stock driver makes
-    // for a SCSI command, its slot's nexus bit.
-    unsigned b_slot = 0;
-    int b_abl = 1;
-    if (!ufs_release_slot(0)) {
-        b_slot = 1;
-        b_abl = 2;
-        out_str("ufs: slot 0 stayed busy, B uses slot 1\n");
+        // B: the same request with the one register write the stock driver
+        // makes for a SCSI command, its slot's nexus bit.
+        unsigned b_slot = 0;
+        int b_abl = 1;
+        if (!ufs_release_slot(0)) {
+            b_slot = 1;
+            b_abl = 2;
+            out_str("ufs: slot 0 stayed busy, B uses slot 1\n");
+        }
+        struct ufs_attempt b = {.name = "B replay-nexus-set", .slot = b_slot, .abl_request = b_abl, .nexus = 1};
+        r = ufs_send(&b);
+        b_done = r.completed;
     }
-    struct ufs_attempt b = {.name = "B replay-nexus-set", .slot = b_slot, .abl_request = b_abl, .nexus = 1};
-    r = ufs_send(&b);
-    int b_done = r.completed;
 
     // Environment, once the two pure steps are over: acknowledge the latched
     // UIC errors, restore IO coherency if the bootloader left it off, and
@@ -462,21 +475,19 @@ static int ufs_ladder(void) {
     ufs_report_link();
 
     // C: neither pure step completed, so add the stock driver's own settings
-    // one group at a time and replay the request after each.
+    // one group at a time and send a command of our own after each.
+    int c1 = 0, c2 = 0, c3 = 0;
     if (!a_done && !b_done) {
-        unsigned slot = 2;
         ufs_apply_clocks();
-        struct ufs_attempt c1 = {.name = "C1 replay+clocks", .slot = slot++, .abl_request = 2, .nexus = 1};
-        r = ufs_send(&c1);
-        ufs_apply_host_config();
-        struct ufs_attempt c2 = {.name = "C2 replay+host-config", .slot = slot++, .abl_request = 2, .nexus = 1};
-        r = ufs_send(&c2);
-        ufs_restart_lists();
-        struct ufs_attempt c3 = {.name = "C3 replay+lists-restarted", .slot = slot++, .abl_request = 2, .nexus = 1};
-        r = ufs_send(&c3);
-        out_str("ufs: C steps completed "); out_dec(r.completed);
-        out_str(", last ocs "); out_hex(r.ocs);
-        out_char('\n');
+        c1 = ufs_try("C1 unit-ready compact dwords nexus-set, clocks", unit_ready, 0, 1, 0, 1, 0);
+        if (!c1) {
+            ufs_apply_host_config();
+            c2 = ufs_try("C2 unit-ready compact dwords nexus-set, host config", unit_ready, 0, 1, 0, 1, 0);
+        }
+        if (!c1 && !c2) {
+            ufs_restart_lists();
+            c3 = ufs_try("C3 unit-ready compact dwords nexus-set, lists restarted", unit_ready, 0, 1, 0, 1, 0);
+        }
     }
 
     // D: the requests the storage driver actually needs, each in a fresh slot.
@@ -495,6 +506,9 @@ static int ufs_ladder(void) {
              ufs_try("D8 inquiry compact dwords nexus-set, data in the UCD", inquiry, 36, 1, 0, 1, 2048);
     out_str("ufs: ladder A "); out_dec(a_done);
     out_str(" B "); out_dec(b_done);
+    out_str(" C1 "); out_dec(c1);
+    out_str(" C2 "); out_dec(c2);
+    out_str(" C3 "); out_dec(c3);
     out_str(" D1 "); out_dec(d1);
     out_str(" D2 "); out_dec(d2);
     out_str(" D3 "); out_dec(d3);

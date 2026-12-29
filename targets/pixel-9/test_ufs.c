@@ -180,6 +180,18 @@ static void test_request(void) {
     CHECK(ufs_nexus_xfer(0xffffffff, 5, 0) == 0xffffffdf);
     CHECK(ufs_nexus_xfer(0x00000000, 31, 1) == 0x80000000);
     CHECK(ufs_nexus_xfer(0xfffffffe, 32, 1) == 0xfffffffe);
+
+    // Only a NOP or a no-data SCSI command that reads or flushes is replayed.
+    CHECK(ufs_replay_safe(UFS_UPIU_NOP_OUT, 0, 0));
+    CHECK(ufs_replay_safe(UFS_UPIU_COMMAND, 0x00, 0)); // TEST UNIT READY
+    CHECK(ufs_replay_safe(UFS_UPIU_COMMAND, 0x28, 0)); // READ(10) without data
+    CHECK(ufs_replay_safe(UFS_UPIU_COMMAND, 0x35, 0)); // SYNCHRONIZE CACHE(10)
+    CHECK(!ufs_replay_safe(UFS_UPIU_COMMAND, 0x2a, 0)); // WRITE(10)
+    CHECK(!ufs_replay_safe(UFS_UPIU_COMMAND, 0x04, 0)); // FORMAT UNIT
+    CHECK(!ufs_replay_safe(UFS_UPIU_COMMAND, 0x1b, 0)); // START STOP UNIT
+    CHECK(!ufs_replay_safe(UFS_UPIU_COMMAND, 0x42, 0)); // UNMAP
+    CHECK(!ufs_replay_safe(UFS_UPIU_COMMAND, 0x28, 4096)); // a request that moves data
+    CHECK(!ufs_replay_safe(UFS_UPIU_RESPONSE, 0x00, 0)); // not a request at all
 }
 
 int main(void) {

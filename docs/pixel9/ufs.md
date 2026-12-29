@@ -16,7 +16,7 @@ format, discard, or partition-metadata write was issued.
   Android `BCAB` and AVB `\0AB0` A/B record decoders.
 - `targets/pixel-9/loader/ufs_req.h` builds the transfer request descriptor, the
   command UPIU, the Exynos per-slot nexus mask and the response check with no
-  hardware access.
+  hardware access, and decides which bootloader commands may be replayed.
 - `targets/pixel-9/test_ufs.c` passes: descriptors in both unit systems, UPIUs,
   the nexus mask, GPT, CRCs, partition names, `BCAB` and AVB A/B metadata. It is
   registered in `tools/run_unit_tests.py` as `tokay_ufs`.
@@ -109,7 +109,7 @@ clear register freed it; otherwise the ladder moves to a fresh slot.
 | --- | --- | --- |
 | A | ABL's own last request, re-armed in slot 0 | nothing; only DW2 is preset to `0x0f` |
 | B | the same request | its slot's nexus bit, as the stock driver does for a SCSI command |
-| C1 | ABL's request in a fresh slot | the stock clock settings |
+| C1 | TEST UNIT READY, ABL's compact layout, dwords | the stock clock settings |
 | C2 | the same | plus the stock host configuration |
 | C3 | the same | plus interrupts, aggregation off, both list bases, lists restarted |
 | D1 | TEST UNIT READY, ABL's compact layout, dwords | its slot's nexus bit |
@@ -121,8 +121,11 @@ clear register freed it; otherwise the ladder moves to a fresh slot.
 | D7 | NOP OUT, ABL's compact layout, dwords | its slot's nexus bit cleared |
 | D8 | INQUIRY, ABL's compact layout, dwords, data inside the UCD | its slot's nexus bit |
 
-C runs only when neither A nor B completed. D5 runs only when D4 did not, D6
-only when neither did, D8 only when none of D4 to D6 did. After A and B the
+A and B send the bootloader's own last command again, and only when its UPIU is
+a NOP OUT or a SCSI command that moves no data and only reads or flushes
+(`ufs_replay_safe`); anything else is logged and skipped. C runs only when
+neither A nor B completed, and stops at its first success. D5 runs only when D4
+did not, D6 only when neither did, D8 only when none of D4 to D6 did. After A and B the
 probe acknowledges the latched UIC error codes, restores IO coherency if the
 bootloader left it off, and reads the link's power mode. When an INQUIRY step
 completes, the read-only chain repeats that step's layout, unit, nexus bit and
@@ -135,6 +138,9 @@ and `bootloader_control` records.
   earlier timeouts came from what the probe changed. B then says whether the
   stock driver's nexus bit is also accepted.
 - **A fails, B completes.** The nexus bit is what the earlier trials got wrong.
+- **A and B are skipped.** The log names the transaction code, operation code
+  and expected length of the bootloader's last command. It is not one a
+  read-only probe may send again.
 - **A and B fail, a C step completes.** That step's settings are what the
   handoff was missing.
 - **Only D1 to D3 complete.** The transfer engine works and the data path does
@@ -152,7 +158,7 @@ and `bootloader_control` records.
     fastboot boot build/sel4/tokay-ufs-probe/boot.img
 
 The image built on December 28, 2026 has sha256
-`1afeb39605837c8cc879306de1a1d11e1c9fcfba182ea3574f76b862a847e69c`. Each
+`2e86c17dcc7a51bb09a5d2dafa390384a9361cc885ed1f57b71e021ed05f6ed9`. Each
 request waits half a second, so a ladder in which nothing completes takes about
 eight seconds. The log goes to the panel, to ramoops and to the UART if the
 bootloader left it enabled; `python3 tools/tokay_log.py extract tokay-probe.zip`
