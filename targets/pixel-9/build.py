@@ -96,7 +96,7 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           touch_probe_expect_timeout=False, touch_probe_enable_qch=False, touch_probe_enable_gates=False,
           touch_probe_mux_osc=False, touch_probe_config_spi=False, touch_probe_reset_gpio=False,
           touch_probe_read_rails=False, touch_probe_enable_rails=False,
-          radio_probe=False, radio_probe_pcie=False):
+          radio_probe=False, radio_probe_pcie=False, radio_report=None, report_base=20, report_const=None):
     out.mkdir(parents=True, exist_ok=True)
     if usb and (qemu or stage):
         sys.exit("pixel-9: --usb currently supports only the on-handset probe")
@@ -106,6 +106,12 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         sys.exit("pixel-9: --radio-probe is a standalone on-handset read-only probe")
     if radio_probe_pcie and not radio_probe:
         sys.exit("pixel-9: --radio-probe-pcie requires --radio-probe")
+    if radio_report and not radio_probe:
+        sys.exit("pixel-9: --radio-report requires --radio-probe")
+    if radio_report and radio_probe_pcie:
+        sys.exit("pixel-9: --radio-report is a single register read; drop --radio-probe-pcie")
+    if report_const is not None and radio_report:
+        sys.exit("pixel-9: --report-const and --radio-report are alternatives")
     if display_probe and (qemu or stage or usb):
         sys.exit("pixel-9: --display-probe is a standalone on-handset probe")
     if touch_probe and (qemu or stage or usb):
@@ -187,6 +193,21 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         flags.append("-DTOKAY_RADIO_PROBE")
     if radio_probe_pcie:
         flags.append("-DTOKAY_RADIO_PCIE")
+    if radio_report:
+        address, shift, bits = radio_report
+        flags += [
+            "-DTOKAY_RADIO_REPORT",
+            f"-DTOKAY_REPORT_ADDR={address:#x}ul",
+            f"-DTOKAY_REPORT_SHIFT={shift}",
+            f"-DTOKAY_REPORT_BITS={bits}",
+            f"-DTOKAY_REPORT_BASE={report_base}",
+        ]
+    if report_const is not None:
+        flags += [
+            "-DTOKAY_RADIO_REPORT",
+            f"-DTOKAY_REPORT_CONST={report_const}",
+            f"-DTOKAY_REPORT_BASE={report_base}",
+        ]
     if display_probe:
         flags.append("-DTOKAY_DISPLAY_PROBE")
     if touch_probe:
@@ -284,6 +305,9 @@ def main():
     p.add_argument("--ufs-probe", action="store_true", help="read UFS host state, GPT and Android A/B metadata without writing storage")
     p.add_argument("--radio-probe", action="store_true", help="read the Wi-Fi and Bluetooth handoff state: pins, PMU, sysreg, S2MPU and the Bluetooth UART")
     p.add_argument("--radio-probe-pcie", action="store_true", help="with --radio-probe, also read the PCIe channel 1 root complex's own registers, which may be unclocked")
+    p.add_argument("--radio-report", metavar="ADDR:SHIFT:BITS", help="with --radio-probe, read one register and report BITS of it from SHIFT through the length of the hold: the bootloader rewrites the ramoops console, so this is how a value reaches the Mac")
+    p.add_argument("--report-base", type=int, default=20, help="seconds held before the reported value is added (default 20)")
+    p.add_argument("--report-const", type=int, help="with --radio-probe, report this constant instead of reading a register: a calibration trial for the Mac's timing")
     p.add_argument("--display-probe", action="store_true", help="paint into the bootloader's existing DPP framebuffer")
     p.add_argument("--touch-probe", action="store_true", help="send Synaptics IDENTIFY over SPI20 without reset or clock changes")
     p.add_argument("--handoff-only", action="store_true", help="with --touch-probe, check GIC/timer handoff state instead of SPI")
@@ -300,6 +324,15 @@ def main():
     p.add_argument("--touch-probe-read-rails", action="store_true", help="with --touch-probe, read LDO4/LDO25 through ACPM without changing them")
     p.add_argument("--touch-probe-enable-rails", action="store_true", help="with --touch-probe, enable LDO4/LDO25 through ACPM after reading them")
     args = p.parse_args()
+    report = None
+    if args.radio_report:
+        try:
+            address, shift, bits = args.radio_report.split(":")
+            report = (int(address, 16), int(shift), int(bits))
+        except ValueError:
+            sys.exit("pixel-9: --radio-report takes ADDR:SHIFT:BITS, for example 0x155d0004:2:2")
+        if not 1 <= report[2] <= 32 or not 0 <= report[1] < 32:
+            sys.exit("pixel-9: --radio-report needs 1..32 bits and a shift below 32")
     build(args.out.resolve(), args.hold_sec, args.qemu, args.stop_after, args.entry_hold,
           args.stage, args.kernel, args.root, args.initfs, args.console,
           args.fastboot_reset, args.fastboot_log, args.usb, args.display_probe, args.touch_probe, args.handoff_only,
@@ -307,7 +340,7 @@ def main():
           args.touch_probe_expect_timeout, args.touch_probe_enable_qch, args.touch_probe_enable_gates, args.touch_probe_mux_osc,
           args.touch_probe_config_spi, args.touch_probe_reset_gpio,
           args.touch_probe_read_rails, args.touch_probe_enable_rails,
-          args.radio_probe, args.radio_probe_pcie)
+          args.radio_probe, args.radio_probe_pcie, report, args.report_base, args.report_const)
 
 
 if __name__ == "__main__":

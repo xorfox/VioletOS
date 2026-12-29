@@ -507,12 +507,29 @@ void loader_main(u64 image, u64 image_end) {
 #endif
 #ifdef TOKAY_RADIO_PROBE
     display_stage(0x7b4bc4);
+#ifdef TOKAY_RADIO_REPORT
+    // A single register, reported through the length of the hold.
+    int radio_report = tokay_radio_report();
+    u32 radio_hold = (u32)TOKAY_REPORT_BASE + (radio_report > 0 ? (u32)radio_report : 0u);
+    out_str("report: holding "); out_dec(radio_hold); out_str(" s for value ");
+    out_dec(radio_report < 0 ? 0 : (u64)radio_report); out_char('\n');
+    out_str("\n=== end ===\n");
+    flush_logs();
+    hold(radio_hold);
+#else
     int radio_ok = tokay_radio_probe();
     out_str("radio: probe result "); out_dec(radio_ok);
     out_str("\n=== end ===\n");
     flush_logs();
     hold(TOKAY_HOLD_SEC);
+#endif
+#ifdef TOKAY_FASTBOOT_RESET
+    // Back to Fastboot, so the Mac sees the phone return within seconds and
+    // the next trial can start at once.
+    reset_now();
+#else
     watchdog_reset();
+#endif
 #endif
     // Devices, least risky first. Each line is logged before its read.
 #ifdef TOKAY_QEMU

@@ -114,6 +114,43 @@ Handset: retail Pixel 9 (`tokay`), build `CP4A.261205.008.B2`, bootloader `ripcu
 - The final RAM-validation image is `build/sel4/tokay-pixel9-final84/boot.img`, SHA-256 `52ecb93c9b8c695e4ec2c527becce8b8ec9245f85bf69cd0b9a7cf41c88d6ea1`. All **377 host tests pass**, the complete capability verification passes, and staged QEMU passes with Home ready/shown, **25,664** sampled nonblack pixels, exact 1.5x source pixels and 24 black bottom rows.
 - That exact image was then written to `boot_a`, the verified flags-3 image was written to `vbmeta_a`, and slot A was selected. The installed system reached VioletOS Home from storage; the owner confirmed physical Touch and apps work. No slot-B partition was written. This supersedes the earlier RAM-only and failed-installation entries above.
 
+## December 28, 2026: what a RAM trial can report, and what wedges the bootloader
+
+- The radio probe ran on the handset: `fastboot boot` of the image with SHA-256
+  `c65852ea82aefa9a4ff5ad64ad31bfa8edce44d0bcfb7316ae8ab3590d9bd6c1` (a
+  60-second hold), and the phone was off the bus for about 135 seconds before
+  coming back as stock Android on slot `b` with boot reason
+  `watchdog,apc,early`. **Its log was not retrievable.** The bootloader's own
+  log fills the ramoops console zone on every boot, so Android's pstore sees
+  only stock firmware messages: the bugreport's `LAST KMSG
+  (/sys/fs/pstore/console-ramoops-0)` section holds the bootloader's log, and
+  `pstore` itself reports `unable to get a real pram`. That settles the
+  question the earlier entries left open: **a probe's log cannot come back
+  through pstore on this phone.** The panel and the APC UART remain the only
+  ways to read a probe's output, and this handset has no serial adapter.
+- `fastboot oem screencap` exists and answers `OKAY` with no data, with or
+  without arguments. `fastboot oem ramdump` exists with the modes
+  `enable|storage|usb`; `enable` answers `OKAY`, and the earlier USB-mode
+  attempt still did not engage. `fastboot oem dmesg` prints only the current
+  bootloader session. There is no `oem` command that reads memory:
+  `read_mem`, `memdump`, `dump`, `read`, `devmem` and their variants all answer
+  `Invalid oem command`.
+- **`fastboot fetch` on a name the bootloader does not list wedges it.**
+  `fastboot fetch screencap out.bin` was accepted, transferred nothing and hung;
+  after the host gave up, the bootloader kept enumerating (`fastboot devices`
+  still listed it, and USB control transfers still worked) but stopped reading
+  commands: `getvar`, `oem dmesg` and `reboot` produce no reply, and a raw
+  libusb client
+  ([fastboot_raw.c](../../targets/pixel-9/fastboot_raw.c)) shows the bulk OUT
+  endpoint timing out on every write. Clearing endpoint halts and a USB device
+  reset do not help; a power hold of about 30 seconds does. Do not run
+  `fastboot fetch` on anything the bootloader does not list.
+- The consequence for the radio work: the probe gained a channel that does not
+  need the log. `--radio-report ADDR:SHIFT:BITS` reads one register and holds
+  for `--report-base` plus the value, and
+  [radio_trial.py](../../targets/pixel-9/radio_trial.py) measures how long the
+  phone stays off the bus, which is how a value reaches the Mac.
+
 ## What remains outside this milestone
 
 - Secondary CPU startup is not implemented; the Pixel image runs on one core. Storage, Wi-Fi, cellular, audio, camera, fingerprint, power management and USB diagnostics remain drivers to port, not claims of a complete daily-phone feature set.

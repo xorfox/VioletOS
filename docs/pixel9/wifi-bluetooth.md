@@ -189,18 +189,44 @@ that block unclocked, and a read that hangs the bus cannot be survived, so the
 flag is off by default and every such read is announced in the log before it
 happens. The safe variant is the one to run first.
 
-The image ends in the same watchdog reset as the UFS probe, so read the log
-back the way that probe's log is read: the panel console during the trial, the
-APC UART if a USB-Cereal adapter is attached, or the pstore wrapper described in
-[findings](findings.md).
+### Reading a value back
+
+The image ends in the same watchdog reset as the UFS probe, and **its log
+cannot be read back from the Mac**: the bootloader rewrites the ramoops console
+zone on every boot, so Android's pstore holds the bootloader's log and not the
+probe's, and this handset has no serial adapter ([findings](findings.md),
+December 28). The panel still shows the log during the hold.
+
+So the probe also has a channel that needs no log. `--radio-report
+ADDR:SHIFT:BITS` reads one register and holds for `--report-base` plus the
+value in that field; `--report-const N` reports a constant without touching
+hardware, which calibrates the reset and bootloader time around the hold.
+[radio_trial.py](../../targets/pixel-9/radio_trial.py) boots the image and
+measures how long the phone stays off the bus:
+
+```sh
+python3 targets/pixel-9/build.py --radio-probe --report-const 0 --fastboot-reset --out build/sel4/tokay-cal0
+python3 targets/pixel-9/build.py --radio-probe --report-const 20 --fastboot-reset --out build/sel4/tokay-cal20
+python3 targets/pixel-9/radio_trial.py build/sel4/tokay-cal0/boot.img
+python3 targets/pixel-9/radio_trial.py build/sel4/tokay-cal20/boot.img
+```
+
+The two calibration trials give the fixed overhead and confirm the step; from
+then on `--overhead` turns a measured absence into the reported value. With
+`--fastboot-reset` the image writes reboot mode `0xfc` and resets with PSCI, so
+the phone should return to Fastboot within seconds instead of booting Android;
+whether that works on this handset is the first thing a calibration pair shows.
+`radio_trial.py --selftest` checks the measurement and decoding against a
+simulated phone.
 
 Host tests, both registered in `tools/run_unit_tests.py`:
 [test_radio_probe.c](../../targets/pixel-9/test_radio_probe.c) checks the pin
 table against the block and bank index it was derived from, every decoder and
 the address constants; [test_radio_probe_run.c](../../targets/pixel-9/test_radio_probe_run.c)
 runs the probe's own body against a fake register file, with and without the
-PCIe registers, and checks what it reads — including that it never reads the
-UART's transmit or receive register — and what it says about it.
+PCIe registers and in report mode, and checks what it reads — including that it
+never reads the UART's transmit or receive register — and what it says about
+it.
 
 ## Firmware (package 7.2)
 

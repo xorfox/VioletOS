@@ -1678,6 +1678,7 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
         ("tokay_radio_probe", ["targets/pixel-9/test_radio_probe.c"], "build/tests/tokay-radio-probe", [*wlan_c_flags, "-Werror"]),
         ("tokay_radio_probe_run", ["targets/pixel-9/test_radio_probe_run.c"], "build/tests/tokay-radio-probe-run", [*wlan_c_flags, "-Werror"]),
         ("tokay_radio_probe_run_pcie", ["targets/pixel-9/test_radio_probe_run.c"], "build/tests/tokay-radio-probe-run-pcie", [*wlan_c_flags, "-Werror", "-DTOKAY_RADIO_PCIE"]),
+        ("tokay_radio_probe_report", ["targets/pixel-9/test_radio_probe_run.c"], "build/tests/tokay-radio-probe-report", [*wlan_c_flags, "-Werror", "-DTOKAY_RADIO_REPORT", "-DTOKAY_REPORT_ADDR=0x155d0004ul", "-DTOKAY_REPORT_SHIFT=2", "-DTOKAY_REPORT_BITS=2", "-DTOKAY_REPORT_BASE=20"]),
         ("tokay_display", ["targets/pixel-9/test_display.c"], "build/tests/tokay-display", [*wlan_c_flags, "-Werror"]),
         ("fogona_scan_timing", ["targets/moto-g-play-2024/wlan/test_scan_timing.c"], "build/tests/fogona-scan-timing", wlan_c_flags),
         ("fogona_scan_request", ["targets/moto-g-play-2024/wlan/test_scan_request.c"], "build/tests/fogona-scan-request", wlan_c_flags),

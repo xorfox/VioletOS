@@ -162,3 +162,34 @@ int tokay_radio_probe(void) {
     out_str("radio: probe complete; no pin, link or controller was changed\n");
     return 1;
 }
+
+#ifdef TOKAY_RADIO_REPORT
+// One register, reported through the length of the trial. The bootloader
+// rewrites the ramoops console on every boot and this phone has no serial
+// adapter, so the log cannot be read back; the Mac measures how long the phone
+// stays off the bus instead, and the hold carries the value:
+//   hold = TOKAY_REPORT_BASE + value seconds.
+// A read that faults reports -1, which the caller holds as the base alone.
+// TOKAY_REPORT_CONST reports a constant without touching hardware, which is
+// how the Mac calibrates the reset and bootloader time around the hold.
+int tokay_radio_report(void) {
+#ifdef TOKAY_REPORT_CONST
+    out_str("report: constant "); out_dec(TOKAY_REPORT_CONST); out_char('\n');
+    return (int)TOKAY_REPORT_CONST;
+#else
+    uint32_t word = 0;
+    out_str("report: address "); out_hex(TOKAY_REPORT_ADDR);
+    out_str(" shift "); out_dec(TOKAY_REPORT_SHIFT);
+    out_str(" bits "); out_dec(TOKAY_REPORT_BITS); out_char('\n');
+    if (probe_read32(TOKAY_REPORT_ADDR, &word)) {
+        out_str("report: read FAULT, ESR "); out_hex(probe_esr); out_char('\n');
+        return -1;
+    }
+    uint32_t value = TOKAY_REPORT_BITS >= 32 ? word :
+                     (word >> TOKAY_REPORT_SHIFT) & ((1u << TOKAY_REPORT_BITS) - 1u);
+    out_str("report: word "); out_hex(word);
+    out_str(" value "); out_dec(value); out_char('\n');
+    return (int)value;
+#endif
+}
+#endif

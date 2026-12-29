@@ -169,6 +169,37 @@ static void test_link_state(void) {
 }
 #endif
 
+#ifdef TOKAY_RADIO_REPORT
+// The report read is what carries a value to the Mac when the log cannot be
+// read back: the caller turns the returned value into the length of the hold.
+static void test_report(void) {
+    static const struct fake_word device[] = {
+        {TOKAY_REPORT_ADDR, 0x12345678u},
+    };
+    fake = device;
+    fake_count = sizeof device / sizeof device[0];
+    read_count = 0;
+    dump_calls = 0;
+    text_len = 0;
+    text[0] = 0;
+    uint32_t expected = TOKAY_REPORT_BITS >= 32 ? 0x12345678u :
+                        (0x12345678u >> TOKAY_REPORT_SHIFT) & ((1u << TOKAY_REPORT_BITS) - 1u);
+    CHECK(tokay_radio_report() == (int)expected);
+    CHECK(has("report: word 0x12345678"));
+    CHECK(has("value "));
+    CHECK(read_at(TOKAY_REPORT_ADDR));
+    CHECK(read_count == 1); // one read, nothing else: the trial stays short
+
+    // A register that faults reports -1, which the caller holds as the base.
+    fake = NULL;
+    fake_count = 0;
+    text_len = 0;
+    text[0] = 0;
+    CHECK(tokay_radio_report() == -1);
+    CHECK(has("report: read FAULT"));
+}
+#endif
+
 int main(void) {
     test_handoff_report();
     test_reads_only_what_it_should();
@@ -176,6 +207,9 @@ int main(void) {
     test_unclocked_uart();
 #ifdef TOKAY_RADIO_PCIE
     test_link_state();
+#endif
+#ifdef TOKAY_RADIO_REPORT
+    test_report();
 #endif
     if (failures) {
         printf("%d radio probe run check(s) failed\n", failures);

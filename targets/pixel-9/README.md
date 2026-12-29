@@ -11,6 +11,7 @@ python3 targets/pixel-9/build.py            # build/sel4/tokay/boot.img, for the
 python3 targets/pixel-9/build.py --qemu     # build/sel4/tokay/Image-qemu, for the smoke run
 python3 targets/pixel-9/build.py --usb --hold-sec 60 --out build/sel4/tokay-usb
 python3 targets/pixel-9/build.py --radio-probe --hold-sec 30 --out build/sel4/tokay-radio
+python3 targets/pixel-9/build.py --radio-probe --radio-report 0x155d0004:0:8 --fastboot-reset --out build/sel4/tokay-ucon
 ```
 
 The build refuses an image that carries relocations, since the bootloader chooses the load address. The boot image is padded to the 64 MiB partition size and ends in an unsigned verified-boot footer: without one the bootloader returns to Fastboot without running the kernel, even unlocked.
@@ -67,7 +68,7 @@ In order, logging each step before it happens:
 
 By default it writes to three places only: the ramoops console zone, the UART transmitter if the bootloader left it enabled, and a framebuffer the device tree describes. The experimental `--usb` variant additionally resets and configures the generic DWC3 device core; it does not implement Samsung PHY or S2MPU setup. The standalone `--display-probe` variant instead follows the caiman-xnu handoff: read DPP0's live framebuffer at `0x19900040`, paint an uncompressed 1080 × 2424 banner, then unmask DECON0's trigger with `0x3061`. That sequence produced a confirmed purple banner on the Pixel; earlier DPP5-only attempts did not work. The standalone `--ufs-probe` variant reuses the bootloader's own UFS transfer list and command descriptor, replays its last transfer request, then adds one stock-driver setting at a time until a read-only INQUIRY completes; it never writes storage and never resets the host or the device. [docs/pixel9/ufs.md](../../docs/pixel9/ufs.md) records what the handset has shown, what the stock driver says and how to read each step's result.
 
-The `--radio-probe` variant reads the Wi-Fi and Bluetooth handoff state and nothing else: the ten radio pins, the PCIe channel 1 PMU, sysreg and S2MPU words, and the Bluetooth UART's registers. It never reads the UART's transmit or receive register, and it powers nothing. `--radio-probe-pcie` adds the root complex's own registers, which the bootloader may have left unclocked, so it is opt-in and announces every such read. Both end in the watchdog reset that keeps the log in ramoops. What the two radios are, and the packages that follow, are in [docs/pixel9/wifi-bluetooth.md](../../docs/pixel9/wifi-bluetooth.md).
+The `--radio-probe` variant reads the Wi-Fi and Bluetooth handoff state and nothing else: the ten radio pins, the PCIe channel 1 PMU, sysreg and S2MPU words, and the Bluetooth UART's registers. It never reads the UART's transmit or receive register, and it powers nothing. `--radio-probe-pcie` adds the root complex's own registers, which the bootloader may have left unclocked, so it is opt-in and announces every such read. Both end in the watchdog reset that keeps the log in ramoops. The bootloader rewrites that zone on every boot, so the log cannot be read back from the Mac and the panel is the only place it appears; `--radio-report ADDR:SHIFT:BITS` and `--report-const N` therefore carry a value through the length of the hold instead, and [radio_trial.py](radio_trial.py) measures it. What the two radios are, and the packages that follow, are in [docs/pixel9/wifi-bluetooth.md](../../docs/pixel9/wifi-bluetooth.md).
 
 ## Where the log goes
 
@@ -88,7 +89,7 @@ fastboot boot build/sel4/tokay/boot.img
 adb bugreport tokay-probe.zip
 ```
 
-If it does not reset within a minute, hold the power button for about 30 seconds. Record the result, the image SHA-256 that `build.py` printed and the factory build in this file.
+If it does not reset within a minute, hold the power button for about 30 seconds. Never run `fastboot fetch` on a name the bootloader does not list: it accepts the name, transfers nothing and wedges the command parser, and only a power hold recovers it. [fastboot_raw.c](fastboot_raw.c) is a raw libusb client for a bootloader in that state. Record the result, the image SHA-256 that `build.py` printed and the factory build in this file.
 
 ## Smoke run in QEMU
 
@@ -118,7 +119,7 @@ The Wi-Fi and Bluetooth firmware lives there, and VioletOS cannot read `/vendor`
 
 ## Host test
 
-`make test-unit` runs [test_loader.c](test_loader.c) for both handset and QEMU layouts (the ramoops header rules Linux checks, the device tree report against a tree shaped like the published one, and truncated and corrupted trees), [test_usb.c](test_usb.c) (the generic DWC3 endpoint against a fake register file, descriptors, read-only log chunks and control events), [test_ufs.c](test_ufs.c) (the UFS probe's request descriptors in both unit systems, command UPIUs, nexus mask, GPT and Android A/B records), [test_display.c](test_display.c) (DPP descriptor validation, cropping, compression rejection and pixel packing), [test_radio_probe.c](test_radio_probe.c) (the radio probe's pin table, decoders and addresses, none of which touch hardware) and [test_radio_probe_run.c](test_radio_probe_run.c) (the probe's body against a fake register file, with and without the PCIe registers). Alone:
+`make test-unit` runs [test_loader.c](test_loader.c) for both handset and QEMU layouts (the ramoops header rules Linux checks, the device tree report against a tree shaped like the published one, and truncated and corrupted trees), [test_usb.c](test_usb.c) (the generic DWC3 endpoint against a fake register file, descriptors, read-only log chunks and control events), [test_ufs.c](test_ufs.c) (the UFS probe's request descriptors in both unit systems, command UPIUs, nexus mask, GPT and Android A/B records), [test_display.c](test_display.c) (DPP descriptor validation, cropping, compression rejection and pixel packing), [test_radio_probe.c](test_radio_probe.c) (the radio probe's pin table, decoders and addresses, none of which touch hardware) and [test_radio_probe_run.c](test_radio_probe_run.c) (the probe's body against a fake register file, with and without the PCIe registers and in report mode). Alone:
 
 ```sh
 cc -std=c11 -Wall -Wextra -Werror -O2 targets/pixel-9/test_loader.c -o /tmp/tokay-loader && /tmp/tokay-loader
