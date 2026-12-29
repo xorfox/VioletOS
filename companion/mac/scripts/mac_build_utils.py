@@ -172,7 +172,11 @@ def scan_user_paths(path: Path, pattern: re.Pattern[bytes], chunk_size: int = 4 
 def _cpu_arch_name(cputype: int, cpusubtype: int) -> str:
     sub = cpusubtype & 0x00FFFFFF
     if cputype == _CPU_TYPE_ARM64:
-        return "arm64e" if sub == 2 else "arm64"
+        # arm64e carries the pointer-authentication flag in the top bit, and
+        # arm64e.x1, which macOS 27 system binaries carry, is subtype 12. A
+        # subtype this parser does not know is not passed off as plain arm64:
+        # lipo does not name it either, and a host-slice lookup must not match it.
+        return {0: "arm64", 1: "arm64", 2: "arm64e", 12: "arm64e.x1"}.get(sub, f"arm64_subtype_{sub}")
     if cputype == _CPU_TYPE_X86_64:
         return "x86_64h" if sub == 8 else "x86_64"
     if cputype == _CPU_TYPE_ARM64_32:

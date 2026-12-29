@@ -18,6 +18,17 @@ import mac_build_utils as mbu
 
 
 class BundleEmulatorTests(unittest.TestCase):
+    def test_cpu_arch_names_match_lipo(self) -> None:
+        # What lipo prints for /usr/bin/true on macOS 27, and what it does not name.
+        arm64, x86_64 = mbu._CPU_TYPE_ARM64, mbu._CPU_TYPE_X86_64
+        self.assertEqual(mbu._cpu_arch_name(arm64, 0), "arm64")
+        self.assertEqual(mbu._cpu_arch_name(arm64, 2), "arm64e")
+        self.assertEqual(mbu._cpu_arch_name(arm64, -2147483646), "arm64e")      # 0x80000002, pointer authentication
+        self.assertEqual(mbu._cpu_arch_name(arm64, -2147483636), "arm64e.x1")   # 0x8000000c
+        self.assertEqual(mbu._cpu_arch_name(x86_64, 3), "x86_64")
+        self.assertEqual(mbu._cpu_arch_name(x86_64, 8), "x86_64h")
+        self.assertEqual(mbu._cpu_arch_name(arm64, 13), "arm64_subtype_13")
+
     def test_macho_parser_rejects_non_macho_and_matches_otool(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             fake_class = Path(tmp) / "Fake.class"
