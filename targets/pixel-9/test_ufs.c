@@ -1,8 +1,10 @@
-// Host tests for the Pixel 9 read-only UFS probe's GPT and A/B record parser.
+// Host tests for the Pixel 9 read-only UFS probe's request builder, GPT and A/B
+// record parser.
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
 #include "loader/ufs_gpt.h"
+#include "loader/ufs_req.h"
 
 static int failures;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
@@ -98,11 +100,94 @@ static void test_avb_ab(void) {
     CHECK(!ufs_avb_ab_valid(raw));
 }
 
+static void test_request(void) {
+    // The register map the probe's findings depend on.
+    CHECK(UFS_REG_UTRLDBR == 0x58 && UFS_REG_UTRLCLR == 0x5c && UFS_REG_UTRLRSR == 0x60);
+    CHECK(UFS_REG_HCS == 0x30 && UFS_REG_IS == 0x20 && UFS_REG_UECPA == 0x38);
+    CHECK(UFS_VENDOR_UTR_NEXUS_TYPE == 0x40 && UFS_VENDOR_UTM_NEXUS_TYPE == 0x44);
+    CHECK(UFS_VENDOR_CLKSTOP_CTRL == 0xb0 && UFS_VENDOR_FORCE_HCS == 0xb4);
+    CHECK(UFS_IS_TRANSFER_COMPL == 0x1 && UFS_IS_UIC_CMD_COMPL == 0x400 && UFS_IER_STOCK == 0x70a85);
+
+    // Dword units, which the device tree's fixed-prdt-req_list-ocs selects: the
+    // stock layout, and the compact one the bootloader left in its last
+    // descriptor (32 bytes of response at offset 8 dwords, no PRDT).
+    CHECK(ufs_trd_dw6(512, 512, 0) == 0x00800080);
+    CHECK(ufs_trd_dw6(32, 32, 0) == 0x00080008);
+    CHECK(ufs_trd_dw7(1024, 1, 0) == 0x01000001);
+    CHECK(ufs_trd_dw7(64, 2, 0) == 0x00100002);
+    CHECK(ufs_trd_dw7(1024, 0, 0) == 0);
+    // The Exynos byte-granularity form, kept only for the comparison step.
+    CHECK(ufs_trd_dw6(512, 512, 1) == 0x02000200);
+    CHECK(ufs_trd_dw7(1024, 1, 1) == 0x04000010);
+
+    struct ufs_request r = {.ucd = 0xf8d2d380ull, .scsi = 1, .direction = UFS_UTR_DIR_FROM_DEVICE,
+                            .response_offset = 512, .response_length = 512, .prdt_offset = 1024,
+                            .prdt_entries = 1};
+    uint32_t dw[UFS_UTRD_DWORDS];
+    ufs_trd_fill(dw, &r);
+    CHECK(dw[0] == 0x15000000); // SCSI, device to host, interrupt; DW0 carries no status
+    CHECK(dw[1] == 0 && dw[3] == 0);
+    CHECK(ufs_trd_ocs(dw[2]) == UFS_OCS_INVALID);
+    CHECK(dw[4] == 0xf8d2d380 && dw[5] == 0);
+    CHECK(dw[6] == 0x00800080 && dw[7] == 0x01000001);
+
+    // A SCSI command without data is the bootloader's own descriptor header.
+    r.direction = UFS_UTR_DIR_NONE;
+    r.response_offset = 32;
+    r.response_length = 32;
+    r.prdt_entries = 0;
+    ufs_trd_fill(dw, &r);
+    CHECK(dw[0] == 0x11000000 && dw[6] == 0x00080008 && dw[7] == 0);
+
+    // A NOP OUT is device management: no command type, no data, no PRDT.
+    r.scsi = 0;
+    ufs_trd_fill(dw, &r);
+    CHECK(dw[0] == 0x01000000 && dw[7] == 0);
+    CHECK(ufs_trd_ocs(0x8) == 0x8 && ufs_trd_ocs(0xfffffff0) == 0);
+
+    uint8_t upiu[UFS_UPIU_BYTES];
+    static const uint8_t inquiry[16] = {0x12, 0, 0, 0, 36};
+    ufs_upiu_scsi(upiu, 7, UFS_UPIU_FLAG_READ, 0, 36, inquiry);
+    CHECK(upiu[0] == UFS_UPIU_COMMAND && upiu[1] == 0x20 && upiu[2] == 0 && upiu[3] == 7);
+    CHECK(upiu[4] == 0 && upiu[11] == 0); // SCSI command set type, no EHS or data segment
+    CHECK(upiu[12] == 0 && upiu[13] == 0 && upiu[14] == 0 && upiu[15] == 36);
+    CHECK(upiu[16] == 0x12 && upiu[20] == 36 && upiu[31] == 0);
+    ufs_upiu_nop(upiu, 3);
+    for (unsigned i = 0; i < UFS_UPIU_BYTES; i++)
+        CHECK(upiu[i] == (i == 3 ? 3 : 0));
+
+    uint8_t rsp[UFS_UPIU_BYTES] = {0};
+    uint32_t residual = 1;
+    uint8_t status = 1;
+    rsp[0] = UFS_UPIU_RESPONSE;
+    rsp[3] = 5;
+    CHECK(ufs_response_ok(rsp, UFS_UPIU_RESPONSE, 5, &residual, &status));
+    CHECK(status == 0 && residual == 0);
+    CHECK(!ufs_response_ok(rsp, UFS_UPIU_RESPONSE, 6, &residual, &status));
+    rsp[7] = 0x02; // CHECK CONDITION
+    CHECK(!ufs_response_ok(rsp, UFS_UPIU_RESPONSE, 5, &residual, &status) && status == 2);
+    rsp[7] = 0;
+    rsp[15] = 4; // four bytes the device did not transfer
+    CHECK(!ufs_response_ok(rsp, UFS_UPIU_RESPONSE, 5, &residual, &status) && residual == 4);
+    rsp[15] = 0;
+    rsp[0] = UFS_UPIU_NOP_IN;
+    CHECK(!ufs_response_ok(rsp, UFS_UPIU_RESPONSE, 5, &residual, &status));
+    CHECK(ufs_response_ok(rsp, UFS_UPIU_NOP_IN, 5, &residual, &status));
+
+    // The bootloader's handoff, 0xfffffffe: slot 0's bit clear, the rest set.
+    CHECK(ufs_nexus_xfer(0xfffffffe, 0, 1) == 0xffffffff);
+    CHECK(ufs_nexus_xfer(0xfffffffe, 0, 0) == 0xfffffffe);
+    CHECK(ufs_nexus_xfer(0xffffffff, 5, 0) == 0xffffffdf);
+    CHECK(ufs_nexus_xfer(0x00000000, 31, 1) == 0x80000000);
+    CHECK(ufs_nexus_xfer(0xfffffffe, 32, 1) == 0xfffffffe);
+}
+
 int main(void) {
+    test_request();
     test_gpt();
     test_control();
     test_avb_ab();
     if (failures) return 1;
-    puts("tokay UFS parser: GPT, CRCs, partition names and Android A/B record: ok");
+    puts("tokay UFS probe: request descriptors, UPIUs, nexus mask, GPT and Android A/B record: ok");
     return 0;
 }

@@ -11,55 +11,160 @@ format, discard, or partition-metadata write was issued.
 - The full VioletFS/encrypted Storage service and Fogona's synchronous UFSHCI
   transfer-slot design already exist and have host tests. Pixel needs an Exynos
   backend and partition/boot-control adapter, not a new filesystem.
-- `targets/pixel-9/loader/ufs_gpt.h` now has host-tested GPT parsing, including
+- `targets/pixel-9/loader/ufs_gpt.h` has host-tested GPT parsing, including
   header and entry CRCs, bounds/overlap checks and UTF-16 names, plus separate
   Android `BCAB` and AVB `\0AB0` A/B record decoders.
-- `targets/pixel-9/test_ufs.c` passes: GPT, CRCs, partition names, `BCAB` and
-  AVB A/B metadata. It is registered in `tools/run_unit_tests.py` as `tokay_ufs`.
+- `targets/pixel-9/loader/ufs_req.h` builds the transfer request descriptor, the
+  command UPIU, the Exynos per-slot nexus mask and the response check with no
+  hardware access.
+- `targets/pixel-9/test_ufs.c` passes: descriptors in both unit systems, UPIUs,
+  the nexus mask, GPT, CRCs, partition names, `BCAB` and AVB A/B metadata. It is
+  registered in `tools/run_unit_tests.py` as `tokay_ufs`.
 - `targets/pixel-9/build.py --ufs-probe` builds a bounded read-only probe with
-  on-panel progress and a watchdog reset that preserves ramoops. The probe
-  sends only INQUIRY, READ CAPACITY and READ(10), and never mounts a volume.
+  on-panel progress and a watchdog reset that preserves ramoops. It sends only
+  NOP OUT, TEST UNIT READY, INQUIRY, READ CAPACITY and READ(10), never mounts a
+  volume, and does not reset the host or the device.
 
 ## Established on the handset
 
 - ABL leaves the link at HS-G4 with two active lanes (`PA_PWRMODE = 0x11`) and
   `bBootLunEn = 2`. The controller is version 3.0 and HCS is `0x10f`.
 - UFS IO coherency at `sysreg_ufs + 0x710` is `0x13`; read/write shareable bits
-  are already set. `s2mpu_s0_hsi2` belongs to PCIe, not to this UFS node, so an
-  S2MPU bypass is not justified.
+  are already set. The UFS device-tree node lists no S2MPU, so there is nothing
+  to bypass; the probe stays inside the bootloader's own DMA window anyway.
 - ABL's transfer-list base is `0xf8cab000`. Its last completed TRD is:
   `11000000 00000000 00000000 00000000 f8d2d380 00000000 00080008 00000000`.
-  Thus its no-data response is 32 bytes at offset 8 dwords and DW7 is zero.
-- The stock DTS names `fixed-prdt-req_list-ocs`. Exynos PRDT_BYTE_GRAN requires
-  byte offsets/lengths for response and PRDT descriptors. PRDT for one entry is
-  offset 1024 and length 16 bytes. A no-data command must still have DW7 zero.
+  DW0 `0x11000000` is a SCSI command with the interrupt bit and no data. DW2 is
+  zero, which is the overall command status "success". DW6 is a 32-byte response
+  at offset 8 dwords and DW7 is zero, so there was no PRDT. It was a SCSI
+  command without data, not a NOP.
 - The probe can issue UIC attribute reads successfully. Transfer requests time
-  out without `IS.UTP_TRANSFER_REQ_COMPL` or a doorbell clear, leaving OCS at
-  its preset `0x0f`. This affects NOP and INQUIRY, in slots 0 and 1, using both
-  new RAM and ABL's exact list/UCD addresses.
-- ABL leaves `HCI_UTRL_NEXUS_TYPE = 0xfffffffe`. The Exynos post-link mask is
-  all 32 transfer bits and all 8 task bits, but setting those masks did not fix
-  completion. `HCI_CLKSTOP_CTRL` is zero and the core clock is enabled.
-- `UECPA = 0x80000010` (LINERESET during link startup) was cleared by a read as
-  Google's driver requires; it did not unblock UTRD.
+  out without `IS.UTP_TRANSFER_REQ_COMPL` or a doorbell clear. That was seen for
+  NOP and INQUIRY, in slots 0 and 1, with both new RAM and ABL's exact list and
+  UCD addresses.
+- ABL leaves `HCI_UTRL_NEXUS_TYPE = 0xfffffffe`: slot 0's bit clear, every other
+  bit set. Writing the Exynos post-link all-ones masks did not fix completion.
+- `HCI_CLKSTOP_CTRL` is zero and the core clock is enabled at handoff.
 - Host reset plus HCE restart drops `DEVICE_PRESENT` and link startup fails.
-  Repeating that path is not useful without the full PHY/link restore sequence.
-  No further host-reset attempt has been booted after that finding.
+  Repeating that path is not useful without the full PHY/link restore sequence,
+  so the probe no longer contains it.
 
-## Current conclusion and next requirement
+## What the stock driver says
 
-The missing work is a correct Exynos UTRD handoff, not GPT or VioletFS. Do not
-enable persistent writes until a read-only NOP and INQUIRY complete, followed
-by a valid GPT read. In particular, boot-control success marking is not yet
-safe to implement on the handset.
+Read from branch `android-gs-caimito-6.1-android16`: `kernel/common`
+(`include/ufs/ufshci.h`, `include/ufs/ufs.h`, `drivers/ufs/core/ufshcd.c`),
+`kernel/google-modules/soc/gs` (`drivers/ufs/ufs-exynos.c`, `ufs-vs-regs.h`,
+`ufs-exynos-crypto.c`) and `kernel/devices/google/zuma` (`dts/zuma-ufs.dtsi`,
+which `zumapro.dtsi` includes).
 
-The next implementation must either:
+1. **Units.** `zuma-ufs.dtsi` names `fixed-prdt-req_list-ocs`. That clears
+   `UFSHCD_QUIRK_PRDT_BYTE_GRAN` (with the broken request-list-clear, broken-OCS
+   and skip-reset-interrupt-aggregation quirks), so on this handset DW6 and DW7
+   count dwords and PRDT lengths in entries. The stock descriptor is response
+   offset 128 dwords and length 128 dwords (`0x00800080`) with the PRDT at 256
+   dwords (`0x01000001` for one entry). ABL's `0x00080008` is the same unit. The
+   previous probe wrote byte units, `0x02000200` and `0x04000010`, which on this
+   handset puts the response at UCD + 2048 and the PRDT at UCD + 4096.
+2. **Command status.** The overall command status is DW2's low four bits, preset
+   to `0x0f`; DW0 carries only the command type, the data direction and the
+   interrupt bit. The previous probe zeroed DW2, so "success" was preset and a
+   completion could not be told from the preset.
+3. **Nexus.** `ufshcd_send_command` calls `exynos_ufs_set_nexus_t_xfer_req`
+   before ringing the doorbell: a SCSI command sets its slot's bit in
+   `HCI_UTRL_NEXUS_TYPE` (vendor + 0x40) and device management (NOP, QUERY)
+   clears it. The previous probe wrote all ones before every request, so it
+   never tried ABL's own combination, slot 0 with its bit clear.
+4. **Clocks.** `exynos_ufs_ctrl_auto_hci_clk(false)` clears
+   `HCI_CORECLK_STOP_EN` (`HCI_FORCE_HCS` bit 4), `exynos_ufs_ctrl_clk(true)`
+   sets `CLK_STOP_CTRL_EN_ALL` (`0xdf0`) and `exynos_ufs_gate_clk(false)` clears
+   `CLK_STOP_ALL` (`0x1d`) in `HCI_CLKSTOP_CTRL`. The previous probe set bit 4
+   and cleared the stop-control enables, the opposite of the driver.
+5. **Host configuration.** `exynos_ufs_config_host` writes `HCI_DATA_REORDER`
+   = `0xA`, the TX PRDT entry size as 12 dwords with prefetch, the RX PRDT entry
+   size as 12 dwords, the AXI DMA burst length as `WLU_EN | BURST_LEN(3)` and
+   clears IOP ACG disable. The previous probe never read or wrote them. What the
+   12 dwords mean is not documented in the driver; the probe's requests use a
+   single 16-byte entry, so the stride does not matter to them.
+6. **Lists.** `ufshcd_make_hba_operational` enables `UFSHCD_ENABLE_INTRS`
+   (`0x70a85`), configures interrupt aggregation, programs both list bases and
+   then sets `UTMRLRSR` and `UTRLRSR`.
+7. **UPIU.** A command UPIU is a 12-byte header (transaction code `0x01`, flags,
+   LUN, task tag; command set type 0 for SCSI), the expected data transfer
+   length in bytes 12 to 15 and the CDB at byte 16. The previous probe had this
+   right. A response is transaction code `0x21` (`0x20` for NOP IN), with the
+   SCSI status in byte 7 and the residual count in bytes 12 to 15. A PRDT entry
+   is the 8-byte address, a reserved dword and the 0-based byte count.
+8. **Slot reuse.** With the same property the request-list clear register has
+   the standard polarity: a zero bit clears its slot and ones leave the others
+   alone.
 
-1. reproduce the complete Exynos host/link initialization needed after ABL,
-   including its calibrated PHY and power-mode restore, or
-2. identify the missing live handoff setting by comparing ABL's working
-   transfer with a stock-kernel transfer at register level.
+## The probe's ladder
 
-After NOP and INQUIRY work, validate `misc` and GPT read-only, then implement
-storage and A/B success marking with readback. The parser and probe source are
-kept so this can be tested incrementally instead of re-diagnosed from zero.
+The probe records the live state without touching it, then takes one step at a
+time, so a failure names what the handoff was missing. Each step uses a slot
+whose doorbell is clear. A slot that timed out is reused only after the standard
+clear register freed it; otherwise the ladder moves to a fresh slot.
+
+| Step | What it sends | What it changes first |
+| --- | --- | --- |
+| A | ABL's own last request, re-armed in slot 0 | nothing; only DW2 is preset to `0x0f` |
+| B | the same request | its slot's nexus bit, as the stock driver does for a SCSI command |
+| C1 | ABL's request in a fresh slot | the stock clock settings |
+| C2 | the same | plus the stock host configuration |
+| C3 | the same | plus interrupts, aggregation off, both list bases, lists restarted |
+| D1 | TEST UNIT READY, ABL's compact layout, dwords | its slot's nexus bit |
+| D2 | TEST UNIT READY, the stock layout, dwords | its slot's nexus bit |
+| D3 | TEST UNIT READY, the stock layout, dwords | its slot's nexus bit cleared |
+| D4 | INQUIRY, the stock layout, dwords, data in the list window | its slot's nexus bit |
+| D5 | INQUIRY, the stock layout, byte units | its slot's nexus bit |
+| D6 | INQUIRY, the stock layout, dwords | its slot's nexus bit cleared |
+| D7 | NOP OUT, ABL's compact layout, dwords | its slot's nexus bit cleared |
+| D8 | INQUIRY, ABL's compact layout, dwords, data inside the UCD | its slot's nexus bit |
+
+C runs only when neither A nor B completed. D5 runs only when D4 did not, D6
+only when neither did, D8 only when none of D4 to D6 did. After A and B the
+probe acknowledges the latched UIC error codes, restores IO coherency if the
+bootloader left it off, and reads the link's power mode. When an INQUIRY step
+completes, the read-only chain repeats that step's layout, unit, nexus bit and
+data buffer: READ CAPACITY, the GPT header and entries, and `misc` with its AVB
+and `bootloader_control` records.
+
+## Reading the result
+
+- **A completes.** The handoff is usable as the bootloader left it, and the
+  earlier timeouts came from what the probe changed. B then says whether the
+  stock driver's nexus bit is also accepted.
+- **A fails, B completes.** The nexus bit is what the earlier trials got wrong.
+- **A and B fail, a C step completes.** That step's settings are what the
+  handoff was missing.
+- **Only D1 to D3 complete.** The transfer engine works and the data path does
+  not: the PRDT, the data buffer address or the entry size.
+- **D8 completes and D4 to D6 do not.** The stock layout reaches outside the
+  window the bootloader left, and the compact layout does not.
+- **Nothing completes.** The full vendor register dump at the top of the log is
+  the next thing to read, in particular `HCI_REQ_HOLD_EN`, `HCI_UFS_AXI_DMA_IF_CTRL`,
+  `HCI_DBR_DUPLICATION_INFO`, the doorbell timer registers and the two nexus
+  masks.
+
+## Trial
+
+    python3 targets/pixel-9/build.py --ufs-probe --out build/sel4/tokay-ufs-probe
+    fastboot boot build/sel4/tokay-ufs-probe/boot.img
+
+The image built on December 28, 2026 has sha256
+`1afeb39605837c8cc879306de1a1d11e1c9fcfba182ea3574f76b862a847e69c`. Each
+request waits half a second, so a ladder in which nothing completes takes about
+eight seconds. The log goes to the panel, to ramoops and to the UART if the
+bootloader left it enabled; `python3 tools/tokay_log.py extract tokay-probe.zip`
+reads it back from an `adb bugreport` ZIP and redacts serial numbers. The boot
+arguments contain the handset's serial number, so redact a log before committing
+it.
+
+## Not yet justified
+
+- Persistent writes. Do not enable them until a read-only NOP and INQUIRY
+  complete, followed by a valid GPT read.
+- Marking a boot slot successful. That needs the read-only chain above first,
+  then a write with readback.
+- A host or device reset, which drops `DEVICE_PRESENT`, and the calibrated PHY
+  and power-mode restore it would need.

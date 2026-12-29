@@ -64,7 +64,7 @@ In order, logging each step before it happens:
 4. If the device tree describes a 32-bit framebuffer, paints the Violet band into it.
 5. Waits `--hold-sec` seconds (default 5) and makes a PSCI `SYSTEM_RESET`.
 
-By default it writes to three places only: the ramoops console zone, the UART transmitter if the bootloader left it enabled, and a framebuffer the device tree describes. The experimental `--usb` variant additionally resets and configures the generic DWC3 device core; it does not implement Samsung PHY or S2MPU setup. The standalone `--display-probe` variant instead follows the caiman-xnu handoff: read DPP0's live framebuffer at `0x19900040`, paint an uncompressed 1080 × 2424 banner, then unmask DECON0's trigger with `0x3061`. That sequence produced a confirmed purple banner on the Pixel; earlier DPP5-only attempts did not work.
+By default it writes to three places only: the ramoops console zone, the UART transmitter if the bootloader left it enabled, and a framebuffer the device tree describes. The experimental `--usb` variant additionally resets and configures the generic DWC3 device core; it does not implement Samsung PHY or S2MPU setup. The standalone `--display-probe` variant instead follows the caiman-xnu handoff: read DPP0's live framebuffer at `0x19900040`, paint an uncompressed 1080 × 2424 banner, then unmask DECON0's trigger with `0x3061`. That sequence produced a confirmed purple banner on the Pixel; earlier DPP5-only attempts did not work. The standalone `--ufs-probe` variant reuses the bootloader's own UFS transfer list and command descriptor, replays its last transfer request, then adds one stock-driver setting at a time until a read-only INQUIRY completes; it never writes storage and never resets the host or the device. [docs/pixel9/ufs.md](../../docs/pixel9/ufs.md) records what the handset has shown, what the stock driver says and how to read each step's result.
 
 ## Where the log goes
 
@@ -103,7 +103,7 @@ Checked on December 23, 2026: both runs behaved as described.
 
 ## Host test
 
-`make test-unit` runs [test_loader.c](test_loader.c) for both handset and QEMU layouts (the ramoops header rules Linux checks, the device tree report against a tree shaped like the published one, and truncated and corrupted trees), [test_usb.c](test_usb.c) (the generic DWC3 endpoint against a fake register file, descriptors, read-only log chunks and control events), and [test_display.c](test_display.c) (DPP descriptor validation, cropping, compression rejection and pixel packing). Alone:
+`make test-unit` runs [test_loader.c](test_loader.c) for both handset and QEMU layouts (the ramoops header rules Linux checks, the device tree report against a tree shaped like the published one, and truncated and corrupted trees), [test_usb.c](test_usb.c) (the generic DWC3 endpoint against a fake register file, descriptors, read-only log chunks and control events), [test_ufs.c](test_ufs.c) (the UFS probe's request descriptors in both unit systems, command UPIUs, nexus mask, GPT and Android A/B records), and [test_display.c](test_display.c) (DPP descriptor validation, cropping, compression rejection and pixel packing). Alone:
 
 ```sh
 cc -std=c11 -Wall -Wextra -Werror -O2 targets/pixel-9/test_loader.c -o /tmp/tokay-loader && /tmp/tokay-loader
