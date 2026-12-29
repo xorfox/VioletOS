@@ -106,7 +106,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           bt_baud_sweep=False, bt_divider=None, bt_no_power_cycle=False, bt_power_sweep=False,
           bt_sweep_minidriver=False, bt_line=False,
           wifi_bringup=False, wifi_stage=1, wifi_field=None,
-          wifi_clocks=False, wifi_force_clocks=False, wifi_rc=False):
+          wifi_clocks=False, wifi_force_clocks=False, wifi_rc=False, wifi_stop_after=0,
+          wifi_link_once=False, wifi_link_delay_us=50000, wifi_perst_delay_us=15000):
     out.mkdir(parents=True, exist_ok=True)
     if usb and (qemu or stage):
         sys.exit("pixel-9: --usb currently supports only the on-handset probe")
@@ -322,6 +323,12 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
             flags.append("-DTOKAY_WIFI_CLOCKS")
         if wifi_rc:
             flags.append("-DTOKAY_WIFI_RC")
+        if wifi_stop_after:
+            flags.append(f"-DTOKAY_WIFI_STOP_AFTER={wifi_stop_after}")
+        if wifi_link_once:
+            flags += ["-DTOKAY_WIFI_LINK_ONCE", f"-DTOKAY_WIFI_LINK_DELAY_US={wifi_link_delay_us}ull"]
+        if wifi_perst_delay_us != 15000:
+            flags.append(f"-DTOKAY_WIFI_PERST_DELAY_US={wifi_perst_delay_us}ull")
         if wifi_force_clocks:
             flags.append("-DTOKAY_WIFI_FORCE_CLOCKS")
     if display_probe:
@@ -507,6 +514,19 @@ def main():
     p.add_argument("--bt-field", choices=("chip", "version", "address"), help="with --bt-bringup, report a nibble of this field instead of the outcome code")
     p.add_argument("--bt-nibble", type=int, default=0, help="which nibble of --bt-field to report (0 is the low nibble of its first byte)")
     p.add_argument("--wifi-bringup", action="store_true", help="with --radio-probe, power the Wi-Fi endpoint and, from stage 2, try to bring its PCIe link up; the outcome is reported through the hold")
+    p.add_argument("--wifi-perst-delay-us", type=int, default=15000,
+                   help="how long to wait after PERST goes high before the link sequence continues (default 15000, "
+                        "which is what the stock tree's perst-delay-us asks for)")
+    p.add_argument("--wifi-link-delay-us", type=int, default=50000,
+                   help="with --wifi-link-once, how long to wait after enabling the state machine before the "
+                        "single link read (default 50000; the driver's loop waits about two seconds)")
+    p.add_argument("--wifi-link-once", action="store_true",
+                   help="with --wifi-bringup --wifi-stage 2, read the link state once fifty milliseconds after "
+                        "enabling the state machine instead of polling it: a read while the link trains took the "
+                        "loader down")
+    p.add_argument("--wifi-stop-after", type=int, default=0,
+                   help="with --wifi-bringup --wifi-stage 2, stop after this many writes of the link sequence and "
+                        "report how many went through: that is how the first faulting write is found")
     p.add_argument("--wifi-rc", action="store_true",
                    help="with --wifi-bringup, power the endpoint, force its clocks and read the root complex's "
                         "first word: 0 = the read faulted, 1 = zero, 2 = something else")
@@ -565,7 +585,8 @@ def main():
           args.bt_divider, args.bt_no_power_cycle, args.bt_power_sweep, args.bt_sweep_minidriver,
           args.bt_line,
           args.wifi_bringup, args.wifi_stage, wifi_field, args.wifi_clocks, args.wifi_force_clocks,
-          args.wifi_rc)
+          args.wifi_rc, args.wifi_stop_after, args.wifi_link_once, args.wifi_link_delay_us,
+          args.wifi_perst_delay_us)
 
 
 if __name__ == "__main__":

@@ -224,11 +224,24 @@ does reach the Mac and a zero is a real zero.
   LTSSM enable and link-status registers, and the DBI, SOC, PCS, PHY and IA
   blocks. Before that the same reads faulted, which is what an unclocked block
   does.
-- **The Wi-Fi link still does not come up.** Enabling the link state machine is
-  where it stops: the write faults and the loader resets, so the trial comes
-  back as Android. Google's `exynos_pcie_rc_establish_link` does a PHY reset,
-  calibration and equalisation before it enables the link, and that sequence is
-  the next thing to port.
+- **The Wi-Fi link state machine now runs, and stops in detection.** The
+  establish-link sequence is ported in the driver's order: the channel's PMU
+  bit, the PHY configuration `exynos_pcie_rc_pcie_phy_config` does for channel
+  1 with a Broadcom endpoint (the input clock, the external PLL, the PMA and
+  per-lane settings and the PCS, with the PMA reset asserted and released
+  around them), PERST released after the PHY is configured, the ELBI words, the
+  root complex's own configuration, the state history buffer, and then the link
+  state machine. Every write goes through, and the trial reports how many did.
+  Polling the link status while the link trains is what took the loader down:
+  one read two seconds after enabling the state machine works, and it reports
+  **DETECT ACT** (and POLL ACTIVE before the clock-request pin was muxed to its
+  hardware function), so the root complex is looking for a receiver and the
+  endpoint is not answering.
+- **What is left for Wi-Fi** is on the endpoint's side of the link: it does not
+  present a receiver, so either its own power or its reference clock is not
+  there. The clock-request pin (`gph3-1`, function 2 in the stock tree's
+  `pcie1_clkreq` group) is now muxed; the endpoint's rails and its own boot are
+  the next things to check.
 - **Two traps in reading a trial.** A report whose own running time exceeds its
   hold budget clamps to a one-second hold, so every value reads the same; and a
   trial that comes back as Android is about thirty seconds longer than one that

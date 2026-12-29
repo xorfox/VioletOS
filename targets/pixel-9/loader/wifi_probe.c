@@ -26,11 +26,13 @@ uint64_t read_counter(void);
 void read_cpu_state(uint64_t out[10]);
 uint64_t el3_write_reg(uint64_t addr, uint32_t value);
 
-// gph3 holds WLAN_EN (pin 4), PERST (pin 0) and the endpoint's DEV_WAKE (pin 5).
+// gph3 holds WLAN_EN (pin 4), PERST (pin 0), the endpoint's DEV_WAKE (pin 5) and
+// the clock request (pin 1).
 #define WIFI_PIN_BANK     0x13040000ul
 #define WIFI_REG_ON_PIN   4u
 #define WIFI_PERST_PIN    0u
 #define WIFI_DEV_WAKE_PIN 5u
+#define WIFI_CLKREQ_PIN   1u
 
 #define WIFI_PMU_CH1      0x15463ec8ul // pmu-offset 0x3ec8 for channel 1
 #define WIFI_PMU_PHY_BYPASS 1u
@@ -63,6 +65,16 @@ static int wifi_pin_output(unsigned pin, int level) {
     con = (con & ~(0xfu << (4 * pin))) | (1u << (4 * pin));
     dat = level ? (dat | (1u << pin)) : (dat & ~(1u << pin));
     return !probe_write32(WIFI_PIN_BANK, con) && !probe_write32(WIFI_PIN_BANK + 4, dat);
+}
+
+// The clock request is a hardware function, not a GPIO: the stock tree's
+// pcie1_clkreq group muxes gph3-1 to function 2. Left as a GPIO the endpoint
+// never gets its reference clock, and the link stops in POLL ACTIVE.
+static int wifi_clkreq_function(void) {
+    uint32_t con = 0;
+    if (probe_read32(WIFI_PIN_BANK, &con)) return 0;
+    con = (con & ~(0xfu << (4 * WIFI_CLKREQ_PIN))) | (0x2u << (4 * WIFI_CLKREQ_PIN));
+    return !probe_write32(WIFI_PIN_BANK, con);
 }
 
 static int wifi_pin_input(unsigned pin) {
@@ -136,7 +148,7 @@ int tokay_wifi_bringup(void) {
     // Power: WLAN_EN high for 10 ms, as bcmdhd does, then PERST high for the
     // 15 ms the stock tree's perst-delay-us asks for.
     if (!wifi_pin_output(WIFI_REG_ON_PIN, 0) || !wifi_pin_input(WIFI_DEV_WAKE_PIN) ||
-        !wifi_pin_output(WIFI_PERST_PIN, 0)) {
+        !wifi_pin_output(WIFI_PERST_PIN, 0) || !wifi_clkreq_function()) {
         out_str("wifi: pin setup failed\n");
         return 0;
     }
@@ -189,14 +201,252 @@ int tokay_wifi_bringup(void) {
     out_str("wifi: S2MPU word 0 "); out_hex(s2mpu); out_char('\n');
 
 #if TOKAY_WIFI_STAGE >= 2
-    // Enable the link state machine and watch it. A read of the root complex's
-    // own registers can hang the bus if the block is unclocked, which is why
-    // this is a separate stage.
-    uint32_t word = 0;
+    // The link, in the order Google's exynos_pcie_rc_establish_link does it:
+    // the reference clock and the channel's idle state, equalisation off, the
+    // ELBI words, the root complex's own configuration and the state history
+    // buffer, and only then the link state machine. Enabling the state machine
+    // on its own faulted and reset the loader.
+    //
+    // The report is the number of writes that went through, so a trial says
+    // how far the sequence got; a write the probe guard catches returns 0, and
+    // a write that takes the loader down shows as a trial that comes back as
+    // Android. --wifi-stop-after N stops after N writes, which is how the
+    // first faulting write is found.
+#ifndef TOKAY_WIFI_STOP_AFTER
+#define TOKAY_WIFI_STOP_AFTER 0
+#endif
+    unsigned steps = 0;
+#define WIFI_WRITE(address, value)                                                        \
+    do {                                                                                   \
+        if (probe_write32((address), (value))) {                                           \
+            out_str("wifi: write failed at "); out_hex(address); out_char('\n');           \
+            return 0;                                                                      \
+        }                                                                                  \
+        steps++;                                                                           \
+        if (TOKAY_WIFI_STOP_AFTER && steps >= TOKAY_WIFI_STOP_AFTER) return (int)steps;    \
+    } while (0)
+#define WIFI_RMW(address, clear, set)                                                      \
+    do {                                                                                   \
+        uint32_t held = 0;                                                                 \
+        if (probe_read32((address), &held) ||                                              \
+            probe_write32((address), (held & ~(clear)) | (set))) {                         \
+            out_str("wifi: read-modify-write failed at "); out_hex(address); out_char('\n'); \
+            return 0;                                                                      \
+        }                                                                                  \
+        steps++;                                                                           \
+        if (TOKAY_WIFI_STOP_AFTER && steps >= TOKAY_WIFI_STOP_AFTER) return (int)steps;    \
+    } while (0)
+
+    // The channel's PMU word: establish_link sets bit 10 before the PHY reset.
+    {
+        uint32_t pmu = 0;
+        if (probe_read32(WIFI_PMU_CH1, &pmu)) { out_str("wifi: PMU read failed\n"); return 0; }
+        if (!(pmu & 0x400u)) {
+            el3_write_reg(WIFI_PMU_CH1, pmu | 0x400u);
+            if (probe_read32(WIFI_PMU_CH1, &pmu) || !(pmu & 0x400u)) {
+                if (probe_write32(WIFI_PMU_CH1, pmu | 0x400u) ||
+                    probe_read32(WIFI_PMU_CH1, &pmu)) { out_str("wifi: PMU bit 10 failed\n"); return 0; }
+            }
+        }
+        out_str("wifi: PMU word "); out_hex(pmu); out_char('\n');
+    }
+
+    // The endpoint is held in reset while the PHY is configured, and released
+    // before the link state machine starts: establish_link sets PERST high
+    // after the PHY reset and the equalisation, not at the beginning.
+    if (!wifi_pin_output(WIFI_PERST_PIN, 0)) { out_str("wifi: PERST low failed\n"); return 0; }
+    wifi_delay_us(1000);
+
+    // The PHY configuration Google's exynos_pcie_rc_pcie_phy_config does for
+    // channel 1 with a Broadcom endpoint, which establish_link calls before
+    // anything else: the input clock, the external PLL, the PMA and per-lane
+    // settings and the PCS, with the PMA reset asserted and released around
+    // them. Without it the link trains and never locks.
+    static const struct { uint64_t address; uint32_t value; } phy_setup[] = {
+        { RADIO_PCIE1_PHY + 0x032c, 0x3 },   // input clock un-gating
+        { RADIO_PCIE1_ELBI + 0x0080, 0x4 },  // device type
+        { RADIO_PCIE1_ELBI + 0x3a4, 0xf },   // soft power reset
+        { RADIO_PCIE1_ELBI + 0x3a4, 0xd },
+        { RADIO_PCIE1_ELBI + 0x3a4, 0xf },
+        { RADIO_PCIE1_ELBI + 0x1404, 0x1 },  // PMA reset assert
+        { RADIO_PCIE1_ELBI + 0x1408, 0x1 },
+        { RADIO_PCIE1_ELBI + 0x1400, 0x1 },
+        { RADIO_PCIE1_ELBI + 0x1404, 0x0 },
+        { RADIO_PCIE1_ELBI + 0x1408, 0x0 },
+        { RADIO_PCIE1_ELBI + 0x1400, 0x0 },
+        { RADIO_PCIE1_ELBI + 0x3d8, 0x1 },   // slave pending NAK
+        // The common PMA settings.
+        { RADIO_PCIE1_PHY + 0x0000, 0x88 },
+        { RADIO_PCIE1_PHY + 0x001c, 0x66 },
+        { RADIO_PCIE1_PHY + 0x01f4, 0x00 },
+        { RADIO_PCIE1_PHY + 0x0514, 0x59 },
+        { RADIO_PCIE1_PHY + 0x051c, 0x11 },
+        { RADIO_PCIE1_PHY + 0x062c, 0x0e },
+        { RADIO_PCIE1_PHY + 0x0644, 0x22 },
+        { RADIO_PCIE1_PHY + 0x0688, 0x03 },
+        { RADIO_PCIE1_PHY + 0x06d4, 0x28 },
+        { RADIO_PCIE1_PHY + 0x0788, 0x64 },
+        { RADIO_PCIE1_PHY + 0x078c, 0x64 },
+        { RADIO_PCIE1_PHY + 0x0790, 0x50 },
+        { RADIO_PCIE1_PHY + 0x0794, 0x50 },
+        { RADIO_PCIE1_PHY + 0x0944, 0x05 },
+        { RADIO_PCIE1_PHY + 0x0948, 0x05 },
+        { RADIO_PCIE1_PHY + 0x094c, 0x05 },
+        { RADIO_PCIE1_PHY + 0x0950, 0x05 },
+        // The 38.4 MHz reference into the external PLL path.
+        { RADIO_PCIE1_PHY + 0x0590, 0x02 },
+        { RADIO_PCIE1_PHY + 0x07f8, 0xb0 },
+        { RADIO_PCIE1_PHY + 0x0730, 0x08 },
+        { RADIO_PCIE1_PHY + 0x0344, 0xc0 },  // L1.2 delay
+        { RADIO_PCIE1_PHY + 0x0040, 0x04 },
+        { RADIO_PCIE1_PHY + 0x0204, 0x03 },
+        { RADIO_PCIE1_PHY + 0x02d4, 0x1f },
+        { RADIO_PCIE1_PHY + 0x0358, 0x10 },
+        { RADIO_PCIE1_PHY + 0x0018, 0x01 },  // ERIO on
+        // The lane settings.
+        { RADIO_PCIE1_PHY + 0x0514, 0x5b },
+        { RADIO_PCIE1_PHY + 0x0608, 0x0c },
+        { RADIO_PCIE1_PHY + 0x060c, 0x0f },
+        { RADIO_PCIE1_PHY + 0x0610, 0x0f },
+        { RADIO_PCIE1_PHY + 0x0614, 0x0f },
+        { RADIO_PCIE1_PHY + 0x0618, 0x0f },
+        { RADIO_PCIE1_PHY + 0x0510, 0x80 },
+        { RADIO_PCIE1_PHY + 0x0688, 0x03 },
+        { RADIO_PCIE1_PHY + 0x0644, 0x23 },
+        { RADIO_PCIE1_PHY + 0x0624, 0x11 },
+        { RADIO_PCIE1_PHY + 0x0630, 0x0f },  // PLL margin for ERIO
+        { RADIO_PCIE1_PHY + 0x06d0, 0x53 },
+        // The one lane's own block.
+        { RADIO_PCIE1_PHY + 0x1140, 0x04 },
+        { RADIO_PCIE1_PHY + 0x1144, 0x04 },
+        { RADIO_PCIE1_PHY + 0x1148, 0x04 },
+        { RADIO_PCIE1_PHY + 0x114c, 0x02 },
+        { RADIO_PCIE1_PHY + 0x1150, 0x00 },
+        { RADIO_PCIE1_PHY + 0x1154, 0x00 },
+        { RADIO_PCIE1_PHY + 0x1158, 0x00 },
+        { RADIO_PCIE1_PHY + 0x115c, 0x00 },
+        { RADIO_PCIE1_PHY + 0x12cc, 0x1c },
+        { RADIO_PCIE1_PHY + 0x12dc, 0x6c },
+        { RADIO_PCIE1_PHY + 0x130c, 0x29 },
+        { RADIO_PCIE1_PHY + 0x13b4, 0x2f },
+        { RADIO_PCIE1_PHY + 0x1a64, 0x05 },
+        { RADIO_PCIE1_PHY + 0x1a68, 0x05 },
+        { RADIO_PCIE1_PHY + 0x1a84, 0x05 },
+        { RADIO_PCIE1_PHY + 0x1a88, 0x05 },
+        { RADIO_PCIE1_PHY + 0x1a98, 0x00 },
+        { RADIO_PCIE1_PHY + 0x1a9c, 0x00 },
+        { RADIO_PCIE1_PHY + 0x1aa8, 0x07 },
+        { RADIO_PCIE1_PHY + 0x1ab8, 0x00 },
+        { RADIO_PCIE1_PHY + 0x1abc, 0x00 },
+        { RADIO_PCIE1_PHY + 0x1af8, 0x90 },
+        { RADIO_PCIE1_PHY + 0x1b34, 0x03 },
+        { RADIO_PCIE1_PHY + 0x1bb0, 0x03 },
+        { RADIO_PCIE1_PHY + 0x1bb4, 0x03 },
+        { RADIO_PCIE1_PHY + 0x1bc0, 0x06 },
+        { RADIO_PCIE1_PHY + 0x1bc4, 0x06 },
+        { RADIO_PCIE1_PHY + 0x1be8, 0x01 },
+        { RADIO_PCIE1_PHY + 0x1bf8, 0x04 },
+        { RADIO_PCIE1_PHY + 0x1c98, 0x00 },
+        { RADIO_PCIE1_PHY + 0x1ca4, 0x81 },
+        // The Broadcom endpoint's L1SS exit workaround.
+        { RADIO_PCIE1_PHY + 0x1b20, 0x02 },
+        { RADIO_PCIE1_PHY + 0x1340, 0x23 },
+        { RADIO_PCIE1_PHY + 0x002c, 0x3c },
+        // The PCS.
+        { RADIO_PCIE1_PCS + 0x190, 0x100b0604 },
+        { RADIO_PCIE1_PCS + 0x154, 0x000700d5 },
+        { RADIO_PCIE1_PCS + 0x100, 0x16400000 },
+        { RADIO_PCIE1_PCS + 0x104, 0x08600000 },
+        { RADIO_PCIE1_PCS + 0x114, 0x18500000 },
+        { RADIO_PCIE1_PCS + 0x124, 0x60700000 },
+        { RADIO_PCIE1_PCS + 0x174, 0x00000007 },
+        { RADIO_PCIE1_PCS + 0x178, 0x00000100 },
+        { RADIO_PCIE1_PCS + 0x17c, 0x00000700 },
+        { RADIO_PCIE1_PCS + 0x110, 0x01600202 },
+        // PMA reset release, then the input clock back off and no DBI L1 exit.
+        { RADIO_PCIE1_ELBI + 0x1404, 0x1 },
+        { RADIO_PCIE1_ELBI + 0x1408, 0x1 },
+        { RADIO_PCIE1_ELBI + 0x1400, 0x1 },
+        { RADIO_PCIE1_PHY + 0x032c, 0x0 },
+        { RADIO_PCIE1_ELBI + 0x1078, 0x1 },
+    };
+    for (unsigned i = 0; i < sizeof phy_setup / sizeof phy_setup[0]; i++) {
+        WIFI_WRITE(phy_setup[i].address, phy_setup[i].value);
+        if (phy_setup[i].address == RADIO_PCIE1_ELBI + 0x3a4 ||
+            phy_setup[i].address == RADIO_PCIE1_ELBI + 0x1404) wifi_delay_us(10);
+    }
+    // The external PLL: release its initialisation, override its reset, and
+    // select it as the PHY's input clock.
+    WIFI_RMW(RADIO_PCIE1_UDBG + 0xc700, 0u, 0x1u);
+    WIFI_RMW(RADIO_PCIE1_UDBG + 0xc700, 0x2u, 0u);
+    WIFI_RMW(RADIO_PCIE1_SOC + 0x4004, 0x4u, 0u);
+    WIFI_RMW(RADIO_PCIE1_SOC + 0x4004, 0u, 0x3u << 4);
+    WIFI_RMW(RADIO_PCIE1_PHY + 0x1350, 0u, 0x1u);
+
+    // The reference clock and the channel's idle state.
+    WIFI_WRITE(RADIO_PCIE1_UDBG + 0xc800, 0x421u);
+    WIFI_WRITE(RADIO_PCIE1_PHY + 0x32c, 0u);
+
+    // Equalisation off, then the endpoint comes out of reset.
+    WIFI_WRITE(RADIO_PCIE1_DBI + 0x890, 0x12000u);
+    if (!wifi_pin_output(WIFI_PERST_PIN, 1)) { out_str("wifi: PERST high failed\n"); return 0; }
+    // The stock tree asks for fifteen milliseconds; a Broadcom endpoint whose
+    // own core has to start first may want longer before it answers the poll.
+#ifndef TOKAY_WIFI_PERST_DELAY_US
+#define TOKAY_WIFI_PERST_DELAY_US 15000
+#endif
+    wifi_delay_us(TOKAY_WIFI_PERST_DELAY_US);
+
+    // The ELBI words: exit L1 on request, a manual link-down reset, transfers
+    // pending, no clock gating in L1, NAK while the AXI is pending, and no DBI
+    // exit from L1.
+    WIFI_RMW(WIFI_ELBI + 0x3bc, 0u, 0x1u | (0x1u << 4));
+    WIFI_WRITE(WIFI_ELBI + 0x3a0, 0x2u);
+    WIFI_WRITE(WIFI_ELBI + 0x074, 0x1u);
+    WIFI_RMW(WIFI_ELBI + 0x3a8, (0xfu << 8) | (0xfu << 4) | 0xfu, 0u);
+    WIFI_WRITE(WIFI_ELBI + 0x474, 0x1u);
+    WIFI_WRITE(WIFI_ELBI + 0x1078, 0x1u);
+
+    // The root complex's own configuration: writes to its read-only registers
+    // first, then the auxiliary clock, the L1 substates and the power control.
+    WIFI_WRITE(RADIO_PCIE1_DBI + 0x8bc, 0x1u);
+    WIFI_WRITE(RADIO_PCIE1_DBI + 0xb40, 0x1au);
+    WIFI_WRITE(RADIO_PCIE1_DBI + 0xb44, 0xeau);
+    WIFI_WRITE(RADIO_PCIE1_DBI + 0x44, 0u);
+
+    // The state history buffer the driver's link-up path enables.
+    WIFI_RMW(WIFI_ELBI + 0xc00, 0x4u, 0u);
+    WIFI_WRITE(WIFI_ELBI + 0xc04, 0xffffffffu);
+    WIFI_WRITE(WIFI_ELBI + 0xc08, 0xffffffffu);
+    WIFI_RMW(WIFI_ELBI + 0xc00, 0u, 0x3u);
+
+    // The link state machine, then watch it.
     if (probe_write32(WIFI_ELBI + WIFI_ELBI_LTSSM_ENABLE, 1u)) {
         out_str("wifi: LTSSM enable failed\n");
         return 0;
     }
+    steps++;
+    if (TOKAY_WIFI_STOP_AFTER && steps >= TOKAY_WIFI_STOP_AFTER) return (int)steps;
+    uint32_t word = 0;
+#ifdef TOKAY_WIFI_LINK_ONCE
+    // One read after the training has had time to finish: a read while the link
+    // is still training took the loader down, so the trial says whether the
+    // single later read works and what it says. The driver's own loop waits
+    // about two seconds.
+#ifndef TOKAY_WIFI_LINK_DELAY_US
+#define TOKAY_WIFI_LINK_DELAY_US 50000
+#endif
+    wifi_delay_us(TOKAY_WIFI_LINK_DELAY_US);
+    if (probe_read32(WIFI_ELBI + WIFI_ELBI_RDLH_LINKUP, &word)) {
+        out_str("wifi: link state read failed\n");
+        return 0;
+    }
+    out_str("wifi: link word "); out_hex(word);
+    out_str(" state "); out_hex(radio_ltssm_state(word)); out_char('\n');
+    // One more than the link state machine's state, so 0 still means the read
+    // failed: where the training stops says what is missing.
+    return 1 + (int)radio_ltssm_state(word);
+#endif
     for (unsigned i = 0; i < 200; i++) {
         if (probe_read32(WIFI_ELBI + WIFI_ELBI_RDLH_LINKUP, &word)) {
             out_str("wifi: link state read failed\n");
