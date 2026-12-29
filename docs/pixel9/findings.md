@@ -213,13 +213,22 @@ does reach the Mac and a zero is a real zero.
   second pulse, DEV_WAKE high) followed by HCI Reset produced no bytes at all
   while the gates were closed: a raw read of the first byte came back empty,
   and twelve clock rates with both fraction encodings produced nothing.
-- **The Wi-Fi endpoint powers up.** WLAN_EN, PERST, the PMU's PHY isolation bit
-  (through the secure monitor, with an MMIO fallback), the sysreg's link 1 and
-  PCS lane 0, the shareable window and the S2MPU's per-VID protection all took
-  their writes and read back. Enabling the link state machine is where it stops:
-  the root complex's own registers fault, which is what an unclocked block does,
-  and Google's `exynos_pcie_rc_establish_link` does much more before it gets
-  there (a PHY reset, calibration and equalisation).
+- **The Wi-Fi endpoint powers up, and the root complex now reads.** WLAN_EN,
+  PERST, the PMU's PHY isolation bit (through the secure monitor, with an MMIO
+  fallback), the sysreg's link 1 and PCS lane 0, the shareable window and the
+  S2MPU's per-VID protection all took their writes and read back. The endpoint
+  sits on HSI2's single-lane controller (`PCIE_GEN3A_1`), whose clock gates are
+  in CMU_HSI2 at `0x13000000`: all eight of the ones the driver touches take a
+  forced-on write (manual, clock running, no automatic gating), and with them on
+  **every root-complex window reads without faulting** — ELBI's first word, the
+  LTSSM enable and link-status registers, and the DBI, SOC, PCS, PHY and IA
+  blocks. Before that the same reads faulted, which is what an unclocked block
+  does.
+- **The Wi-Fi link still does not come up.** Enabling the link state machine is
+  where it stops: the write faults and the loader resets, so the trial comes
+  back as Android. Google's `exynos_pcie_rc_establish_link` does a PHY reset,
+  calibration and equalisation before it enables the link, and that sequence is
+  the next thing to port.
 - **Two traps in reading a trial.** A report whose own running time exceeds its
   hold budget clamps to a one-second hold, so every value reads the same; and a
   trial that comes back as Android is about thirty seconds longer than one that

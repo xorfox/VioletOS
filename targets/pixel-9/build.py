@@ -105,7 +105,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           bt_clocks=False, bt_patch=None, bt_patch_baud=2000000, bt_init_baud=115200,
           bt_baud_sweep=False, bt_divider=None, bt_no_power_cycle=False, bt_power_sweep=False,
           bt_sweep_minidriver=False, bt_line=False,
-          wifi_bringup=False, wifi_stage=1, wifi_field=None):
+          wifi_bringup=False, wifi_stage=1, wifi_field=None,
+          wifi_clocks=False, wifi_force_clocks=False, wifi_rc=False):
     out.mkdir(parents=True, exist_ok=True)
     if usb and (qemu or stage):
         sys.exit("pixel-9: --usb currently supports only the on-handset probe")
@@ -317,6 +318,12 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
                       f"-DTOKAY_WIFI_FIELD_ADDR={address:#x}ul",
                       f"-DTOKAY_WIFI_FIELD_SHIFT={shift}",
                       f"-DTOKAY_WIFI_FIELD_BITS={bits}"]
+        if wifi_clocks:
+            flags.append("-DTOKAY_WIFI_CLOCKS")
+        if wifi_rc:
+            flags.append("-DTOKAY_WIFI_RC")
+        if wifi_force_clocks:
+            flags.append("-DTOKAY_WIFI_FORCE_CLOCKS")
     if display_probe:
         flags.append("-DTOKAY_DISPLAY_PROBE")
     if touch_probe:
@@ -500,6 +507,13 @@ def main():
     p.add_argument("--bt-field", choices=("chip", "version", "address"), help="with --bt-bringup, report a nibble of this field instead of the outcome code")
     p.add_argument("--bt-nibble", type=int, default=0, help="which nibble of --bt-field to report (0 is the low nibble of its first byte)")
     p.add_argument("--wifi-bringup", action="store_true", help="with --radio-probe, power the Wi-Fi endpoint and, from stage 2, try to bring its PCIe link up; the outcome is reported through the hold")
+    p.add_argument("--wifi-rc", action="store_true",
+                   help="with --wifi-bringup, power the endpoint, force its clocks and read the root complex's "
+                        "first word: 0 = the read faulted, 1 = zero, 2 = something else")
+    p.add_argument("--wifi-clocks", action="store_true",
+                   help="with --wifi-bringup, report which of the endpoint's eight clock gates take a forced-on write")
+    p.add_argument("--wifi-force-clocks", action="store_true",
+                   help="with --wifi-bringup, force the endpoint's clock gates on before anything reads the root complex")
     p.add_argument("--wifi-stage", type=int, default=1, choices=(1, 2), help="1 powers the endpoint and reads the state back; 2 also enables the link state machine and watches it")
     p.add_argument("--wifi-field", metavar="ADDR:SHIFT:BITS", help="with --wifi-bringup, report a field of one register read after the power-up instead of the outcome code")
     p.add_argument("--display-probe", action="store_true", help="paint into the bootloader's existing DPP framebuffer")
@@ -550,7 +564,8 @@ def main():
           args.bt_clocks, args.bt_patch, args.bt_patch_baud, args.bt_init_baud, args.bt_baud_sweep,
           args.bt_divider, args.bt_no_power_cycle, args.bt_power_sweep, args.bt_sweep_minidriver,
           args.bt_line,
-          args.wifi_bringup, args.wifi_stage, wifi_field)
+          args.wifi_bringup, args.wifi_stage, wifi_field, args.wifi_clocks, args.wifi_force_clocks,
+          args.wifi_rc)
 
 
 if __name__ == "__main__":

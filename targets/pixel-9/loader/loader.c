@@ -613,7 +613,11 @@ void loader_main(u64 image, u64 image_end) {
 #endif
 #elif defined(TOKAY_WIFI_BRINGUP)
     // The same for the Wi-Fi endpoint's power-up and link.
-#ifdef TOKAY_WIFI_FIELD
+#ifdef TOKAY_WIFI_RC
+    int radio_report = tokay_wifi_rc();
+#elif defined(TOKAY_WIFI_CLOCKS)
+    int radio_report = tokay_wifi_clocks();
+#elif defined(TOKAY_WIFI_FIELD)
     int radio_report = tokay_wifi_field();
 #else
     int radio_report = tokay_wifi_bringup();

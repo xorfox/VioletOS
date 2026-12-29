@@ -71,12 +71,67 @@ static int wifi_pin_input(unsigned pin) {
     return !probe_write32(WIFI_PIN_BANK, con & ~(0xfu << (4 * pin)));
 }
 
+// ---- the endpoint's clocks, from Google's cmucal tables --------------------
+// The endpoint sits on HSI2's single-lane controller (PCIE_GEN3A_1), whose
+// gates live in CMU_HSI2 at 0x13000000. The root complex's own registers fault
+// until the block has a clock, which is what an unclocked block does, and the
+// bootloader leaves these gates wherever it liked.
+#define WIFI_CMU_HSI2 0x13000000ul
+static const uint64_t wifi_gate_list[] = {
+    WIFI_CMU_HSI2 + 0x209c, // PHY APB pclk
+    WIFI_CMU_HSI2 + 0x20a4, // the integration layer's clock
+    WIFI_CMU_HSI2 + 0x2088, // DBI aclk
+    WIFI_CMU_HSI2 + 0x208c, // master aclk
+    WIFI_CMU_HSI2 + 0x2090, // slave aclk
+    WIFI_CMU_HSI2 + 0x2094, // the sub-controller's driver APB clock
+    WIFI_CMU_HSI2 + 0x201c, // the PHY reference clock in
+    WIFI_CMU_HSI2 + 0x2098, // PHY debug APB pclk
+};
+#define WIFI_GATE_COUNT (sizeof wifi_gate_list / sizeof wifi_gate_list[0])
+#define WIFI_CLK_CG_VAL (1u << 21)
+#define WIFI_CLK_MANUAL (1u << 20)
+#define WIFI_CLK_AUTO   (1u << 28)
+
+// Force one clock gate on: manual, clock running, no automatic gating. The
+// Bluetooth probe does the same for UART18's gates.
+static int wifi_clock_gate_on(uint64_t address) {
+    uint32_t word = 0;
+    if (probe_read32(address, &word)) return 0;
+    word = (word | WIFI_CLK_MANUAL | WIFI_CLK_CG_VAL) & ~WIFI_CLK_AUTO;
+    if (probe_write32(address, word)) return 0;
+    if (probe_read32(address, &word)) return 0;
+    return (word & WIFI_CLK_CG_VAL) && (word & WIFI_CLK_MANUAL);
+}
+
+static unsigned wifi_clocks_enable(void) {
+    unsigned bits = 0;
+    for (unsigned i = 0; i < WIFI_GATE_COUNT && i < 8; i++)
+        if (wifi_clock_gate_on(wifi_gate_list[i])) bits |= 1u << i;
+    out_str("wifi: clock bits "); out_hex(bits); out_char('\n');
+    return bits;
+}
+
+#ifdef TOKAY_WIFI_CLOCKS
+// Which of the endpoint's clock gates take a forced-on write: one bit each.
+int tokay_wifi_clocks(void) {
+    uint64_t state[10];
+    read_cpu_state(state);
+    if (state[3]) wifi_hz = state[3];
+    return (int)wifi_clocks_enable();
+}
+#endif
+
 int tokay_wifi_bringup(void) {
     uint64_t state[10];
     read_cpu_state(state);
     if (state[3]) wifi_hz = state[3];
     out_str("wifi: Broadcom endpoint on PCIe channel 1, stage ");
     out_dec(TOKAY_WIFI_STAGE); out_char('\n');
+#ifdef TOKAY_WIFI_FORCE_CLOCKS
+    // Before anything reads the root complex: its registers fault until the
+    // block has a clock.
+    wifi_clocks_enable();
+#endif
 
     // Power: WLAN_EN high for 10 ms, as bcmdhd does, then PERST high for the
     // 15 ms the stock tree's perst-delay-us asks for.
@@ -162,6 +217,40 @@ int tokay_wifi_bringup(void) {
     return 1;
 #endif
 }
+
+#ifdef TOKAY_WIFI_RC
+// Can the root complex's own registers be read at all, with the endpoint
+// powered and its clock gates forced? 0 = the read faulted, 1 = it answered
+// zero, 2 = it answered something else.
+int tokay_wifi_rc(void) {
+    int outcome = tokay_wifi_bringup();
+    if (outcome == 0) return 0;
+    wifi_clocks_enable();
+    // One bit per register the root complex exposes, in the order the driver
+    // touches them: a bit is set when the read did not fault.
+    static const uint64_t registers[] = {
+        RADIO_PCIE1_ELBI,                       // the ELBI window's first word
+        RADIO_PCIE1_ELBI + WIFI_ELBI_LTSSM_ENABLE,
+        RADIO_PCIE1_ELBI + WIFI_ELBI_RDLH_LINKUP,
+        RADIO_PCIE1_DBI,                        // the design's own registers
+        RADIO_PCIE1_SOC,
+        RADIO_PCIE1_PCS,
+        RADIO_PCIE1_PHY,
+        RADIO_PCIE1_IA,
+    };
+    unsigned bits = 0;
+    for (unsigned i = 0; i < 8; i++) {
+        uint32_t word = 0;
+        if (probe_read32(registers[i], &word)) {
+            out_str("wifi: read faulted at "); out_hex(registers[i]); out_char('\n');
+            continue;
+        }
+        out_str("wifi: "); out_hex(registers[i]); out_str(" = "); out_hex(word); out_char('\n');
+        bits |= 1u << i;
+    }
+    return (int)bits;
+}
+#endif
 
 #ifdef TOKAY_WIFI_FIELD
 // A nibble of one register read after the power-up, for a Mac that cannot read
