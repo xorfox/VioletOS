@@ -194,10 +194,13 @@ back the way that probe's log is read: the panel console during the trial, the
 APC UART if a USB-Cereal adapter is attached, or the pstore wrapper described in
 [findings](findings.md).
 
-Host test: `targets/pixel-9/test_radio_probe.c`, registered in
-`tools/run_unit_tests.py` as `tokay_radio_probe`. It checks the pin table
-against the block and bank index it was derived from, every decoder, and the
-address constants.
+Host tests, both registered in `tools/run_unit_tests.py`:
+[test_radio_probe.c](../../targets/pixel-9/test_radio_probe.c) checks the pin
+table against the block and bank index it was derived from, every decoder and
+the address constants; [test_radio_probe_run.c](../../targets/pixel-9/test_radio_probe_run.c)
+runs the probe's own body against a fake register file, with and without the
+PCIe registers, and checks what it reads — including that it never reads the
+UART's transmit or receive register — and what it says about it.
 
 ## Firmware (package 7.2)
 

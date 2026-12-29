@@ -118,13 +118,15 @@ The Wi-Fi and Bluetooth firmware lives there, and VioletOS cannot read `/vendor`
 
 ## Host test
 
-`make test-unit` runs [test_loader.c](test_loader.c) for both handset and QEMU layouts (the ramoops header rules Linux checks, the device tree report against a tree shaped like the published one, and truncated and corrupted trees), [test_usb.c](test_usb.c) (the generic DWC3 endpoint against a fake register file, descriptors, read-only log chunks and control events), [test_ufs.c](test_ufs.c) (the UFS probe's request descriptors in both unit systems, command UPIUs, nexus mask, GPT and Android A/B records), [test_display.c](test_display.c) (DPP descriptor validation, cropping, compression rejection and pixel packing), and [test_radio_probe.c](test_radio_probe.c) (the radio probe's pin table, decoders and addresses, none of which touch hardware). Alone:
+`make test-unit` runs [test_loader.c](test_loader.c) for both handset and QEMU layouts (the ramoops header rules Linux checks, the device tree report against a tree shaped like the published one, and truncated and corrupted trees), [test_usb.c](test_usb.c) (the generic DWC3 endpoint against a fake register file, descriptors, read-only log chunks and control events), [test_ufs.c](test_ufs.c) (the UFS probe's request descriptors in both unit systems, command UPIUs, nexus mask, GPT and Android A/B records), [test_display.c](test_display.c) (DPP descriptor validation, cropping, compression rejection and pixel packing), [test_radio_probe.c](test_radio_probe.c) (the radio probe's pin table, decoders and addresses, none of which touch hardware) and [test_radio_probe_run.c](test_radio_probe_run.c) (the probe's body against a fake register file, with and without the PCIe registers). Alone:
 
 ```sh
 cc -std=c11 -Wall -Wextra -Werror -O2 targets/pixel-9/test_loader.c -o /tmp/tokay-loader && /tmp/tokay-loader
 cc -std=c11 -Wall -Wextra -Werror -O2 targets/pixel-9/test_usb.c -o /tmp/tokay-usb && /tmp/tokay-usb
 cc -std=c11 -Wall -Wextra -Werror -O2 targets/pixel-9/test_display.c -o /tmp/tokay-display && /tmp/tokay-display
 cc -std=c11 -Wall -Wextra -Werror -O2 targets/pixel-9/test_radio_probe.c -o /tmp/tokay-radio-probe && /tmp/tokay-radio-probe
+cc -std=c11 -Wall -Wextra -Werror -O2 targets/pixel-9/test_radio_probe_run.c -o /tmp/tokay-radio-run && /tmp/tokay-radio-run
+cc -std=c11 -Wall -Wextra -Werror -O2 -DTOKAY_RADIO_PCIE targets/pixel-9/test_radio_probe_run.c -o /tmp/tokay-radio-run-pcie && /tmp/tokay-radio-run-pcie
 ```
 
 ## Stock device tree
