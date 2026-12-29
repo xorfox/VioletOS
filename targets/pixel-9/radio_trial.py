@@ -19,8 +19,7 @@ Nothing here writes a partition: the only command sent is `fastboot boot`.
 """
 import argparse
 import json
-import re
-import shlex
+import os
 import subprocess
 import sys
 import time
@@ -102,6 +101,39 @@ def decode(off_seconds, base, step, overhead):
     return int(round((off_seconds - overhead - base) / step))
 
 
+def build_report(label, address, shift, bits, base, out_root, fastboot_reset=True):
+    """Build a --radio-report image for one register field."""
+    out = os.path.join(out_root, f"tokay-report-{label}")
+    command = [sys.executable, "targets/pixel-9/build.py", "--radio-probe",
+               "--radio-report", f"{int(address, 16) if isinstance(address, str) else address:#x}:{shift}:{bits}",
+               "--report-base", str(base), "--out", out]
+    if fastboot_reset:
+        command.append("--fastboot-reset")
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode:
+        raise SystemExit(f"radio_trial: building {label} failed: {result.stdout}{result.stderr}".strip())
+    return os.path.join(out, "boot.img")
+
+
+def batch(plan_path, args):
+    """Build and run one trial per plan entry, appending each result to --json."""
+    with open(plan_path) as f:
+        plan = json.load(f)
+    for entry in plan:
+        image = build_report(entry["label"], entry["address"], entry.get("shift", 0),
+                             entry.get("bits", 8), args.base, args.out_root, not args.watchdog)
+        left, back, back_mode = trial(image, args.list_cmd, args.timeout)
+        off = back - left
+        value = decode(off, args.base, args.step, args.overhead)
+        print(f"{entry['label']:>18} = {value}  (off the bus {off:.2f} s, back as {back_mode})")
+        if args.json:
+            with open(args.json, "a") as f:
+                f.write(json.dumps({**entry, "image": image, "off_seconds": round(off, 3),
+                                    "value": value, "returned_as": back_mode,
+                                    "at": time.strftime("%Y-%m-%d %H:%M:%S")}) + "\n")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("image", nargs="?", help="the boot.img to boot as a RAM trial")
@@ -112,6 +144,12 @@ def main():
     parser.add_argument("--timeout", type=float, default=400.0)
     parser.add_argument("--list-cmd", default=DEFAULT_LIST_CMD)
     parser.add_argument("--json", help="append this trial to a JSON lines file")
+    parser.add_argument("--batch", metavar="PLAN.json",
+                        help="build and run one --radio-report trial per entry of a plan "
+                             "([{label, address, shift, bits}, ...])")
+    parser.add_argument("--out-root", default="build/sel4", help="where --batch builds its images")
+    parser.add_argument("--watchdog", action="store_true",
+                        help="with --batch, end each image with the watchdog reset instead of reboot mode 0xfc")
     parser.add_argument("--selftest", action="store_true",
                         help="measure a simulated phone that is absent for 27 s and check the decoding")
     args = parser.parse_args()
@@ -139,10 +177,12 @@ def main():
         print(f"selftest: off the bus {off:.2f} s, decoded value {value} (expected 7)")
         return 0 if abs(value - 7) <= 1 else 1
 
-    if not args.image:
-        parser.error("an image is required unless --selftest is given")
+    if not args.image and not args.batch:
+        parser.error("an image or --batch is required unless --selftest is given")
     ensure_fastboot(args.list_cmd)
     try:
+        if args.batch:
+            return batch(args.batch, args)
         left, back, back_mode = trial(args.image, args.list_cmd, args.timeout)
     except subprocess.TimeoutExpired:
         raise SystemExit("radio_trial: fastboot did not answer; the bootloader is wedged and a power hold recovers it")
