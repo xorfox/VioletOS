@@ -95,12 +95,17 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           touch_probe_marker=False, handoff_check="all", touch_probe_stage=5, touch_probe_enable_clock=False, ufs_probe=False,
           touch_probe_expect_timeout=False, touch_probe_enable_qch=False, touch_probe_enable_gates=False,
           touch_probe_mux_osc=False, touch_probe_config_spi=False, touch_probe_reset_gpio=False,
-          touch_probe_read_rails=False, touch_probe_enable_rails=False):
+          touch_probe_read_rails=False, touch_probe_enable_rails=False,
+          radio_probe=False, radio_probe_pcie=False):
     out.mkdir(parents=True, exist_ok=True)
     if usb and (qemu or stage):
         sys.exit("pixel-9: --usb currently supports only the on-handset probe")
     if ufs_probe and (qemu or stage or usb or display_probe or touch_probe):
         sys.exit("pixel-9: --ufs-probe is a standalone on-handset read-only probe")
+    if radio_probe and (qemu or stage or usb or display_probe or touch_probe or ufs_probe):
+        sys.exit("pixel-9: --radio-probe is a standalone on-handset read-only probe")
+    if radio_probe_pcie and not radio_probe:
+        sys.exit("pixel-9: --radio-probe-pcie requires --radio-probe")
     if display_probe and (qemu or stage or usb):
         sys.exit("pixel-9: --display-probe is a standalone on-handset probe")
     if touch_probe and (qemu or stage or usb):
@@ -178,6 +183,10 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         flags.append("-DTOKAY_USB")
     if ufs_probe:
         flags.append("-DTOKAY_UFS_PROBE")
+    if radio_probe:
+        flags.append("-DTOKAY_RADIO_PROBE")
+    if radio_probe_pcie:
+        flags.append("-DTOKAY_RADIO_PCIE")
     if display_probe:
         flags.append("-DTOKAY_DISPLAY_PROBE")
     if touch_probe:
@@ -273,6 +282,8 @@ def main():
     p.add_argument("--fastboot-log", action="store_true", help="also write a marker in the bootloader log at 0xfd800000")
     p.add_argument("--usb", action="store_true", help="expose the probe log over read-only DWC3 USB request 0x52")
     p.add_argument("--ufs-probe", action="store_true", help="read UFS host state, GPT and Android A/B metadata without writing storage")
+    p.add_argument("--radio-probe", action="store_true", help="read the Wi-Fi and Bluetooth handoff state: pins, PMU, sysreg, S2MPU and the Bluetooth UART")
+    p.add_argument("--radio-probe-pcie", action="store_true", help="with --radio-probe, also read the PCIe channel 1 root complex's own registers, which may be unclocked")
     p.add_argument("--display-probe", action="store_true", help="paint into the bootloader's existing DPP framebuffer")
     p.add_argument("--touch-probe", action="store_true", help="send Synaptics IDENTIFY over SPI20 without reset or clock changes")
     p.add_argument("--handoff-only", action="store_true", help="with --touch-probe, check GIC/timer handoff state instead of SPI")
@@ -295,7 +306,8 @@ def main():
           args.touch_probe_marker, args.handoff_check, args.touch_probe_stage, args.touch_probe_enable_clock, args.ufs_probe,
           args.touch_probe_expect_timeout, args.touch_probe_enable_qch, args.touch_probe_enable_gates, args.touch_probe_mux_osc,
           args.touch_probe_config_spi, args.touch_probe_reset_gpio,
-          args.touch_probe_read_rails, args.touch_probe_enable_rails)
+          args.touch_probe_read_rails, args.touch_probe_enable_rails,
+          args.radio_probe, args.radio_probe_pcie)
 
 
 if __name__ == "__main__":

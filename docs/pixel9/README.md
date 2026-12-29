@@ -13,6 +13,12 @@ Read this page, the plan's two hardware tables, and [AGENTS.md](../../AGENTS.md)
 - Every package marked **needs probe data** stays blocked until a probe log exists.
 - Everything marked **host** can be done now.
 
+## State on December 28, 2026
+
+- **Home, Touch and app use work on the handset from slot A**; see [findings](findings.md).
+- **Storage is the open blocker for anything that needs a file from `/vendor`** (including radio firmware): a read-only UFS probe exists and its transfer requests do not complete. See [ufs](ufs.md).
+- **Wi-Fi and Bluetooth** now have a recon document, a read-only handoff probe and a package plan in [wifi-bluetooth.md](wifi-bluetooth.md). The probe has not run on the handset.
+
 ## Packages
 
 | Id | Package | Kind | Depends on | Status |
@@ -39,8 +45,13 @@ Read this page, the plan's two hardware tables, and [AGENTS.md](../../AGENTS.md)
 | 5.3 | Ten timed trials that return to Fastboot | **person** | 5.2 or UART | blocked |
 | 6.1 | Tests, README, `make pixel9` | host | all of the above | open |
 | 6.2 | Eight cores | host, then person | 2.3 | blocked |
+| 7.1 | Wi-Fi and Bluetooth recon, read-only handoff probe, host test | host, then person | none | host done; handset run pending |
+| 7.2 | Radio firmware inventory from the factory `vendor.img` | host | 7.1 | open |
+| 7.3 | Bluetooth: UART18, the five pins and the Broadcom patch download | host, then person | 7.1, 7.2 | open |
+| 7.4 | Wi-Fi: PCIe channel 1 up to a link and an endpoint ID | host, then person | 7.1 | open |
+| 7.5 | Wi-Fi: the `bcmdhd` host side and Radio's Wi-Fi interface | host, then person | 7.2, 7.4 | open |
 
-Packages with no dependency between them can run in parallel: today that is 3.3, 4.1, 4.2 and 5.1.
+Packages with no dependency between them can run in parallel: today that is 3.3, 4.1, 4.2 and 5.1, and among the radio packages 7.2 and 7.4.
 
 ## Rules for every package
 
@@ -73,6 +84,8 @@ In this repository the Moto G Play 2024 port is the model for everything: [targe
 
 - [Findings from the handset](findings.md)
 - [Stock device tree](stock-device-tree.md)
+- [UFS and boot control](ufs.md)
+- [Wi-Fi and Bluetooth](wifi-bluetooth.md)
 - [Phase 1: loader](phase-1-loader.md)
 - [Phase 2: seL4 platform](phase-2-kernel.md)
 - [Phase 3: Supervisor backend and display](phase-3-supervisor-display.md)

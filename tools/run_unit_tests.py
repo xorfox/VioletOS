@@ -1675,6 +1675,7 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
         ("tokay_touch_probe_gpio", ["targets/pixel-9/test_touch_probe.c"], "build/tests/tokay-touch-probe-gpio", [*wlan_c_flags, "-Werror", "-DTOKAY_TOUCH_RESET_GPIO", "-DTOKAY_TOUCH_CONFIG_SPI", "-DTOKAY_TOUCH_ENABLE_QCH", "-DTOKAY_TOUCH_ENABLE_CLOCK"]),
         ("tokay_usb", ["targets/pixel-9/test_usb.c"], "build/tests/tokay-usb", [*wlan_c_flags, "-Werror"]),
         ("tokay_ufs", ["targets/pixel-9/test_ufs.c"], "build/tests/tokay-ufs", [*wlan_c_flags, "-Werror"]),
+        ("tokay_radio_probe", ["targets/pixel-9/test_radio_probe.c"], "build/tests/tokay-radio-probe", [*wlan_c_flags, "-Werror"]),
         ("tokay_display", ["targets/pixel-9/test_display.c"], "build/tests/tokay-display", [*wlan_c_flags, "-Werror"]),
         ("fogona_scan_timing", ["targets/moto-g-play-2024/wlan/test_scan_timing.c"], "build/tests/fogona-scan-timing", wlan_c_flags),
         ("fogona_scan_request", ["targets/moto-g-play-2024/wlan/test_scan_request.c"], "build/tests/fogona-scan-request", wlan_c_flags),
