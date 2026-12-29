@@ -62,6 +62,23 @@ void read_cpu_state(uint64_t out[10]);
 #define BT_USI_OPTION_CLKREQ_ON (1u << 1)
 #define BT_USI_OPTION_CLKSTOP_ON (1u << 2)
 
+// ---- UART18's clocks, from Google's cmucal tables -------------------------
+// The stock tree gives serial_18 two clocks: id 11 is MUX_APM_FUNC and id 16
+// is DOUT_CLK_APM_USI1_UART, so UART18 is the APM USI1 block. Its path is
+// MUX_CLKCMU_APM_FUNC -> GATE_CLKCMU_APM_FUNC -> DIV_CLK_APM_USI1_UART -> the
+// block's ipclk and pclk gates, all in the APM CMU at 0x15400000.
+#define BT_CMU_APM          0x15400000ul
+#define BT_CLK_MUX_FUNC     (BT_CMU_APM + 0x1000ul)
+#define BT_CLK_MUX_FUNCSRC  (BT_CMU_APM + 0x1004ul)
+#define BT_CLK_DIV_USI1     (BT_CMU_APM + 0x1818ul)
+#define BT_CLK_GAT_FUNC     (BT_CMU_APM + 0x20d4ul)
+#define BT_CLK_GAT_IPCLK    (BT_CMU_APM + 0x20f4ul)
+#define BT_CLK_GAT_PCLK     (BT_CMU_APM + 0x20f8ul)
+#define BT_CLK_GAT_RSTNSYNC (BT_CMU_APM + 0x2148ul)
+#define BT_CLK_CG_VAL       (1u << 21)
+#define BT_CLK_MANUAL       (1u << 20)
+#define BT_CLK_AUTO         (1u << 28)
+
 // ---- UART18 ----------------------------------------------------------------
 #define BT_UART      0x155d0000ul
 #define BT_ULCON     0x00u
@@ -228,34 +245,26 @@ static int bt_hci_command(uint16_t opcode, const uint8_t *params, uint8_t plen) 
     return 1;
 }
 
-// One H4 event: the 0x04 type byte, the event code, the length and that many
-// bytes. `payload` receives the event code and then its bytes, which is what a
-// Command Complete is parsed from. Anything else on the wire is skipped, and a
-// packet that does not finish is a failure.
+// One H4 event. The controller's reply can be preceded by bytes it emitted
+// while it was starting, and a parser that assumes the first byte is the event
+// type gives up on them: at 40 and 100 MHz the single-rate trials saw bytes and
+// still reported no reply. This scans for an event header instead, and gives up
+// after a bounded number of bytes.
 static int bt_hci_event(uint8_t *payload, uint8_t max, uint8_t *length, uint64_t timeout_us) {
-    uint8_t type = 0;
-    if (!bt_uart_get(&type, timeout_us)) return 0;
-    for (unsigned skipped = 0; type != 0x04 && skipped < 8; skipped++) {
+    for (unsigned scanned = 0; scanned < 64; scanned++) {
+        uint8_t type = 0;
+        if (!bt_uart_get(&type, scanned ? 20000u : timeout_us)) return 0;
+        if (type != 0x04) continue;
         uint8_t code = 0, plen = 0;
-        if (!bt_uart_get(&code, 100000u) || !bt_uart_get(&plen, 100000u)) return 0;
-        for (uint8_t i = 0; i < plen; i++) {
-            uint8_t discard;
-            if (!bt_uart_get(&discard, 100000u)) return 0;
-        }
-        if (!bt_uart_get(&type, timeout_us)) return 0;
+        if (!bt_uart_get(&code, 20000u) || !bt_uart_get(&plen, 20000u)) return 0;
+        if (plen > max - 1u) continue; // not an event this buffer can hold
+        payload[0] = code;
+        for (uint8_t i = 0; i < plen; i++)
+            if (!bt_uart_get(&payload[1 + i], 20000u)) return 0;
+        *length = (uint8_t)(plen + 1);
+        return 1;
     }
-    if (type != 0x04) return 0;
-    uint8_t code = 0, plen = 0;
-    if (!bt_uart_get(&code, 100000u) || !bt_uart_get(&plen, 100000u)) return 0;
-    if (max < 1) return 0;
-    payload[0] = code;
-    for (uint8_t i = 0; i < plen; i++) {
-        uint8_t byte = 0;
-        if (!bt_uart_get(&byte, 100000u)) return 0;
-        if (1 + i < max) payload[1 + i] = byte;
-    }
-    *length = (uint8_t)(plen + 1);
-    return 1;
+    return 0;
 }
 
 // Send a command and wait for its Command Complete. `params` receives the
@@ -344,6 +353,35 @@ static int bt_uart_configure(uint64_t rate, int table) {
     return 1;
 }
 
+// Force one clock gate on: manual, clock running, no automatic gating. The
+// touch probe does the same for USI2's gates.
+static int bt_clock_gate_on(uint64_t address) {
+    uint32_t word = 0;
+    if (bt_read(address, &word)) return 0;
+    word = (word | BT_CLK_MANUAL | BT_CLK_CG_VAL) & ~BT_CLK_AUTO;
+    if (bt_write(address, word)) return 0;
+    if (bt_read(address, &word)) return 0;
+    return (word & BT_CLK_CG_VAL) && (word & BT_CLK_MANUAL);
+}
+
+// The four gates on UART18's clock path. The muxes and the divider keep what
+// the bootloader left, so the baud clock is whatever the path already carries.
+static int bt_clocks_enable(void) {
+    int ok = bt_clock_gate_on(BT_CLK_GAT_FUNC);
+    ok &= bt_clock_gate_on(BT_CLK_GAT_IPCLK);
+    ok &= bt_clock_gate_on(BT_CLK_GAT_PCLK);
+    ok &= bt_clock_gate_on(BT_CLK_GAT_RSTNSYNC);
+    uint32_t word = 0;
+    if (!bt_read(BT_CLK_MUX_FUNC, &word)) { out_str("bt: mux func "); out_hex(word & 3u); out_char('\n'); }
+    if (!bt_read(BT_CLK_MUX_FUNCSRC, &word)) { out_str("bt: mux funcsrc "); out_hex(word & 3u); out_char('\n'); }
+    if (!bt_read(BT_CLK_DIV_USI1, &word)) {
+        out_str("bt: divider "); out_hex(word & 0x7fu);
+        out_str(" busy "); out_dec((word >> 16) & 1u); out_char('\n');
+    }
+    out_str("bt: clocks "); out_str(ok ? "on\n" : "not all on\n");
+    return ok;
+}
+
 // The bus side of the bring-up, once: the USI block and the pins do not
 // change between attempts.
 static int bt_bus_setup(void) {
@@ -361,6 +399,7 @@ static int bt_hci_reset(uint64_t timeout_us) {
 int tokay_bt_bringup(void) {
     bt_ticks();
     bt_saw_bytes = 0;
+    if (!bt_clocks_enable()) { out_str("bt: clock gates did not take\n"); return 0; }
     out_str("bt: Broadcom controller on UART18, rate ");
     out_dec(TOKAY_BT_BAUD_RATE); out_str(" rts "); out_dec(TOKAY_BT_RTS); out_char('\n');
     if (!bt_bus_setup()) return 0;
@@ -460,6 +499,29 @@ int tokay_bt_diag(void) {
 }
 #endif
 
+#ifdef TOKAY_BT_CLOCKS
+// What the clock path holds. Eight bits:
+//   bit 0  the APM function gate took the forced-on write
+//   bit 1  the UART18 ipclk gate
+//   bit 2  the UART18 pclk gate
+//   bit 3  the UART18 reset-sync gate
+//   bits 4-5  MUX_CLKCMU_APM_FUNC's select
+//   bits 6-7  MUX_CLKCMU_APM_FUNCSRC's select
+int tokay_bt_clocks(void) {
+    unsigned bits = 0;
+    uint32_t word = 0;
+    bt_ticks();
+    if (bt_clock_gate_on(BT_CLK_GAT_FUNC)) bits |= 1u << 0;
+    if (bt_clock_gate_on(BT_CLK_GAT_IPCLK)) bits |= 1u << 1;
+    if (bt_clock_gate_on(BT_CLK_GAT_PCLK)) bits |= 1u << 2;
+    if (bt_clock_gate_on(BT_CLK_GAT_RSTNSYNC)) bits |= 1u << 3;
+    if (!bt_read(BT_CLK_MUX_FUNC, &word)) bits |= (word & 3u) << 4;
+    if (!bt_read(BT_CLK_MUX_FUNCSRC, &word)) bits |= (word & 3u) << 6;
+    out_str("bt: clock bits "); out_hex(bits); out_char('\n');
+    return (int)bits;
+}
+#endif
+
 #ifdef TOKAY_BT_RAW
 // What does the controller actually send? The pair sweep saw a reply that the
 // single-rate bring-up did not, and the two differ only in how long they settle
@@ -469,6 +531,7 @@ int tokay_bt_diag(void) {
 int tokay_bt_raw(void) {
     uint8_t first = 0, discard;
     bt_ticks();
+    if (!bt_clocks_enable()) return 0;
     if (!bt_bus_setup()) return 0;
     if (!bt_power_off() || !bt_power_on()) return 0;
     bt_delay_us(30000);
@@ -491,25 +554,26 @@ int tokay_bt_raw(void) {
 // for the first rate, 2 for the second and 0 when neither answered.
 int tokay_bt_sweep_pair(void) {
     bt_ticks();
+    if (!bt_clocks_enable()) return 0;
     if (!bt_bus_setup()) return 0;
     for (unsigned k = 0; k < 4; k++) {
         unsigned rate_index = 2 * TOKAY_BT_SWEEP_PAIR + (k / 2), table = k & 1;
         if (rate_index >= BT_SWEEP_COUNT) break;
         if (!bt_power_off() || !bt_power_on()) return 0;
-        bt_delay_us(30000);
+        bt_delay_us(20000);
         if (!bt_uart_configure(bt_sweep_rates[rate_index], table)) return 0;
         bt_uart_flush();
         uint8_t discard;
-        while (bt_uart_get(&discard, 10000u)) { }
+        while (bt_uart_get(&discard, 5000u)) { }
         bt_saw_bytes = 0;
         bt_delay_us(1000);
-        int status = bt_hci_reset(150000u);
+        int status = bt_hci_reset(100000u);
         out_str("bt: pair "); out_dec(TOKAY_BT_SWEEP_PAIR);
         out_str(" rate "); out_dec(bt_sweep_rates[rate_index]);
         out_str(" table "); out_dec(table);
         out_str(" reset status "); out_dec(status < 0 ? 999 : (uint64_t)status);
         out_str(" bytes "); out_dec(bt_saw_bytes ? 1 : 0); out_char('\n');
-        while (bt_uart_get(&discard, 10000u)) { }
+        while (bt_uart_get(&discard, 5000u)) { }
         if (status == 0) return (int)(k / 2) + 1;
     }
     out_str("bt: neither rate of the pair answered\n");
@@ -524,6 +588,7 @@ int tokay_bt_sweep_pair(void) {
 int tokay_bt_sweep(void) {
     bt_ticks();
     out_str("bt: sweeping "); out_dec(BT_SWEEP_COUNT); out_str(" clock rates\n");
+    if (!bt_clocks_enable()) return 0;
     if (!bt_bus_setup()) return 0;
     for (unsigned i = 0; i < BT_SWEEP_ATTEMPTS; i++) {
         unsigned rate_index = i / 2, table = i & 1;

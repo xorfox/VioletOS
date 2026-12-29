@@ -101,6 +101,7 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           report_scale=1, report_chunk=None,
           bt_bringup=False, bt_baud_rate=24576000, bt_rts=False, bt_field=None, bt_nibble=0, bt_sweep=False,
           bt_power_cycle=False, bt_sweep_const=None, bt_diag=False, bt_sweep_pair=None, bt_raw=False,
+          bt_clocks=False,
           wifi_bringup=False, wifi_stage=1, wifi_field=None):
     out.mkdir(parents=True, exist_ok=True)
     if usb and (qemu or stage):
@@ -262,6 +263,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
             flags.append("-DTOKAY_BT_DIAG")
         if bt_raw:
             flags.append("-DTOKAY_BT_RAW")
+        if bt_clocks:
+            flags.append("-DTOKAY_BT_CLOCKS")
         if bt_sweep_pair is not None:
             flags.append(f"-DTOKAY_BT_SWEEP_PAIR={bt_sweep_pair}")
         if bt_field:
@@ -399,6 +402,8 @@ def main():
     p.add_argument("--bt-sweep-pair", type=int,
                    help="with --bt-bringup, try the two rates at 2*N and 2*N+1 with both fraction encodings and "
                         "report which one answered: 0 neither, 1 the first, 2 the second")
+    p.add_argument("--bt-clocks", action="store_true",
+                   help="with --bt-bringup, force UART18's clock gates on and report the gates and muxes")
     p.add_argument("--bt-raw", action="store_true",
                    help="with --bt-bringup, send HCI Reset and report the first byte that comes back: 0 for "
                         "nothing, 16 plus the byte's low nibble otherwise")
@@ -457,6 +462,7 @@ def main():
           args.report_scale, args.report_chunk,
           args.bt_bringup, args.bt_baud_rate, args.bt_rts, args.bt_field, args.bt_nibble, args.bt_sweep,
           args.bt_power_cycle, args.bt_sweep_const, args.bt_diag, args.bt_sweep_pair, args.bt_raw,
+          args.bt_clocks,
           args.wifi_bringup, args.wifi_stage, wifi_field)
 
 
