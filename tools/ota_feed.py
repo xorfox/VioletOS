@@ -172,6 +172,14 @@ def _san_entry(host):
         return f"DNS:{host}"
 
 
+# OpenSSL 3.2 and later refuse a certificate that has no Authority Key
+# Identifier, and a leaf whose Authority Key Identifier names no key. LibreSSL
+# adds neither, so both are asked for on the CA and on the server certificate.
+# "keyid:always" would say the same thing, but LibreSSL rejects it. A CA made
+# before this carries a stamp that no longer matches and is made again.
+_CA_STAMP = "key-identifiers-v1"
+
+
 def generate_test_tls(cert_dir, host):
     """Create a local P-256 test CA + server cert for `host` (DNS name or IP)."""
     d = Path(cert_dir)
@@ -179,20 +187,31 @@ def generate_test_tls(cert_dir, host):
     ca_pem, ca_key = d / "ca.pem", d / "ca-key.pem"
     server_pem, server_key = d / "server.pem", d / "server-key.pem"
     host_stamp = d / "server.host"
-    if not ca_pem.exists() or not ca_key.exists():
+    ca_stamp = d / "ca.stamp"
+    if (not ca_pem.exists() or not ca_key.exists() or not ca_stamp.exists()
+            or ca_stamp.read_text().strip() != _CA_STAMP):
         _openssl("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(ca_key))
         _openssl(
             "req", "-x509", "-new", "-sha256", "-key", str(ca_key), "-days", "3650",
             "-subj", "/CN=VioletOS Local OTA Test CA",
             "-addext", "basicConstraints=critical,CA:TRUE",
             "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+            "-addext", "subjectKeyIdentifier=hash",
+            "-addext", "authorityKeyIdentifier=keyid",
             "-out", str(ca_pem),
         )
+        ca_stamp.write_text(_CA_STAMP + "\n")
     if not server_pem.exists() or not server_key.exists() or not host_stamp.exists() or host_stamp.read_text().strip() != host:
         csr, ext = d / "server.csr", d / "server.ext"
         _openssl("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(server_key))
         _openssl("req", "-new", "-key", str(server_key), "-subj", f"/CN={host}", "-out", str(csr))
-        ext.write_text(f"subjectAltName={_san_entry(host)}\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n")
+        ext.write_text(
+            f"subjectAltName={_san_entry(host)}\n"
+            "basicConstraints=CA:FALSE\n"
+            "extendedKeyUsage=serverAuth\n"
+            "subjectKeyIdentifier=hash\n"
+            "authorityKeyIdentifier=keyid\n"
+        )
         # Explicit -sha256: LibreSSL defaults to ECDSA-SHA1 otherwise, which rustls rejects.
         _openssl(
             "x509", "-req", "-sha256", "-in", str(csr),
