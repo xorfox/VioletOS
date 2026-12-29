@@ -36,6 +36,18 @@ static uint8_t tx[512], rx[512];
 static size_t tx_len, rx_len, rx_pos;
 static uint64_t counter;
 static int uart_faults;
+static long uart_answer_divisor = -1; // the UBRDIV the fake controller understands
+
+static void fake_queue_reset_reply(void) {
+    static const uint8_t reply[] = {0x04, 0x0e, 0x03, 0x00, 0x03, 0x0c};
+    for (unsigned i = 0; i < sizeof reply && rx_len < sizeof rx; i++) rx[rx_len++] = reply[i];
+}
+
+static uint32_t fake_ubrdiv(void) {
+    for (size_t i = 0; i < fake_count; i++)
+        if (fake[i].addr == FAKE_UART + 0x28) return fake[i].value;
+    return 0;
+}
 
 int probe_read32(uint64_t addr, uint32_t *out) {
     if (addr == FAKE_UART + 0x18) { // UFSTAT: the receive count, never transmit-full
@@ -56,6 +68,13 @@ int probe_read32(uint64_t addr, uint32_t *out) {
 int probe_write32(uint64_t addr, uint32_t value) {
     if (addr == FAKE_UART + 0x20) { // UTXH: the host's byte
         if (tx_len < sizeof tx) tx[tx_len++] = (uint8_t)value;
+        // A controller that understands the current divisor answers Reset.
+        if (uart_answer_divisor >= 0 && tx_len >= 4 &&
+            (uint32_t)uart_answer_divisor == fake_ubrdiv() &&
+            tx[tx_len - 4] == 0x01 && tx[tx_len - 3] == 0x03 &&
+            tx[tx_len - 2] == 0x0c && tx[tx_len - 1] == 0x00) {
+            fake_queue_reset_reply();
+        }
         return 0;
     }
     if (uart_faults && (addr & ~0xfful) == FAKE_UART) return 1;
@@ -86,11 +105,15 @@ static void reset_device(void) {
     text_len = 0;
     text[0] = 0;
     uart_faults = 0;
-    // The four banks the bring-up touches, with their pins as inputs.
-    const uint64_t banks[] = {BT_REG_ON, BT_DEV_WAKE, BT_DBO, BT_HOST_WAKE};
-    for (unsigned i = 0; i < 4; i++) {
+    uart_answer_divisor = -1;
+    // The four banks the bring-up touches, with their pins as inputs, plus
+    // UART18's own pin group, and the USI block's registers.
+    const uint64_t banks[] = {BT_REG_ON, BT_DEV_WAKE, BT_DBO, BT_HOST_WAKE, BT_UART_PINS,
+                              BT_USI_SYSREG, BT_USI_CON, BT_USI_OPTION};
+    for (unsigned i = 0; i < 8; i++) {
         fake[fake_count].addr = banks[i]; fake[fake_count].value = 0; fake_count++;
         fake[fake_count].addr = banks[i] + 4; fake[fake_count].value = 0; fake_count++;
+        fake[fake_count].addr = banks[i] + 8; fake[fake_count].value = 0; fake_count++;
     }
 }
 
@@ -131,14 +154,24 @@ static void test_power_sequence_and_reset_bytes(void) {
     // parameters.
     CHECK(tx_len == 4);
     CHECK(tx[0] == 0x01 && tx[1] == 0x03 && tx[2] == 0x0c && tx[3] == 0x00);
+    // The USI block is switched to UART, taken out of reset and asked for a
+    // continuous clock.
+    CHECK((reg(BT_USI_SYSREG) & BT_USI_SW_CONF_MASK) == BT_USI_SW_CONF_UART);
+    CHECK((reg(BT_USI_CON) & BT_USI_CON_RESET) == 0);
+    CHECK((reg(BT_USI_OPTION) & BT_USI_OPTION_CLKREQ_ON) != 0);
+    CHECK((reg(BT_USI_OPTION) & BT_USI_OPTION_CLKSTOP_ON) == 0);
+    // UART18's four pins are muxed to function 2 with no pull.
+    CHECK((reg(BT_UART_PINS) & 0xffffu) == 0x2222u);
+    CHECK((reg(BT_UART_PINS + 8) & 0xffffu) == 0u);
     // 8N1, transmit and receive in polling mode, FIFOs on, no RTS by default,
     // and the baud divisor the build asked for.
     CHECK(reg(FAKE_UART + BT_ULCON) == 0x3);
     CHECK(reg(FAKE_UART + BT_UCON) == 0x5);
     CHECK(reg(FAKE_UART + BT_UFCON) == 0x1);
     CHECK(reg(FAKE_UART + BT_UMCON) == 0x0);
-    CHECK(reg(FAKE_UART + BT_UBRDIV) == TOKAY_BT_BAUD_DIV);
-    CHECK(reg(FAKE_UART + BT_UFRACVAL) == TOKAY_BT_BAUD_FRAC);
+    uint32_t div = (uint32_t)(TOKAY_BT_BAUD_RATE / BT_BAUD);
+    CHECK(reg(FAKE_UART + BT_UBRDIV) == div / 16 - 1);
+    CHECK(reg(FAKE_UART + BT_UFRACVAL) == (div & 15));
 }
 
 static void test_reset_answered(void) {
@@ -191,8 +224,28 @@ static void test_uart_fault_is_reported(void) {
     reset_device();
     uart_faults = 1;
     CHECK(tokay_bt_bringup() == 0);
-    CHECK(has("bt: UART18 setup failed"));
+    // The USI block's registers share the serial base, so a faulting UART
+    // stops the bring-up there or at the UART setup; both are reported.
+    CHECK(has("bt: UART18 setup failed") || has("bt: USI enable failed"));
 }
+
+#ifdef TOKAY_BT_SWEEP
+static void test_sweep(void) {
+    reset_device();
+    // The fake controller understands only the third rate in the list.
+    uint32_t div = (uint32_t)(bt_sweep_rates[2] / BT_BAUD);
+    uart_answer_divisor = (long)(div / 16 - 1);
+    CHECK(tokay_bt_sweep() == 3);
+    CHECK(has("bt: the controller answered at rate index 3"));
+    // Each attempt power-cycles the controller and reconfigures the divisors.
+    CHECK(has("bt: sweeping"));
+
+    reset_device();
+    uart_answer_divisor = -1;                 // nothing understands any rate
+    CHECK(tokay_bt_sweep() == 0);
+    CHECK(has("bt: no rate answered"));
+}
+#endif
 
 #ifdef TOKAY_BT_FIELD
 static void test_field(void) {
@@ -224,6 +277,9 @@ int main(void) {
     test_wrong_opcode_reply();
     test_full_chain();
     test_uart_fault_is_reported();
+#ifdef TOKAY_BT_SWEEP
+    test_sweep();
+#endif
 #ifdef TOKAY_BT_FIELD
     test_field();
 #endif

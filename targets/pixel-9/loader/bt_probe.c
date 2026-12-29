@@ -2,10 +2,17 @@
 //
 // Google's `goog,nitrous` driver is power management only, so this file does
 // what the stock stack does around it: drive REG_ON, the DBO flip-flop and
-// DEV_WAKE in nitrous's order, configure UART18, and speak H4 to the
-// controller. The first exchange is HCI Reset, then Read Local Version and the
-// vendor chip-id command, which is how the stock driver identifies a Broadcom
-// part before it downloads a patch.
+// DEV_WAKE in nitrous's order, select UART in the USI block and take it out of
+// reset, configure UART18, and speak H4 to the controller. The first exchange
+// is HCI Reset, then Read Local Version and the vendor chip-id command, which
+// is how the stock driver identifies a Broadcom part before it downloads a
+// patch.
+//
+// The controller comes up at 115200 baud and the clock behind UART18 is not in
+// the published tables, so TOKAY_BT_SWEEP tries a list of plausible rates in
+// one trial, power-cycling the controller between attempts, and reports which
+// one answered. The divisors follow the Exynos UART driver, which for this
+// part writes UBRDIV = rate / baud / 16 - 1 and UFRACVAL = (rate / baud) & 15.
 //
 // The outcome is a small code the caller turns into the length of the hold,
 // because the probe's log cannot be read back from the Mac:
@@ -15,8 +22,9 @@
 //   3  Read Local Version (0x1001) answered
 //   4  the vendor chip-id command (0xfc79) answered
 //   5  Read BD_ADDR (0x1009) answered
-// With TOKAY_BT_FIELD the code is a nibble of the chip id, the local version
-// or the BD_ADDR instead, read from a controller that has already answered.
+// A sweep reports 1..12 for the rate that answered, or 0. With TOKAY_BT_FIELD
+// the code is a nibble of the chip id, the local version or the BD_ADDR
+// instead, read from a controller that has already answered.
 //
 // Nothing here writes storage or a partition, and no host input is accepted.
 #include "radio_probe.h"
@@ -33,6 +41,26 @@ void read_cpu_state(uint64_t out[10]);
 #define BT_HOST_WAKE 0x154e0000ul // gpa5-6, CON nibble 6, DAT bit 6
 #define BT_DBO_PIN   3u
 #define BT_HOST_WAKE_PIN 6u
+// UART18's own pins. The stock tree defines a `uart18-bus` group on
+// gpa3-0..3 at function 2 and `serial_18` references no pinctrl of its own, so
+// the loader sets them: gpa3 is the ALIVE block's fourth bank, at +0x60.
+#define BT_UART_PINS 0x154d0060ul
+#define BT_UART_PINS_COUNT 4u
+#define BT_UART_PIN_FUNCTION 2u
+
+// ---- the USI block behind UART18 ------------------------------------------
+// drivers/soc/samsung/exynos-usi.c: the protocol is a bitmask in the sysreg
+// word the serial node points at (samsung,usi-offset 4 into syscon@154204E0),
+// and the block's own registers sit 0xc0 above the serial base. The block
+// starts in reset and its clock is gated until the reset is cleared.
+#define BT_USI_SYSREG   0x154204e4ul
+#define BT_USI_SW_CONF_MASK 0x7u
+#define BT_USI_SW_CONF_UART 0x1u
+#define BT_USI_CON      0x155d00c4ul
+#define BT_USI_OPTION   0x155d00c8ul
+#define BT_USI_CON_RESET (1u << 0)
+#define BT_USI_OPTION_CLKREQ_ON (1u << 1)
+#define BT_USI_OPTION_CLKSTOP_ON (1u << 2)
 
 // ---- UART18 ----------------------------------------------------------------
 #define BT_UART      0x155d0000ul
@@ -40,7 +68,6 @@ void read_cpu_state(uint64_t out[10]);
 #define BT_UCON      0x04u
 #define BT_UFCON     0x08u
 #define BT_UMCON     0x0cu
-#define BT_UERSTAT   0x14u
 #define BT_UFSTAT    0x18u
 #define BT_UTXH      0x20u
 #define BT_URXH      0x24u
@@ -49,11 +76,9 @@ void read_cpu_state(uint64_t out[10]);
 #define BT_UFSTAT_RX_MASK 0xffu
 #define BT_UFSTAT_TX_FULL (1u << 24)
 
-#ifndef TOKAY_BT_BAUD_DIV
-#define TOKAY_BT_BAUD_DIV 12u
-#endif
-#ifndef TOKAY_BT_BAUD_FRAC
-#define TOKAY_BT_BAUD_FRAC 5u
+#define BT_BAUD 115200u
+#ifndef TOKAY_BT_BAUD_RATE
+#define TOKAY_BT_BAUD_RATE 24576000ull
 #endif
 #ifndef TOKAY_BT_RTS
 #define TOKAY_BT_RTS 0
@@ -64,6 +89,14 @@ void read_cpu_state(uint64_t out[10]);
 #define HCI_OP_READ_LOCAL_VERSION 0x1001u
 #define HCI_OP_READ_BD_ADDR      0x1009u
 #define HCI_OP_BCM_CHIP_ID       0xfc79u
+
+// The rates a sweep tries, in the order it reports them. The controller's
+// power-on baud is 115200; the clock behind UART18 is not published.
+static const uint64_t bt_sweep_rates[] = {
+    24576000ull, 26000000ull, 40000000ull, 49152000ull, 52000000ull, 78125000ull,
+    100000000ull, 156250000ull, 200000000ull, 250000000ull, 300000000ull, 400000000ull,
+};
+#define BT_SWEEP_COUNT (sizeof bt_sweep_rates / sizeof bt_sweep_rates[0])
 
 static uint64_t bt_hz = 24576000ul;
 static int bt_saw_bytes; // any byte at all arrived from the controller
@@ -114,6 +147,34 @@ static int bt_dbo_pulse(void) {
     return !bt_write(BT_DBO + 4, dat | (1u << BT_DBO_PIN));
 }
 
+// nitrous's power-on order: REG_ON low, a DBO pulse, 30 ms, REG_ON high, a
+// second DBO pulse, DEV_WAKE high, then 10 to 20 ms.
+static int bt_power_on(void) {
+    if (!bt_pin_output(BT_REG_ON, 0, 0) || !bt_pin_output(BT_DEV_WAKE, 0, 0) ||
+        !bt_pin_output(BT_DBO, BT_DBO_PIN, 1) || !bt_pin_input(BT_HOST_WAKE, BT_HOST_WAKE_PIN)) {
+        out_str("bt: pin setup failed\n");
+        return 0;
+    }
+    bt_delay_us(10);
+    if (!bt_dbo_pulse()) { out_str("bt: DBO pulse failed\n"); return 0; }
+    bt_delay_us(30000);
+    if (!bt_pin_output(BT_REG_ON, 0, 1)) { out_str("bt: REG_ON failed\n"); return 0; }
+    if (!bt_dbo_pulse()) { out_str("bt: DBO pulse failed\n"); return 0; }
+    if (!bt_pin_output(BT_DEV_WAKE, 0, 1)) { out_str("bt: DEV_WAKE failed\n"); return 0; }
+    bt_delay_us(20000);
+    return 1;
+}
+
+#ifdef TOKAY_BT_SWEEP
+// nitrous's power-off order: DEV_WAKE low, REG_ON low, a DBO pulse, 10 to 20 ms.
+static int bt_power_off(void) {
+    if (!bt_pin_output(BT_DEV_WAKE, 0, 0) || !bt_pin_output(BT_REG_ON, 0, 0)) return 0;
+    if (!bt_dbo_pulse()) return 0;
+    bt_delay_us(20000);
+    return 1;
+}
+#endif
+
 static int bt_uart_put(uint8_t byte) {
     for (uint32_t spin = 0; spin < 100000u; spin++) {
         uint32_t status = 0;
@@ -140,6 +201,18 @@ static int bt_uart_get(uint8_t *byte, uint64_t timeout_us) {
     }
     return 0;
 }
+
+#ifdef TOKAY_BT_SWEEP
+// Discard whatever a wrong-baud attempt left in the receive FIFO.
+static void bt_uart_flush(void) {
+    for (unsigned i = 0; i < 256; i++) {
+        uint32_t status = 0;
+        if (bt_read(BT_UART + BT_UFSTAT, &status) || !(status & BT_UFSTAT_RX_MASK)) return;
+        uint32_t word = 0;
+        if (bt_read(BT_UART + BT_URXH, &word)) return;
+    }
+}
+#endif
 
 static int bt_hci_command(uint16_t opcode, const uint8_t *params, uint8_t plen) {
     if (!bt_uart_put(0x01)) return 0;               // H4 command packet
@@ -182,11 +255,12 @@ static int bt_hci_event(uint8_t *payload, uint8_t max, uint8_t *length, uint64_t
 
 // Send a command and wait for its Command Complete. `params` receives the
 // bytes after the opcode echo; returns the status, or -1 with no reply.
-static int bt_hci_call(uint16_t opcode, uint8_t *params, uint8_t max, uint8_t *length) {
+static int bt_hci_call(uint16_t opcode, uint8_t *params, uint8_t max, uint8_t *length,
+                       uint64_t timeout_us) {
     uint8_t event[64];
     uint8_t plen = 0;
     if (!bt_hci_command(opcode, 0, 0)) return -1;
-    if (!bt_hci_event(event, sizeof event, &plen, 500000u)) return -1;
+    if (!bt_hci_event(event, sizeof event, &plen, timeout_us)) return -1;
     // Command Complete: event code 0x0e, one status byte, the opcode, then
     // the command's own return parameters.
     if (plen < 4 || event[0] != 0x0e) return -1;
@@ -198,49 +272,100 @@ static int bt_hci_call(uint16_t opcode, uint8_t *params, uint8_t max, uint8_t *l
     return event[1];
 }
 
-static int bt_uart_configure(void) {
-    // 8 data bits, one stop bit, no parity; transmit and receive in polling
-    // mode; the FIFOs on; RTS only when asked for, since a controller that
-    // never asserts CTS would block the first command.
+// The Exynos UART's divisors for a clock rate and a baud rate: the driver
+// divides rate by baud, puts the sixteenths in UBRDIV (less one) and the
+// remainder in UFRACVAL.
+static void bt_uart_divisors(uint64_t rate, uint32_t *ubrdiv, uint32_t *fracval) {
+    uint64_t div = rate / BT_BAUD;
+    *ubrdiv = (uint32_t)(div / 16) - 1u;
+    *fracval = (uint32_t)(div & 15u);
+}
+
+// Select UART in the USI block and take it out of reset, in the driver's order:
+// the sysreg protocol word first, then the reset bit, then the clock request.
+static int bt_usi_enable(void) {
+    uint32_t word = 0;
+    if (bt_read(BT_USI_SYSREG, &word)) return 0;
+    out_str("bt: usi protocol "); out_hex(word & BT_USI_SW_CONF_MASK);
+    out_str(" (1 uart, 2 spi, 4 i2c)\n");
+    if ((word & BT_USI_SW_CONF_MASK) != BT_USI_SW_CONF_UART &&
+        bt_write(BT_USI_SYSREG, (word & ~BT_USI_SW_CONF_MASK) | BT_USI_SW_CONF_UART)) return 0;
+    uint32_t con = 0;
+    if (bt_read(BT_USI_CON, &con)) return 0;
+    if (bt_write(BT_USI_CON, con & ~BT_USI_CON_RESET)) return 0;
+    bt_delay_us(1);
+    uint32_t option = 0;
+    if (bt_read(BT_USI_OPTION, &option)) return 0;
+    if (bt_write(BT_USI_OPTION, (option & ~BT_USI_OPTION_CLKSTOP_ON) | BT_USI_OPTION_CLKREQ_ON)) return 0;
+    out_str("bt: usi enabled, CON "); out_hex(con & ~BT_USI_CON_RESET);
+    out_str(" OPTION "); out_hex((option & ~BT_USI_OPTION_CLKSTOP_ON) | BT_USI_OPTION_CLKREQ_ON);
+    out_char('\n');
+    return 1;
+}
+
+// Mux gpa3-0..3 to the UART function with no pull, which is what the stock
+// tree's uart18-bus group asks for.
+static int bt_uart_pins(void) {
+    uint32_t con = 0, pud = 0;
+    if (bt_read(BT_UART_PINS, &con) || bt_read(BT_UART_PINS + 8, &pud)) return 0;
+    out_str("bt: uart18 pins CON "); out_hex(con); out_str(" PUD "); out_hex(pud); out_char('\n');
+    uint32_t want_con = con, want_pud = pud;
+    for (unsigned pin = 0; pin < BT_UART_PINS_COUNT; pin++) {
+        want_con = (want_con & ~(0xfu << (4 * pin))) | (BT_UART_PIN_FUNCTION << (4 * pin));
+        want_pud = want_pud & ~(0xfu << (4 * pin));
+    }
+    if (want_con != con && bt_write(BT_UART_PINS, want_con)) return 0;
+    if (want_pud != pud && bt_write(BT_UART_PINS + 8, want_pud)) return 0;
+    return 1;
+}
+
+// 8 data bits, one stop bit, no parity; transmit and receive in polling
+// mode; the FIFOs on; RTS only when asked for, since a controller that never
+// asserts CTS would block the first command.
+static int bt_uart_configure(uint64_t rate) {
+    uint32_t ubrdiv = 0, fracval = 0;
+    bt_uart_divisors(rate, &ubrdiv, &fracval);
+    out_str("bt: uart18 rate "); out_dec(rate);
+    out_str(" ubrdiv "); out_dec(ubrdiv);
+    out_str(" fracval "); out_dec(fracval); out_char('\n');
     if (bt_write(BT_UART + BT_ULCON, 0x3u)) return 0;
     if (bt_write(BT_UART + BT_UCON, (1u << 2) | (1u << 0))) return 0;
     if (bt_write(BT_UART + BT_UFCON, 0x1u)) return 0;
     if (bt_write(BT_UART + BT_UMCON, TOKAY_BT_RTS ? 0x1u : 0x0u)) return 0;
-    if (bt_write(BT_UART + BT_UBRDIV, TOKAY_BT_BAUD_DIV)) return 0;
-    if (bt_write(BT_UART + BT_UFRACVAL, TOKAY_BT_BAUD_FRAC)) return 0;
+    if (bt_write(BT_UART + BT_UBRDIV, ubrdiv)) return 0;
+    if (bt_write(BT_UART + BT_UFRACVAL, fracval)) return 0;
     return 1;
+}
+
+// The bus side of the bring-up, once: the USI block and the pins do not
+// change between attempts.
+static int bt_bus_setup(void) {
+    if (!bt_usi_enable()) { out_str("bt: USI enable failed\n"); return 0; }
+    if (!bt_uart_pins()) { out_str("bt: UART18 pin mux failed\n"); return 0; }
+    return 1;
+}
+
+static int bt_hci_reset(uint64_t timeout_us) {
+    uint8_t params[16];
+    uint8_t length = 0;
+    return bt_hci_call(HCI_OP_RESET, params, sizeof params, &length, timeout_us);
 }
 
 int tokay_bt_bringup(void) {
     bt_ticks();
     bt_saw_bytes = 0;
-    out_str("bt: Broadcom controller on UART18, baud divisor ");
-    out_dec(TOKAY_BT_BAUD_DIV); out_str(" fraction "); out_dec(TOKAY_BT_BAUD_FRAC);
-    out_str(" rts "); out_dec(TOKAY_BT_RTS); out_char('\n');
-
-    if (!bt_pin_output(BT_REG_ON, 0, 0) || !bt_pin_output(BT_DEV_WAKE, 0, 0) ||
-        !bt_pin_output(BT_DBO, BT_DBO_PIN, 1) || !bt_pin_input(BT_HOST_WAKE, BT_HOST_WAKE_PIN)) {
-        out_str("bt: pin setup failed\n");
-        return 0;
-    }
-    // nitrous's power-on order: REG_ON low, a DBO pulse, 30 ms, REG_ON high, a
-    // second DBO pulse, DEV_WAKE high, then 10 to 20 ms.
-    bt_delay_us(10);
-    if (!bt_dbo_pulse()) { out_str("bt: DBO pulse failed\n"); return 0; }
-    bt_delay_us(30000);
-    if (!bt_pin_output(BT_REG_ON, 0, 1)) { out_str("bt: REG_ON failed\n"); return 0; }
-    if (!bt_dbo_pulse()) { out_str("bt: DBO pulse failed\n"); return 0; }
-    if (!bt_pin_output(BT_DEV_WAKE, 0, 1)) { out_str("bt: DEV_WAKE failed\n"); return 0; }
-    bt_delay_us(20000);
+    out_str("bt: Broadcom controller on UART18, rate ");
+    out_dec(TOKAY_BT_BAUD_RATE); out_str(" rts "); out_dec(TOKAY_BT_RTS); out_char('\n');
+    if (!bt_bus_setup()) return 0;
+    if (!bt_power_on()) return 0;
     out_str("bt: powered; host wake is ");
     out_dec(bt_pin_level(BT_HOST_WAKE, BT_HOST_WAKE_PIN)); out_char('\n');
-
-    if (!bt_uart_configure()) { out_str("bt: UART18 setup failed\n"); return 0; }
+    if (!bt_uart_configure(TOKAY_BT_BAUD_RATE)) { out_str("bt: UART18 setup failed\n"); return 0; }
     bt_delay_us(1000);
 
     uint8_t params[16];
     uint8_t length = 0;
-    int status = bt_hci_call(HCI_OP_RESET, params, sizeof params, &length);
+    int status = bt_hci_reset(500000u);
     out_str("bt: HCI Reset status "); out_dec(status < 0 ? 999 : (uint64_t)status); out_char('\n');
     if (status < 0) {
         // Distinguish "nothing arrived" from "something that was not a Command
@@ -250,14 +375,14 @@ int tokay_bt_bringup(void) {
     }
     if (status != 0) return 1;
 
-    status = bt_hci_call(HCI_OP_READ_LOCAL_VERSION, params, sizeof params, &length);
+    status = bt_hci_call(HCI_OP_READ_LOCAL_VERSION, params, sizeof params, &length, 500000u);
     out_str("bt: Read Local Version status "); out_dec(status < 0 ? 999 : (uint64_t)status);
     out_str(" bytes "); out_dec(length); out_char('\n');
     if (status != 0) return 2;
     bt_version_len = length < sizeof bt_version ? length : sizeof bt_version;
     for (unsigned i = 0; i < bt_version_len; i++) bt_version[i] = params[i];
 
-    status = bt_hci_call(HCI_OP_BCM_CHIP_ID, params, sizeof params, &length);
+    status = bt_hci_call(HCI_OP_BCM_CHIP_ID, params, sizeof params, &length, 500000u);
     out_str("bt: chip id status "); out_dec(status < 0 ? 999 : (uint64_t)status);
     out_str(" bytes "); out_dec(length); out_char('\n');
     if (status != 0) return 3;
@@ -267,7 +392,7 @@ int tokay_bt_bringup(void) {
     for (unsigned i = 0; i < bt_chip_id_len; i++) { out_char(' '); out_hex(bt_chip_id[i]); }
     out_char('\n');
 
-    status = bt_hci_call(HCI_OP_READ_BD_ADDR, params, sizeof params, &length);
+    status = bt_hci_call(HCI_OP_READ_BD_ADDR, params, sizeof params, &length, 500000u);
     out_str("bt: Read BD_ADDR status "); out_dec(status < 0 ? 999 : (uint64_t)status);
     out_str(" bytes "); out_dec(length); out_char('\n');
     if (status != 0) return 4;
@@ -278,6 +403,34 @@ int tokay_bt_bringup(void) {
     out_char('\n');
     return 5;
 }
+
+#ifdef TOKAY_BT_SWEEP
+// Try each candidate clock rate, power-cycling the controller between
+// attempts, and report the one that answered Reset as its position in the
+// list. Zero means none of them did.
+int tokay_bt_sweep(void) {
+    bt_ticks();
+    out_str("bt: sweeping "); out_dec(BT_SWEEP_COUNT); out_str(" clock rates\n");
+    if (!bt_bus_setup()) return 0;
+    for (unsigned i = 0; i < BT_SWEEP_COUNT; i++) {
+        bt_saw_bytes = 0;
+        if (!bt_power_off() || !bt_power_on()) return 0;
+        if (!bt_uart_configure(bt_sweep_rates[i])) return 0;
+        bt_uart_flush();
+        bt_delay_us(1000);
+        int status = bt_hci_reset(200000u);
+        out_str("bt: rate "); out_dec(bt_sweep_rates[i]);
+        out_str(" reset status "); out_dec(status < 0 ? 999 : (uint64_t)status);
+        out_str(" bytes "); out_dec(bt_saw_bytes ? 1 : 0); out_char('\n');
+        if (status == 0) {
+            out_str("bt: the controller answered at rate index "); out_dec(i + 1); out_char('\n');
+            return (int)(i + 1);
+        }
+    }
+    out_str("bt: no rate answered\n");
+    return 0;
+}
+#endif
 
 #ifdef TOKAY_BT_FIELD
 // A nibble of a field the controller has already answered: which field and
