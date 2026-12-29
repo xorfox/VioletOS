@@ -59,7 +59,10 @@ volatile u64 probe_resume, probe_esr;
 static struct plog plog;
 static int uart_on;
 
-#if defined(TOKAY_DISPLAY_PROBE) || defined(TOKAY_STAGE) || defined(TOKAY_UFS_PROBE) || defined(TOKAY_RADIO_PROBE)
+// The banner is a cost in a report: drawing a line can take longer than the
+// exchange it reports on, and a trial's length is the only channel back. A
+// build can drop it and keep the ring buffer and the console.
+#if (defined(TOKAY_DISPLAY_PROBE) || defined(TOKAY_STAGE) || defined(TOKAY_UFS_PROBE) || defined(TOKAY_RADIO_PROBE)) && !defined(TOKAY_NO_DISPLAY)
 static void display_log_char(char c);
 #else
 static void display_log_char(char c) { (void)c; }
@@ -241,7 +244,7 @@ __attribute__((unused)) static void fb_banner(const struct fdt_found *f) {
     out_str("fb: banner painted\n");
 }
 
-#if defined(TOKAY_DISPLAY_PROBE) || defined(TOKAY_STAGE) || defined(TOKAY_UFS_PROBE) || defined(TOKAY_RADIO_PROBE)
+#if (defined(TOKAY_DISPLAY_PROBE) || defined(TOKAY_STAGE) || defined(TOKAY_UFS_PROBE) || defined(TOKAY_RADIO_PROBE)) && !defined(TOKAY_NO_DISPLAY)
 static u32 display_base __attribute__((unused));
 static u32 display_x, display_y, display_live __attribute__((unused));
 
@@ -314,6 +317,9 @@ __attribute__((unused)) static void display_stage(u32 rgb) {
 #endif
 }
 #endif
+#ifdef TOKAY_NO_DISPLAY
+__attribute__((unused)) static void display_stage(u32 rgb) { (void)rgb; }
+#endif
 
 #ifdef TOKAY_DISPLAY_PROBE
 // Follow caiman-xnu's freestanding framebuffer handoff: DPP0's live base
@@ -342,6 +348,17 @@ static void hold(u64 seconds) {
     u64 s[10];
     read_cpu_state(s);
     u64 hz = s[3] ? s[3] : 24576000ul, until = read_counter() + seconds * hz;
+    while (read_counter() < until) {
+#ifdef TOKAY_USB
+        tokay_usb_poll();
+#endif
+    }
+}
+
+// Hold until an absolute counter value. A report that ran for a while has to be
+// made up for exactly: rounding the remainder down to whole seconds made a
+// one-second step read up to a second low, which is a whole outcome code.
+__attribute__((unused)) static void hold_until(u64 until) {
     while (read_counter() < until) {
 #ifdef TOKAY_USB
         tokay_usb_poll();
@@ -383,6 +400,18 @@ static void reset_now(void) {
 // A watchdog reset preserves ramoops for the following stock Android boot,
 // which a PSCI reset does not. Only reload an enabled watchdog; never change
 // its clock or reset mode. The standalone UFS and radio probes end with it.
+// Stop the watchdogs the bootloader left armed. A report that runs for twenty
+// seconds (a patch download) is cut short by them otherwise: a twenty-six second
+// hold came back at twenty-four. The trial still ends through watchdog_reset(),
+// which arms a watchdog again, so nothing is left running without one for long.
+__attribute__((unused)) static void watchdog_disarm(void) {
+    for (unsigned i = 0; i < 2; i++) {
+        volatile u32 *wdt = (volatile u32 *)(i ? WDT_CL1 : WDT_CL0);
+        wdt[0] &= ~(1u << 5);
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
 __attribute__((unused)) static void watchdog_reset(void) {
     unsigned armed = 0;
     for (unsigned i = 0; i < 2; i++) {
@@ -532,6 +561,17 @@ void loader_main(u64 image, u64 image_end) {
 #ifdef TOKAY_RADIO_PROBE
     display_stage(0x7b4bc4);
 #ifdef TOKAY_RADIO_REPORT
+    // The bootloader leaves interrupts as it found them, and a peripheral the
+    // report wakes up (the Bluetooth UART, for one) can raise one during the
+    // exchange or the hold. The loader's vector table turns any exception into
+    // a reset, which ended trials at a random point and read as a silent
+    // controller. Nothing in the report path takes an interrupt.
+    __asm__ volatile("msr daifset, #0xf" ::: "memory");
+#ifdef TOKAY_RADIO_DISARM_WATCHDOG
+    // Before anything long runs: the bootloader arms a watchdog of about
+    // twenty-five seconds, and a patch download takes most of that.
+    watchdog_disarm();
+#endif
     // The report function's own running time is subtracted from the hold, so
     // every image has the same measured length: a sweep of twelve rates takes
     // seconds, and without this its trial read several units long.
@@ -539,10 +579,20 @@ void loader_main(u64 image, u64 image_end) {
     read_cpu_state(report_state);
     u64 report_hz = report_state[3] ? report_state[3] : 24576000ul;
     u64 report_started = read_counter();
+#ifdef TOKAY_REPORT_DELAY
+    // A calibration aid: spend this many seconds inside the report, so a trial's
+    // length says whether the report's own running time is made up for.
+    {
+        u64 delay_until = read_counter() + (u64)TOKAY_REPORT_DELAY * report_hz;
+        while (read_counter() < delay_until) { }
+    }
+#endif
 #if defined(TOKAY_BT_BRINGUP)
     // The Bluetooth bring-up's outcome code, or a nibble of a field it read,
     // reported through the same length of hold.
-#ifdef TOKAY_BT_CLOCKS
+#ifdef TOKAY_BT_BAUD_SWEEP
+    int radio_report = tokay_bt_baud_sweep();
+#elif defined(TOKAY_BT_CLOCKS)
     int radio_report = tokay_bt_clocks();
 #elif defined(TOKAY_BT_RAW)
     int radio_report = tokay_bt_raw();
@@ -568,6 +618,21 @@ void loader_main(u64 image, u64 image_end) {
     // A single register, reported through the length of the hold.
     int radio_report = tokay_radio_report();
 #endif
+#ifdef TOKAY_REPORT_CONST
+    // A calibration build: the report function runs, so the trial takes as long
+    // as the real one, but the value is known. The difference between a real
+    // trial and this one is the value, whatever the boot and return overhead is.
+    radio_report = TOKAY_REPORT_CONST;
+#endif
+#ifdef TOKAY_REPORT_TIME
+    // The report function's own running time, in seconds, capped at fifteen.
+    // With a base of one the trial then lasts that plus a second, so the length
+    // of the trial says how long the path took rather than what it found.
+    {
+        u64 elapsed = (read_counter() - report_started) / report_hz;
+        radio_report = elapsed > 15 ? 15 : (int)elapsed;
+    }
+#endif
 #ifndef TOKAY_REPORT_SCALE
 #define TOKAY_REPORT_SCALE 1
 #endif
@@ -582,8 +647,12 @@ void loader_main(u64 image, u64 image_end) {
     u64 report_ticks = (u64)(TOKAY_REPORT_BASE +
                              (radio_report > 0 ? TOKAY_REPORT_SCALE * radio_report : 0)) * report_hz;
     u64 report_elapsed = read_counter() - report_started;
-    u32 radio_hold = (u32)((report_ticks > report_elapsed + report_hz) ?
-                           (report_ticks - report_elapsed) / report_hz : 1);
+    // The trial lasts BASE + value seconds from the report's start. A report
+    // whose own running time already passed that gets the one-second floor, so
+    // every value reads the same and the trial says nothing.
+    u64 report_until = report_started + report_ticks;
+    if (report_until < read_counter() + report_hz) report_until = read_counter() + report_hz;
+    u32 radio_hold = (u32)((report_until - read_counter()) / report_hz);
     out_str("report: ran "); out_dec(report_elapsed / report_hz);
     out_str(" s, holding "); out_dec(radio_hold); out_str(" s for value ");
     out_dec(radio_report < 0 ? 0 : (u64)radio_report); out_char('\n');
@@ -593,7 +662,7 @@ void loader_main(u64 image, u64 image_end) {
     // The plain hold. Reloading the watchdogs during it (the default) ended the
     // trial at once on the handset: a hold of 1, 6 and 16 seconds all came back
     // after 88 seconds, so the reload register write resets the SoC here.
-    hold(radio_hold);
+    hold_until(report_until);
 #else
     hold_servicing_watchdog(radio_hold);
 #endif

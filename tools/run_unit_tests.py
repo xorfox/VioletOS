@@ -1686,6 +1686,8 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
         ("tokay_bt_probe_sweep", ["targets/pixel-9/test_bt_probe.c"], "build/tests/tokay-bt-probe-sweep", [*wlan_c_flags, "-Werror", "-DTOKAY_BT_SWEEP"]),
         ("tokay_bt_probe_pair", ["targets/pixel-9/test_bt_probe.c"], "build/tests/tokay-bt-probe-pair", [*wlan_c_flags, "-Werror", "-DTOKAY_BT_SWEEP_PAIR=1"]),
         ("tokay_bt_probe_diag", ["targets/pixel-9/test_bt_probe.c"], "build/tests/tokay-bt-probe-diag", [*wlan_c_flags, "-Werror", "-DTOKAY_BT_DIAG"]),
+        ("tokay_bt_probe_clocks", ["targets/pixel-9/test_bt_probe.c"], "build/tests/tokay-bt-probe-clocks", [*wlan_c_flags, "-Werror", "-DTOKAY_BT_CLOCKS"]),
+        ("tokay_bt_probe_patch", ["targets/pixel-9/test_bt_probe.c"], "build/tests/tokay-bt-probe-patch", [*wlan_c_flags, "-Werror", "-DTOKAY_BT_PATCH", "-DTOKAY_BT_PATCH_BAUD=2000000ull"]),
         ("tokay_wifi_probe", ["targets/pixel-9/test_wifi_probe.c"], "build/tests/tokay-wifi-probe", [*wlan_c_flags, "-Werror"]),
         ("tokay_wifi_probe_stage2", ["targets/pixel-9/test_wifi_probe.c"], "build/tests/tokay-wifi-probe-stage2", [*wlan_c_flags, "-Werror", "-DTOKAY_WIFI_STAGE=2"]),
         ("tokay_wifi_probe_field", ["targets/pixel-9/test_wifi_probe.c"], "build/tests/tokay-wifi-probe-field", [*wlan_c_flags, "-Werror", "-DTOKAY_WIFI_FIELD", "-DTOKAY_WIFI_FIELD_ADDR=0x15463ec8ul", "-DTOKAY_WIFI_FIELD_SHIFT=0", "-DTOKAY_WIFI_FIELD_BITS=4"]),

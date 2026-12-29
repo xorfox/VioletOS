@@ -98,10 +98,12 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           touch_probe_read_rails=False, touch_probe_enable_rails=False,
           radio_probe=False, radio_probe_pcie=False, radio_report=None, report_base=20, report_const=None,
           radio_watchdog=False, radio_usb_attach=False, radio_no_watchdog_service=False,
+          radio_disarm_watchdog=False, report_time=False, report_delay=0, no_display=False,
           report_scale=1, report_chunk=None,
           bt_bringup=False, bt_baud_rate=24576000, bt_rts=False, bt_field=None, bt_nibble=0, bt_sweep=False,
           bt_power_cycle=False, bt_sweep_const=None, bt_diag=False, bt_sweep_pair=None, bt_raw=False,
-          bt_clocks=False,
+          bt_clocks=False, bt_patch=None, bt_patch_baud=2000000, bt_init_baud=115200,
+          bt_baud_sweep=False, bt_divider=None, bt_no_power_cycle=False,
           wifi_bringup=False, wifi_stage=1, wifi_field=None):
     out.mkdir(parents=True, exist_ok=True)
     if usb and (qemu or stage):
@@ -120,13 +122,16 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         sys.exit("pixel-9: --report-const and --radio-report are alternatives")
     if bt_bringup and not radio_probe:
         sys.exit("pixel-9: --bt-bringup requires --radio-probe")
-    if bt_bringup and (radio_report or report_const is not None or wifi_bringup):
+    if bt_bringup and (radio_report or wifi_bringup):
         sys.exit("pixel-9: --bt-bringup reports its own outcome; drop the other report options")
+    # --report-const stays allowed with a bring-up: the loader runs the whole
+    # path and then reports the constant, which is how a trial's own running
+    # time and the Mac's timing are calibrated.
     if bt_field and not bt_bringup:
         sys.exit("pixel-9: --bt-field requires --bt-bringup")
     if wifi_bringup and not radio_probe:
         sys.exit("pixel-9: --wifi-bringup requires --radio-probe")
-    if wifi_bringup and (radio_report or report_const is not None):
+    if wifi_bringup and radio_report:
         sys.exit("pixel-9: --wifi-bringup reports its own outcome; drop the other report options")
     if wifi_field and not wifi_bringup:
         sys.exit("pixel-9: --wifi-field requires --wifi-bringup")
@@ -223,6 +228,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
             f"-DTOKAY_REPORT_BASE={report_base}",
         ]
     if report_const is not None:
+        # With a bring-up this keeps the bring-up's own defines and only adds the
+        # constant, so the trial runs the whole path and reports a known value.
         flags += [
             "-DTOKAY_RADIO_REPORT",
             f"-DTOKAY_REPORT_CONST={report_const}",
@@ -234,6 +241,14 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         flags.append("-DTOKAY_RADIO_USB_ATTACH")
     if radio_no_watchdog_service:
         flags.append("-DTOKAY_RADIO_NO_WATCHDOG_SERVICE")
+    if no_display:
+        flags.append("-DTOKAY_NO_DISPLAY")
+    if radio_disarm_watchdog:
+        flags.append("-DTOKAY_RADIO_DISARM_WATCHDOG")
+    if report_time:
+        flags.append("-DTOKAY_REPORT_TIME")
+    if report_delay:
+        flags.append(f"-DTOKAY_REPORT_DELAY={report_delay}")
     if radio_report or report_const is not None or bt_bringup or wifi_bringup:
         # The hold is base plus scale times the value, so a coarse scale
         # absorbs the occasional early return. A chunk is only defined when one
@@ -252,6 +267,7 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
             "-DTOKAY_BT_BRINGUP",
             f"-DTOKAY_BT_BAUD_RATE={bt_baud_rate}ull",
             f"-DTOKAY_BT_RTS={1 if bt_rts else 0}",
+            f"-DTOKAY_BT_BAUD={bt_init_baud}u",
         ]
         if bt_sweep:
             flags.append("-DTOKAY_BT_SWEEP")
@@ -265,6 +281,14 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
             flags.append("-DTOKAY_BT_RAW")
         if bt_clocks:
             flags.append("-DTOKAY_BT_CLOCKS")
+        if bt_baud_sweep:
+            flags.append("-DTOKAY_BT_BAUD_SWEEP")
+        if bt_no_power_cycle:
+            flags.append("-DTOKAY_BT_NO_POWER_CYCLE")
+        if bt_divider is not None:
+            flags.append(f"-DTOKAY_BT_DIVIDER={bt_divider}u")
+        if bt_patch:
+            flags += ["-DTOKAY_BT_PATCH", f"-DTOKAY_BT_PATCH_BAUD={bt_patch_baud}ull"]
         if bt_sweep_pair is not None:
             flags.append(f"-DTOKAY_BT_SWEEP_PAIR={bt_sweep_pair}")
         if bt_field:
@@ -322,6 +346,21 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         obj = out / (Path(source).stem + tag + ".o")
         subprocess.run([*flags, "-c", str(HERE / source), "-o", str(obj)], check=True)
         objects.append(str(obj))
+    if bt_patch:
+        patch = Path(bt_patch).resolve()
+        if not patch.is_file():
+            sys.exit(f"pixel-9: --bt-patch file not found: {patch}")
+        # The length word goes first: a patch file's length is not a multiple of
+        # four, and a word after it would sit at an unaligned address.
+        (out / "patch.S").write_text(
+            '.section .rodata\n.balign 8\n'
+            '.global bt_patch_start,bt_patch_size\n'
+            f'bt_patch_size:\n.word {patch.stat().st_size}\n'
+            'bt_patch_start:\n'
+            f'.incbin "{patch}"\n')
+        patch_obj = out / "patch.o"
+        subprocess.run([*flags, "-c", str(out / "patch.S"), "-o", str(patch_obj)], check=True)
+        objects.append(str(patch_obj))
     if stage:
         payload_obj = out / "payload.o"
         subprocess.run([*flags, "-c", str(out / "payload.S"), "-o", str(payload_obj)], check=True)
@@ -388,6 +427,18 @@ def main():
     p.add_argument("--report-const", type=int, help="with --radio-probe, report this constant instead of reading a register: a calibration trial for the Mac's timing")
     p.add_argument("--radio-watchdog", action="store_true", help="with --radio-probe and --fastboot-reset, write the reboot mode and then reset with the watchdog instead of PSCI")
     p.add_argument("--radio-usb-attach", action="store_true", help="with --radio-probe, re-attach the USB gadget the bootloader left configured at the end of the hold, so the Mac sees the phone return immediately")
+    p.add_argument("--no-display", action="store_true",
+                   help="do not draw the log on the bootloader framebuffer: drawing a line costs more than the "
+                        "exchange it reports on, and a trial's length is the only channel back")
+    p.add_argument("--report-delay", type=int, default=0,
+                   help="with --radio-probe, spend this many seconds inside the report before it runs: a "
+                        "calibration aid for the trial's make-up of the report's own time")
+    p.add_argument("--report-time", action="store_true",
+                   help="with --radio-probe, report how long the report function ran, in seconds (capped at 15), "
+                        "instead of what it found: with a base of 1 the trial's length is that plus one")
+    p.add_argument("--radio-disarm-watchdog", action="store_true",
+                   help="with --radio-probe, stop the watchdogs the bootloader left armed before the report runs, "
+                        "so a long report is not cut short; the trial still ends through the watchdog")
     p.add_argument("--radio-no-watchdog-service", action="store_true", help="with --radio-probe, hold without reloading the watchdogs: reloading them ended the trial at once on the handset")
     p.add_argument("--report-scale", type=int, default=1,
                    help="seconds added per unit of the reported value (default 1); eight absorbs the occasional "
@@ -402,6 +453,23 @@ def main():
     p.add_argument("--bt-sweep-pair", type=int,
                    help="with --bt-bringup, try the two rates at 2*N and 2*N+1 with both fraction encodings and "
                         "report which one answered: 0 neither, 1 the first, 2 the second")
+    p.add_argument("--bt-init-baud", type=int, default=115200,
+                   help="the speed to speak first (default 115200); a controller left powered by an earlier "
+                        "trial keeps the speed it was switched to")
+    p.add_argument("--bt-patch", type=Path,
+                   help="with --bt-bringup, a Broadcom .hcd patch to download after the chip id, at --bt-patch-baud")
+    p.add_argument("--bt-patch-baud", type=int, default=2000000,
+                   help="the speed to switch to before the patch (default 2000000; the controller clock here is "
+                        "about 40 MHz, so 3 Mbit/s is out of reach)")
+    p.add_argument("--bt-no-power-cycle", action="store_true",
+                   help="with --bt-bringup, do not power-cycle the controller: try each speed against the chip as "
+                        "the bootloader left it, which is how a chip the stock driver left powered is reached")
+    p.add_argument("--bt-divider", type=int,
+                   help="with --bt-bringup, set the divider on UART18's clock path: the rate is then 400 MHz over "
+                        "this plus one, which is what --bt-baud-rate must say")
+    p.add_argument("--bt-baud-sweep", action="store_true",
+                   help="with --bt-bringup, try eight speeds from 115200 to 2.5 Mbit/s, power-cycling between "
+                        "attempts, and report the position of the one that answered HCI Reset (0 for none)")
     p.add_argument("--bt-clocks", action="store_true",
                    help="with --bt-bringup, force UART18's clock gates on and report the gates and muxes")
     p.add_argument("--bt-raw", action="store_true",
@@ -459,10 +527,12 @@ def main():
           args.touch_probe_read_rails, args.touch_probe_enable_rails,
           args.radio_probe, args.radio_probe_pcie, report, args.report_base, args.report_const,
           args.radio_watchdog, args.radio_usb_attach, args.radio_no_watchdog_service,
+          args.radio_disarm_watchdog, args.report_time, args.report_delay, args.no_display,
           args.report_scale, args.report_chunk,
           args.bt_bringup, args.bt_baud_rate, args.bt_rts, args.bt_field, args.bt_nibble, args.bt_sweep,
           args.bt_power_cycle, args.bt_sweep_const, args.bt_diag, args.bt_sweep_pair, args.bt_raw,
-          args.bt_clocks,
+          args.bt_clocks, args.bt_patch, args.bt_patch_baud, args.bt_init_baud, args.bt_baud_sweep,
+          args.bt_divider, args.bt_no_power_cycle,
           args.wifi_bringup, args.wifi_stage, wifi_field)
 
 

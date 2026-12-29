@@ -37,15 +37,19 @@ static struct { uint64_t addr; uint32_t value; } fake[FAKE_WORDS];
 static size_t fake_count;
 static uint8_t tx[512], rx[512];
 static size_t tx_len, rx_len, rx_pos;
+static uint8_t pending[600];      // the H4 command being assembled
+static size_t pending_len;
 static uint64_t counter;
 static int uart_faults;
 static long uart_answer_divisor = -1; // the UBRDIV the fake controller understands, -1 for any
 
 struct fake_reply { uint16_t opcode; int status; const uint8_t *params; size_t count; };
-static struct fake_reply fake_replies[8];
+static struct fake_reply fake_replies[16];
 static size_t fake_reply_count;
 static int fake_noise;                 // answer the first command with noise instead
 static int fake_wrong_opcode;          // answer every command for a different opcode
+static int fake_skip_commands;         // answer nothing for this many commands first
+static int fake_commands;              // how many whole commands have gone out
 
 static void queue(const uint8_t *bytes, size_t n) {
     for (size_t i = 0; i < n && rx_len < sizeof rx; i++) rx[rx_len++] = bytes[i];
@@ -108,11 +112,18 @@ int probe_read32(uint64_t addr, uint32_t *out) {
 int probe_write32(uint64_t addr, uint32_t value) {
     if (addr == FAKE_UART + 0x20) { // UTXH: the host's byte
         if (tx_len < sizeof tx) tx[tx_len++] = (uint8_t)value;
-        // A complete H4 command with no parameters: answer it when the fake
-        // controller understands the divisor in force.
-        if (tx_len >= 4 && tx[tx_len - 4] == 0x01 && tx[tx_len - 1] == 0x00 &&
-            (uart_answer_divisor < 0 || (uint32_t)uart_answer_divisor == fake_ubrdiv())) {
-            fake_answer((uint16_t)tx[tx_len - 3] | ((uint16_t)tx[tx_len - 2] << 8));
+        // Assemble the H4 command and answer it once its parameters have all
+        // arrived, when the fake controller understands the divisor in force.
+        if (pending_len < sizeof pending) pending[pending_len++] = (uint8_t)value;
+        if (pending_len >= 1 && pending[0] != 0x01) {
+            pending_len = 0;                       // not a command packet
+        } else if (pending_len >= 4 && pending_len == 4u + pending[3]) {
+            uint16_t opcode = (uint16_t)pending[1] | ((uint16_t)pending[2] << 8);
+            if (fake_skip_commands > 0) fake_skip_commands--;
+            else if (uart_answer_divisor < 0 || (uint32_t)uart_answer_divisor == fake_ubrdiv())
+                fake_answer(opcode);
+            fake_commands++;
+            pending_len = 0;
         }
         return 0;
     }
@@ -140,7 +151,7 @@ static uint32_t reg(uint64_t addr) {
 
 static void reset_device(void) {
     fake_count = 0;
-    tx_len = rx_len = rx_pos = 0;
+    tx_len = rx_len = rx_pos = pending_len = 0;
     text_len = 0;
     text[0] = 0;
     uart_faults = 0;
@@ -148,6 +159,8 @@ static void reset_device(void) {
     fake_reply_count = 0;
     fake_noise = 0;
     fake_wrong_opcode = 0;
+    fake_skip_commands = 0;
+    fake_commands = 0;
     // The four banks the bring-up touches, with their pins as inputs, UART18's
     // own pin group, and the USI block's registers.
     const uint64_t banks[] = {BT_REG_ON, BT_DEV_WAKE, BT_DBO, BT_HOST_WAKE, BT_UART_PINS,
@@ -169,6 +182,9 @@ static void reply(uint16_t opcode, int status, const uint8_t *params, size_t cou
 
 static int has(const char *needle) { return strstr(text, needle) != NULL; }
 
+#ifndef TOKAY_BT_PATCH
+// The plain bring-up's outcome codes. With a patch linked in the bring-up takes
+// the download path instead, and test_patch covers the same ground.
 static void test_power_sequence_and_reset_bytes(void) {
     reset_device();
     int outcome = tokay_bt_bringup();
@@ -181,6 +197,8 @@ static void test_power_sequence_and_reset_bytes(void) {
     CHECK((reg(BT_DEV_WAKE) & 0xf) == 1);
     CHECK((reg(BT_DEV_WAKE + 4) & 1) == 1);
     CHECK(((reg(BT_DBO) >> 12) & 0xf) == 1);
+    // nitrous's flip-flop pulse leaves the pin low.
+    CHECK(((reg(BT_DBO + 4) >> BT_DBO_PIN) & 1) == 0);
     CHECK(((reg(BT_HOST_WAKE) >> 24) & 0xf) == 0);
     // The USI block is switched to UART, taken out of reset and asked for a
     // continuous clock.
@@ -192,9 +210,14 @@ static void test_power_sequence_and_reset_bytes(void) {
     CHECK((reg(BT_UART_PINS) & 0xffffu) == 0x2222u);
     CHECK((reg(BT_UART_PINS + 8) & 0xffffu) == 0u);
     // The first thing on the wire is HCI Reset: type 1, opcode 0x0c03, no
-    // parameters.
-    CHECK(tx_len == 4);
-    CHECK(tx[0] == 0x01 && tx[1] == 0x03 && tx[2] == 0x0c && tx[3] == 0x00);
+    // parameters. A controller that answers nothing is retried, so the same
+    // command goes out once per attempt.
+    CHECK(tx_len == 4u * TOKAY_BT_ATTEMPTS);
+    for (unsigned attempt = 0; attempt < TOKAY_BT_ATTEMPTS; attempt++) {
+        CHECK(tx[4 * attempt] == 0x01 && tx[4 * attempt + 1] == 0x03 &&
+              tx[4 * attempt + 2] == 0x0c && tx[4 * attempt + 3] == 0x00);
+    }
+    CHECK(has("bt: attempt 3 HCI Reset status 999"));
     // 8N1, transmit and receive in polling mode, FIFOs on, no RTS by default,
     // and the divisors the clock rate asks for.
     uint32_t div = (uint32_t)(TOKAY_BT_BAUD_RATE / BT_BAUD);
@@ -251,6 +274,16 @@ static void test_full_chain(void) {
     CHECK(tx[12] == 0x01 && tx[13] == 0x09 && tx[14] == 0x10); // Read BD_ADDR
 }
 
+static void test_retry_after_silence(void) {
+    reset_device();
+    fake_skip_commands = 1;                                 // the first Reset goes unanswered
+    reply(HCI_OP_RESET, 0, 0, 0);
+    CHECK(tokay_bt_bringup() == 2);                         // answered on the second attempt
+    CHECK(has("bt: attempt 1 HCI Reset status 999"));
+    CHECK(has("bt: attempt 2 HCI Reset status 0"));
+    CHECK(fake_commands == 3);                              // Reset twice, then Read Local Version
+}
+
 static void test_uart_fault_is_reported(void) {
     reset_device();
     uart_faults = 1;
@@ -259,6 +292,7 @@ static void test_uart_fault_is_reported(void) {
     // stops the bring-up there or at the UART setup; both are reported.
     CHECK(has("bt: UART18 setup failed") || has("bt: USI enable failed"));
 }
+#endif
 
 #ifdef TOKAY_BT_SWEEP
 static void test_sweep(void) {
@@ -330,14 +364,75 @@ static void test_field(void) {
 }
 #endif
 
+#ifdef TOKAY_BT_PATCH
+// A three-record .hcd: two Write RAM records and the Launch RAM record.
+const uint8_t bt_patch_start[] = {
+    0x4c, 0xfc, 0x03, 0x01, 0x02, 0x03,
+    0x4c, 0xfc, 0x01, 0xaa,
+    0x4e, 0xfc, 0x00,
+};
+const unsigned bt_patch_size = sizeof bt_patch_start;
+
+static void patch_replies(int with_launch, int with_baud_switch) {
+    static const uint8_t version[] = {0x00, 0x0c, 0x00, 0x0b, 0x00, 0x00, 0x00, 0x00};
+    static const uint8_t chip[] = {0xbc, 0x00};
+    reply(HCI_OP_RESET, 0, 0, 0);
+    reply(HCI_OP_READ_LOCAL_VERSION, 0, version, sizeof version);
+    reply(HCI_OP_BCM_CHIP_ID, 0, chip, sizeof chip);
+    if (with_baud_switch) reply(0xfc18, 0, 0, 0);   // Update Baudrate
+    reply(0xfc2e, 0, 0, 0);                          // Download Minidriver
+    reply(0xfc4c, 0, 0, 0);                          // Write RAM
+    if (with_launch) reply(0xfc4e, 0, 0, 0);         // Launch RAM
+}
+
+static void test_patch(void) {
+    reset_device();
+    CHECK(tokay_bt_bringup() == 0);                  // nothing answers at all
+    CHECK(has("bt: bytes on the wire 0"));
+
+    reset_device();
+    patch_replies(1, 1);
+    reply(HCI_OP_READ_BD_ADDR, 0, (const uint8_t[]){0x11, 0x22, 0x33, 0x44, 0x55, 0x66}, 6);
+    CHECK(tokay_bt_bringup() == 7);                  // patched, and the address answered
+    CHECK(has("bt: sent 3 patch records"));
+    CHECK(has("bt: controller switched to 2000000"));
+    CHECK(has("bt: address 0x11 0x22 0x33 0x44 0x55 0x66"));
+    // The host's divisors follow the switch: the clock rate over the new speed.
+    uint32_t div = (uint32_t)(TOKAY_BT_BAUD_RATE / TOKAY_BT_PATCH_BAUD);
+    CHECK(reg(FAKE_UART + BT_UBRDIV) == div / 16 - 1);
+    CHECK(reg(FAKE_UART + BT_UFRACVAL) == (div & 15));
+
+    // A record that never answers stops the download and says which one.
+    reset_device();
+    patch_replies(0, 1);
+    CHECK(tokay_bt_bringup() == 5);
+    CHECK(has("bt: patch record 2 opcode 0xfc4e failed"));
+
+    // A refused baud switch has its own code.
+    reset_device();
+    patch_replies(1, 0);
+    CHECK(tokay_bt_bringup() == 4);
+    CHECK(has("bt: baud switch failed"));
+
+    // Every record down, and the address still silent.
+    reset_device();
+    patch_replies(1, 1);
+    CHECK(tokay_bt_bringup() == 6);
+    CHECK(has("bt: Read BD_ADDR after the patch 999"));
+}
+#endif
+
 int main(void) {
+#ifndef TOKAY_BT_PATCH
     test_power_sequence_and_reset_bytes();
     test_reset_answered();
     test_reset_rejected();
     test_noise_instead_of_a_reply();
     test_wrong_opcode_reply();
     test_full_chain();
+    test_retry_after_silence();
     test_uart_fault_is_reported();
+#endif
 #ifdef TOKAY_BT_SWEEP
     test_sweep();
 #endif
@@ -349,6 +444,9 @@ int main(void) {
 #endif
 #ifdef TOKAY_BT_FIELD
     test_field();
+#endif
+#ifdef TOKAY_BT_PATCH
+    test_patch();
 #endif
     if (failures) {
         printf("%d bluetooth bring-up check(s) failed\n", failures);

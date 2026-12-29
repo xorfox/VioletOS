@@ -195,13 +195,24 @@ does reach the Mac and a zero is a real zero.
   (UART), clears the USI block's reset, asks for its clock, configures the UART
   and muxes `gpa3-0..3` to function 2 reported every one of its eight bits set:
   all of it reads back as written.
-- **The Bluetooth controller does not answer yet.** nitrous's power sequence
-  (REG_ON low, a DBO pulse, 30 ms, REG_ON high, a second pulse, DEV_WAKE high)
-  followed by HCI Reset produced no bytes at all: a raw read of the first byte
-  came back empty, and twelve clock rates with both fraction encodings, each
-  power-cycled, produced nothing. What is left to try is the controller's rails
-  and its 32 kHz clock, the pin the chip's enable really is, and the UART's
-  clock gates, none of which are in the published tables.
+- **UART18's clocks were gated, and forcing them on is what made the
+  controller answer.** The stock tree gives `serial_18` clock ids 11 and 16,
+  which are `MUX_APM_FUNC` and `DOUT_CLK_APM_USI1_UART`: UART18 is the APM USI1
+  block, and its path runs through the APM CMU at `0x15400000` —
+  `GATE_CLKCMU_APM_FUNC` at `+0x20d4`, the divider at `+0x1818`, and the
+  block's ipclk and pclk gates at `+0x20f4` and `+0x20f8`. All four gates take a
+  forced-on write (manual, clock running), and the muxes select
+  `PLL_ALV_DIV2`. With them on, **the controller answers HCI Reset, Read Local
+  Version and the vendor chip-id command `0xfc79`** — outcome 4, the same in
+  three consecutive trials at 40 MHz — and the chip id's first byte reads
+  `0x55`. Read BD_ADDR still does not answer, which is what an unpatched
+  Broadcom part does: the stock driver downloads the minidriver and the `.hcd`
+  patch before it asks for the address.
+- **The earlier silence was the clock gates, not the power sequence.**
+  nitrous's power sequence (REG_ON low, a DBO pulse, 30 ms, REG_ON high, a
+  second pulse, DEV_WAKE high) followed by HCI Reset produced no bytes at all
+  while the gates were closed: a raw read of the first byte came back empty,
+  and twelve clock rates with both fraction encodings produced nothing.
 - **The Wi-Fi endpoint powers up.** WLAN_EN, PERST, the PMU's PHY isolation bit
   (through the secure monitor, with an MMIO fallback), the sysreg's link 1 and
   PCS lane 0, the shareable window and the S2MPU's per-VID protection all took
@@ -213,8 +224,46 @@ does reach the Mac and a zero is a real zero.
   hold budget clamps to a one-second hold, so every value reads the same; and a
   trial that comes back as Android is about thirty seconds longer than one that
   comes back to Fastboot. Both produced confident wrong readings before they
-  were understood, so a value is only trustworthy from a Fastboot return whose
-  hold was not clamped.
+  were understood — the pair sweep's "first rate answered" was a clamped hold,
+  not a reply — so a value is only trustworthy from a Fastboot return whose hold
+  was not clamped, and a base has to cover the report's own running time.
+
+## December 29, 2026, later: the channel corrected, and where the controller went quiet
+
+- **The report's own time is made up exactly now.** The hold waits for an
+  absolute counter value instead of a whole number of seconds, so a trial lasts
+  `base + value` seconds from the report's start whatever the report did. A
+  calibration build (`--report-const`, which now works with a bring-up too)
+  reported 7 at base 26 and measured 33.19 s, so the make-up is exact.
+- **The bootloader leaves a watchdog of about twenty-five seconds armed.** A
+  twenty-six second hold came back at 24.18 s. `--radio-disarm-watchdog` stops
+  both watchdogs before the report runs, and a thirty second hold then measured
+  30.38 s; the trial still ends through the watchdog.
+- **Drawing the log on the banner costs about thirty-three seconds a trial.**
+  With the banner the fixed part of a trial is 87.3 s; with `--no-display` it is
+  54.4 s. Every long report paid for it twice: once at boot and once for each
+  line it printed, which is why sweeps that should have taken eight seconds
+  took seventeen.
+- **A drain that never ends is a clamp.** A controller left at another speed
+  keeps the receive FIFO fed, and the unbounded drain ran for twenty seconds, so
+  the hold clamped and every value read the same. The drains are bounded now,
+  and the event scanner reads sixteen bytes at two milliseconds each.
+- **The DBO flip-flop pulse is nitrous's, not a rising pulse.**
+  `toggle_dbo_ff` drives false, true, false with a microsecond between and
+  leaves the pin low; the probe drove it low and then high.
+- **UART18's rate is not the bootloader's to choose.** `PLL_ALV_DIV2` is 400 MHz
+  in Google's cmucal tables, so the rate is 400 MHz over the divider ratio plus
+  one. The ratio read 9 (40 MHz) on one boot and 14 (26.7 MHz) on another, and
+  the bring-up's divisors assumed whichever it was told. `--bt-divider` sets it,
+  which is what makes a speed sweep mean anything.
+- **The controller answered until the baud switch, and not since.** The one
+  patch trial that reached the download reported 4 in the patch path: the chip
+  id answered and `0xfc18` did not. Since then no power sequence, no clock rate
+  (twelve), no speed (ten, from 115200 to 4 Mbit/s with the divider forced to a
+  known 100 MHz) and no chip left as the bootloader had it gets a reply, while
+  the bus diagnostic still reads all eight bits set. Android's own stack has the
+  adapter up with an address, so the controller is alive; what is missing is the
+  reset that puts it back at 115200.
 
 ## What remains outside this milestone
 

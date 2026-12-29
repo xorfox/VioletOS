@@ -93,7 +93,13 @@ void read_cpu_state(uint64_t out[10]);
 #define BT_UFSTAT_RX_MASK 0xffu
 #define BT_UFSTAT_TX_FULL (1u << 24)
 
-#define BT_BAUD 115200u
+// The speed the controller comes up at. It is 115200 on a cold start, but a
+// controller left powered by an earlier trial keeps whatever speed it was
+// switched to, so a trial can ask for another one.
+#ifndef TOKAY_BT_BAUD
+#define TOKAY_BT_BAUD 115200u
+#endif
+#define BT_BAUD TOKAY_BT_BAUD
 #ifndef TOKAY_BT_BAUD_RATE
 #define TOKAY_BT_BAUD_RATE 24576000ull
 #endif
@@ -164,13 +170,18 @@ static int bt_pin_level(uint64_t bank, unsigned pin) {
     return (int)((dat >> pin) & 1u);
 }
 
-// The DBO pin is a flip-flop: a one-microsecond low pulse flips it.
+// The DBO pin is a flip-flop. nitrous drives it false, true, false with a
+// microsecond between and leaves it low; a pulse that ends high leaves the
+// flip-flop in the other state, and the chip then does not power down: after a
+// failed baud switch it stayed at the new speed for the rest of the session.
 static int bt_dbo_pulse(void) {
     uint32_t dat = 0;
     if (bt_read(BT_DBO + 4, &dat)) return 0;
     if (bt_write(BT_DBO + 4, dat & ~(1u << BT_DBO_PIN))) return 0;
     bt_delay_us(1);
-    return !bt_write(BT_DBO + 4, dat | (1u << BT_DBO_PIN));
+    if (bt_write(BT_DBO + 4, dat | (1u << BT_DBO_PIN))) return 0;
+    bt_delay_us(1);
+    return !bt_write(BT_DBO + 4, dat & ~(1u << BT_DBO_PIN));
 }
 
 // nitrous's power-on order: REG_ON low, a DBO pulse, 30 ms, REG_ON high, a
@@ -226,6 +237,19 @@ static int bt_uart_get(uint8_t *byte, uint64_t timeout_us) {
     return 0;
 }
 
+// Drain what the controller emitted while it powered up, for at most a budget.
+// The unbounded loop this replaces never ended when the controller was left at
+// another speed: it kept feeding the receive FIFO, the report ran for twenty
+// seconds and the trial clamped, so the outcome could not be read.
+__attribute__((unused)) static void bt_uart_drain(uint64_t budget_us) {
+    uint64_t start = read_counter();
+    uint64_t budget = (budget_us * bt_hz + 999999u) / 1000000u;
+    uint8_t discard;
+    while (read_counter() - start < budget) {
+        if (!bt_uart_get(&discard, 5000u)) return;   // five quiet milliseconds
+    }
+}
+
 // Discard whatever a wrong-baud attempt left in the receive FIFO.
 __attribute__((unused)) static void bt_uart_flush(void) {
     for (unsigned i = 0; i < 256; i++) {
@@ -251,46 +275,57 @@ static int bt_hci_command(uint16_t opcode, const uint8_t *params, uint8_t plen) 
 // still reported no reply. This scans for an event header instead, and gives up
 // after a bounded number of bytes.
 static int bt_hci_event(uint8_t *payload, uint8_t max, uint8_t *length, uint64_t timeout_us) {
-    for (unsigned scanned = 0; scanned < 64; scanned++) {
+    // Sixteen bytes at two milliseconds each after the first: a controller left
+    // at another speed feeds the scanner noise, and a wider scan turned one
+    // exchange into more than a second, which is what made a sweep clamp.
+    for (unsigned scanned = 0; scanned < 16; scanned++) {
         uint8_t type = 0;
-        if (!bt_uart_get(&type, scanned ? 20000u : timeout_us)) return 0;
+        if (!bt_uart_get(&type, scanned ? 2000u : timeout_us)) return 0;
         if (type != 0x04) continue;
         uint8_t code = 0, plen = 0;
-        if (!bt_uart_get(&code, 20000u) || !bt_uart_get(&plen, 20000u)) return 0;
+        if (!bt_uart_get(&code, 2000u) || !bt_uart_get(&plen, 2000u)) return 0;
         if (plen > max - 1u) continue; // not an event this buffer can hold
         payload[0] = code;
         for (uint8_t i = 0; i < plen; i++)
-            if (!bt_uart_get(&payload[1 + i], 20000u)) return 0;
+            if (!bt_uart_get(&payload[1 + i], 2000u)) return 0;
         *length = (uint8_t)(plen + 1);
         return 1;
     }
     return 0;
 }
 
-// Send a command and wait for its Command Complete. `params` receives the
+// Send a command and wait for its Command Complete. `reply` receives the
 // bytes after the opcode echo; returns the status, or -1 with no reply.
-static int bt_hci_call(uint16_t opcode, uint8_t *params, uint8_t max, uint8_t *length,
-                       uint64_t timeout_us) {
+static int bt_hci_call_ex(uint16_t opcode, const uint8_t *send, uint8_t send_len,
+                          uint8_t *reply, uint8_t reply_max, uint8_t *reply_len,
+                          uint64_t timeout_us) {
     uint8_t event[64];
     uint8_t plen = 0;
-    if (!bt_hci_command(opcode, 0, 0)) return -1;
+    if (!bt_hci_command(opcode, send, send_len)) return -1;
     if (!bt_hci_event(event, sizeof event, &plen, timeout_us)) return -1;
     // Command Complete: event code 0x0e, one status byte, the opcode, then
     // the command's own return parameters.
     if (plen < 4 || event[0] != 0x0e) return -1;
     if (((uint16_t)event[2] | ((uint16_t)event[3] << 8)) != opcode) return -1;
     uint8_t returned = (uint8_t)(plen - 4);
-    if (returned > max) returned = max;
-    for (uint8_t i = 0; i < returned; i++) params[i] = event[4 + i];
-    if (length) *length = returned;
+    if (returned > reply_max) returned = reply_max;
+    for (uint8_t i = 0; i < returned; i++) reply[i] = event[4 + i];
+    if (reply_len) *reply_len = returned;
     return event[1];
+}
+
+// The same with no command parameters.
+static int bt_hci_call(uint16_t opcode, uint8_t *reply, uint8_t reply_max, uint8_t *reply_len,
+                       uint64_t timeout_us) {
+    return bt_hci_call_ex(opcode, 0, 0, reply, reply_max, reply_len, timeout_us);
 }
 
 // The Exynos UART's divisors for a clock rate and a baud rate: the driver
 // divides rate by baud, puts the sixteenths in UBRDIV (less one) and the
 // remainder in UFRACVAL.
-static void bt_uart_divisors(uint64_t rate, uint32_t *ubrdiv, uint32_t *fracval, int table) {
-    uint64_t div = rate / BT_BAUD;
+static void bt_uart_divisors(uint64_t rate, uint32_t *ubrdiv, uint32_t *fracval, int table,
+                             uint32_t baud) {
+    uint64_t div = rate / baud;
     *ubrdiv = (uint32_t)(div / 16) - 1u;
     *fracval = table ? bt_udivslot_table[div & 15u] : (uint32_t)(div & 15u);
 }
@@ -336,10 +371,11 @@ static int bt_uart_pins(void) {
 // 8 data bits, one stop bit, no parity; transmit and receive in polling
 // mode; the FIFOs on; RTS only when asked for, since a controller that never
 // asserts CTS would block the first command.
-static int bt_uart_configure(uint64_t rate, int table) {
+static int bt_uart_configure_baud(uint64_t rate, uint32_t baud, int table) {
     uint32_t ubrdiv = 0, fracval = 0;
-    bt_uart_divisors(rate, &ubrdiv, &fracval, table);
+    bt_uart_divisors(rate, &ubrdiv, &fracval, table, baud);
     out_str("bt: uart18 rate "); out_dec(rate);
+    out_str(" baud "); out_dec(baud);
     out_str(" ubrdiv "); out_dec(ubrdiv);
     out_str(" fracval "); out_dec(fracval); out_char('\n');
     // The driver writes the divisors before UCON, so they take effect when the
@@ -353,6 +389,42 @@ static int bt_uart_configure(uint64_t rate, int table) {
     return 1;
 }
 
+// Select one parent of a two-bit clock mux and wait for it to settle. The
+// bootloader does not always leave the path the controller answered on: after
+// some boots MUX_CLKCMU_APM_FUNC reads 3, which is OSCCLK_APM, and UART18 then
+// runs far below the rate the divisors assume.
+static int bt_clock_mux(uint64_t address, uint32_t select) {
+    uint32_t word = 0;
+    if (bt_read(address, &word)) return 0;
+    if ((word & 3u) != select && bt_write(address, (word & ~3u) | select)) return 0;
+    for (unsigned spin = 0; spin < 1000; spin++) {
+        if (bt_read(address, &word)) return 0;
+        if (!((word >> 16) & 1u)) return (word & 3u) == select;   // BUSY clear
+        bt_delay_us(1);
+    }
+    return 0;
+}
+
+// Set the divider on UART18's clock path and wait for it to settle. The
+// bootloader and the stock driver both leave it wherever they liked: it read 9
+// on one boot (400 MHz over ten, the 40 MHz the controller first answered at)
+// and 14 on another (about 26 MHz), and a trial that assumes the wrong rate is
+// silent at every speed. PLL_ALV_DIV2 is 400 MHz in Google's cmucal tables, so
+// the rate is 400 MHz over the ratio plus one.
+#ifdef TOKAY_BT_DIVIDER
+static int bt_clock_divider(uint32_t ratio) {
+    uint32_t word = 0;
+    if (bt_read(BT_CLK_DIV_USI1, &word)) return 0;
+    if ((word & 0x7fu) != ratio && bt_write(BT_CLK_DIV_USI1, (word & ~0x7fu) | ratio)) return 0;
+    for (unsigned spin = 0; spin < 1000; spin++) {
+        if (bt_read(BT_CLK_DIV_USI1, &word)) return 0;
+        if (!((word >> 16) & 1u)) return (word & 0x7fu) == ratio;   // BUSY clear
+        bt_delay_us(1);
+    }
+    return 0;
+}
+#endif
+
 // Force one clock gate on: manual, clock running, no automatic gating. The
 // touch probe does the same for USI2's gates.
 static int bt_clock_gate_on(uint64_t address) {
@@ -364,10 +436,22 @@ static int bt_clock_gate_on(uint64_t address) {
     return (word & BT_CLK_CG_VAL) && (word & BT_CLK_MANUAL);
 }
 
-// The four gates on UART18's clock path. The muxes and the divider keep what
-// the bootloader left, so the baud clock is whatever the path already carries.
+// The path UART18's baud clock takes, from Google's cmucal tables:
+//   MUX_CLKCMU_APM_FUNCSRC (select 0 = PLL_ALV_DIV2)
+//     -> MUX_CLKCMU_APM_FUNC (select 1 = FUNCSRC)
+//       -> GATE_CLKCMU_APM_FUNC -> DIV_CLK_APM_USI1_UART
+//         -> the block's ipclk, pclk and reset-sync gates.
+// The muxes are selected here rather than left as the bootloader had them: on
+// the handset it sometimes leaves the outer mux on OSCCLK_APM (select 3), and
+// the controller is then silent at every rate. The divider keeps what the
+// bootloader left, which is the ratio that gave 40 MHz with this path.
 static int bt_clocks_enable(void) {
-    int ok = bt_clock_gate_on(BT_CLK_GAT_FUNC);
+    int ok = bt_clock_mux(BT_CLK_MUX_FUNCSRC, 0u);      // PLL_ALV_DIV2
+    ok &= bt_clock_mux(BT_CLK_MUX_FUNC, 1u);            // the FUNCSRC mux
+#ifdef TOKAY_BT_DIVIDER
+    ok &= bt_clock_divider(TOKAY_BT_DIVIDER);
+#endif
+    ok &= bt_clock_gate_on(BT_CLK_GAT_FUNC);
     ok &= bt_clock_gate_on(BT_CLK_GAT_IPCLK);
     ok &= bt_clock_gate_on(BT_CLK_GAT_PCLK);
     ok &= bt_clock_gate_on(BT_CLK_GAT_RSTNSYNC);
@@ -380,6 +464,10 @@ static int bt_clocks_enable(void) {
     }
     out_str("bt: clocks "); out_str(ok ? "on\n" : "not all on\n");
     return ok;
+}
+
+static int bt_uart_configure(uint64_t rate, int table) {
+    return bt_uart_configure_baud(rate, BT_BAUD, table);
 }
 
 // The bus side of the bring-up, once: the USI block and the pins do not
@@ -396,6 +484,100 @@ static int bt_hci_reset(uint64_t timeout_us) {
     return bt_hci_call(HCI_OP_RESET, params, sizeof params, &length, timeout_us);
 }
 
+#ifdef TOKAY_BT_PATCH
+// The image builder links the .hcd in and writes its length after it.
+extern const uint8_t bt_patch_start[];
+extern const unsigned bt_patch_size;
+
+// The driver's baud switch: 0xfc18 with a zero halfword and the speed as a
+// little-endian word, then the host's own divisors for the new speed. 0xfc45
+// (the controller clock) is only sent above 3 Mbit/s and is not used here.
+static int bt_set_baudrate(uint32_t speed) {
+    uint8_t param[6] = {0, 0, (uint8_t)speed, (uint8_t)(speed >> 8),
+                        (uint8_t)(speed >> 16), (uint8_t)(speed >> 24)};
+    uint8_t reply[16];
+    uint8_t length = 0;
+    if (bt_hci_call_ex(0xfc18, param, sizeof param, reply, sizeof reply, &length, 200000u) < 0) {
+        out_str("bt: baud switch failed\n");
+        return 0;
+    }
+    out_str("bt: controller switched to "); out_dec(speed); out_char('\n');
+    if (!bt_uart_configure_baud(TOKAY_BT_BAUD_RATE, speed, 0)) return 0;
+    bt_uart_flush();
+    return 1;
+}
+
+// The .hcd patch: a sequence of HCI commands, each a two-byte opcode, a length
+// and that many bytes. The driver sends the minidriver command, waits 50 ms,
+// sends every record and waits for its completion, then waits 250 ms.
+static int bt_patch_download(void) {
+    const uint8_t *p = bt_patch_start, *end = bt_patch_start + bt_patch_size;
+    uint8_t reply[64]; // an H4 event carries at most 60 bytes after its header
+    uint8_t length = 0;
+    if (bt_hci_call(0xfc2e, reply, sizeof reply, &length, 200000u) < 0) {
+        out_str("bt: minidriver command failed\n");
+        return 0;
+    }
+    bt_delay_us(50000);
+    unsigned records = 0;
+    while (p + 3 <= end) {
+        uint16_t opcode = (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+        uint8_t plen = p[2];
+        if (p + 3 + plen > end) { out_str("bt: patch is truncated\n"); return 0; }
+        if (bt_hci_call_ex(opcode, p + 3, plen, reply, sizeof reply, &length, 200000u) < 0) {
+            out_str("bt: patch record "); out_dec(records);
+            out_str(" opcode "); out_hex(opcode); out_str(" failed\n");
+            return 0;
+        }
+        records++;
+        p += 3 + plen;
+    }
+    out_str("bt: sent "); out_dec(records); out_str(" patch records\n");
+    bt_delay_us(250000);
+    return 1;
+}
+#endif
+
+#ifndef TOKAY_BT_ATTEMPTS
+#define TOKAY_BT_ATTEMPTS 3
+#endif
+#define BT_ATTEMPT_HARD (-2)
+
+// One attempt at waking the controller: power it the way nitrous does, set the
+// UART up, drain whatever it emitted while booting and ask for an HCI Reset.
+// Returns the Reset status, -1 when nothing answered at all, or
+// BT_ATTEMPT_HARD when a pin or the UART would not take a write.
+static int bt_power_and_reset(unsigned attempt) {
+#ifdef TOKAY_BT_POWER_CYCLE
+    // The sweep power-cycles before every attempt, and its winning attempt had
+    // one in front of it; a single power-on after the bootloader left REG_ON
+    // floating did not answer.
+    int cycle = 1;
+#else
+    int cycle = attempt > 0;
+#endif
+    if (cycle) {
+        if (!bt_power_off()) return BT_ATTEMPT_HARD;
+        // A controller that stayed silent on the first attempt gets a long off
+        // time: the rails have to discharge before REG_ON means anything, and
+        // a chip a half-finished download left running needs that most.
+        bt_delay_us(attempt ? 500000u : 20000u);
+    }
+    if (!bt_power_on()) return BT_ATTEMPT_HARD;
+    out_str("bt: powered; host wake is ");
+    out_dec(bt_pin_level(BT_HOST_WAKE, BT_HOST_WAKE_PIN)); out_char('\n');
+    bt_delay_us(100000); // the controller needs to boot before the first command
+    if (!bt_uart_configure(TOKAY_BT_BAUD_RATE, 0)) { out_str("bt: UART18 setup failed\n"); return BT_ATTEMPT_HARD; }
+    // Whatever the controller emitted while it powered up is not the reply to
+    // the first command: the sweep drains it for every attempt, and without
+    // that the bring-up read it as the answer and reported no reply.
+    bt_uart_flush();
+    bt_uart_drain(200000);
+    bt_saw_bytes = 0;
+    bt_delay_us(1000);
+    return bt_hci_reset(500000u);
+}
+
 int tokay_bt_bringup(void) {
     bt_ticks();
     bt_saw_bytes = 0;
@@ -403,30 +585,21 @@ int tokay_bt_bringup(void) {
     out_str("bt: Broadcom controller on UART18, rate ");
     out_dec(TOKAY_BT_BAUD_RATE); out_str(" rts "); out_dec(TOKAY_BT_RTS); out_char('\n');
     if (!bt_bus_setup()) return 0;
-#ifdef TOKAY_BT_POWER_CYCLE
-    // The sweep power-cycles before every attempt, and its winning attempt had
-    // one in front of it; a single power-on after the bootloader left REG_ON
-    // floating did not answer.
-    if (!bt_power_off()) return 0;
-#endif
-    if (!bt_power_on()) return 0;
-    out_str("bt: powered; host wake is ");
-    out_dec(bt_pin_level(BT_HOST_WAKE, BT_HOST_WAKE_PIN)); out_char('\n');
-    bt_delay_us(100000); // the controller needs to boot before the first command
-    if (!bt_uart_configure(TOKAY_BT_BAUD_RATE, 0)) { out_str("bt: UART18 setup failed\n"); return 0; }
-    // Whatever the controller emitted while it powered up is not the reply to
-    // the first command: the sweep drains it for every attempt, and without
-    // that the bring-up read it as the answer and reported no reply.
-    bt_uart_flush();
-    uint8_t discard;
-    while (bt_uart_get(&discard, 50000u)) { }
-    bt_saw_bytes = 0;
-    bt_delay_us(1000);
 
     uint8_t params[16];
     uint8_t length = 0;
-    int status = bt_hci_reset(500000u);
-    out_str("bt: HCI Reset status "); out_dec(status < 0 ? 999 : (uint64_t)status); out_char('\n');
+    // A controller that does not answer at all is retried with a long power-off
+    // behind it: on the handset the first power cycle after a half-finished
+    // download left the chip silent for the rest of the session.
+    int status = -1;
+    for (unsigned attempt = 0; attempt < TOKAY_BT_ATTEMPTS; attempt++) {
+        status = bt_power_and_reset(attempt);
+        if (status == BT_ATTEMPT_HARD) return 0;
+        out_str("bt: attempt "); out_dec(attempt + 1);
+        out_str(" HCI Reset status "); out_dec(status < 0 ? 999 : (uint64_t)status); out_char('\n');
+        if (status >= 0) break;          // it answered, or refused outright
+        if (bt_saw_bytes) break;         // bytes came back: a retry will not help
+    }
     if (status < 0) {
         // Distinguish "nothing arrived" from "something that was not a Command
         // Complete for Reset". Whatever arrived has already been read.
@@ -452,6 +625,27 @@ int tokay_bt_bringup(void) {
     for (unsigned i = 0; i < bt_chip_id_len; i++) { out_char(' '); out_hex(bt_chip_id[i]); }
     out_char('\n');
 
+#ifdef TOKAY_BT_PATCH
+    // The controller answers the address only after its patch: switch the
+    // baud, download, then ask again. The codes continue the ones above, so a
+    // single trial at one second per unit says where the download stopped:
+    //   4  the baud switch was refused or the host could not follow it
+    //   5  the minidriver command or a patch record did not answer
+    //   6  every record went down, and the address still did not answer
+    //   7  the patch went down and the controller read back its address
+    if (!bt_set_baudrate(TOKAY_BT_PATCH_BAUD)) return 4;
+    if (!bt_patch_download()) return 5;
+    status = bt_hci_call(HCI_OP_READ_BD_ADDR, params, sizeof params, &length, 500000u);
+    out_str("bt: Read BD_ADDR after the patch "); out_dec(status < 0 ? 999 : (uint64_t)status);
+    out_str(" bytes "); out_dec(length); out_char('\n');
+    if (status != 0) return 6;
+    bt_address_len = length < sizeof bt_address ? length : sizeof bt_address;
+    for (unsigned i = 0; i < bt_address_len; i++) bt_address[i] = params[i];
+    out_str("bt: address");
+    for (unsigned i = 0; i < bt_address_len; i++) { out_char(' '); out_hex(bt_address[i]); }
+    out_char('\n');
+    return 7;
+#else
     status = bt_hci_call(HCI_OP_READ_BD_ADDR, params, sizeof params, &length, 500000u);
     out_str("bt: Read BD_ADDR status "); out_dec(status < 0 ? 999 : (uint64_t)status);
     out_str(" bytes "); out_dec(length); out_char('\n');
@@ -462,6 +656,7 @@ int tokay_bt_bringup(void) {
     for (unsigned i = 0; i < bt_address_len; i++) { out_char(' '); out_hex(bt_address[i]); }
     out_char('\n');
     return 5;
+#endif
 }
 
 #ifdef TOKAY_BT_DIAG
@@ -481,7 +676,7 @@ int tokay_bt_diag(void) {
     uint32_t ubrdiv = 0, fracval = 0, word = 0;
     unsigned bits = 0;
     bt_ticks();
-    bt_uart_divisors(TOKAY_BT_BAUD_RATE, &ubrdiv, &fracval, 0);
+    bt_uart_divisors(TOKAY_BT_BAUD_RATE, &ubrdiv, &fracval, 0, BT_BAUD);
     if (!bt_usi_enable() || !bt_uart_pins() || !bt_uart_configure(TOKAY_BT_BAUD_RATE, 0)) {
         out_str("bt: diagnostic setup failed\n");
         return 0;
@@ -499,6 +694,50 @@ int tokay_bt_diag(void) {
 }
 #endif
 
+#ifdef TOKAY_BT_BAUD_SWEEP
+// The speeds a controller may have been left at. A chip that a failed baud
+// switch, or the stock driver, left running keeps that speed until its power is
+// really cut, and the bring-up's own 115200 then reads nothing while the chip
+// keeps transmitting: the drain ran for twenty seconds before it was bounded.
+// Each attempt power-cycles with a long off time, and the report is the position
+// of the speed that answered, or 0.
+static const uint32_t bt_baud_list[] = {
+    115200u, 230400u, 460800u, 921600u, 1000000u, 1500000u, 2000000u, 2500000u,
+    3000000u, 4000000u,
+};
+#define BT_BAUD_COUNT (sizeof bt_baud_list / sizeof bt_baud_list[0])
+
+int tokay_bt_baud_sweep(void) {
+    bt_ticks();
+    out_str("bt: sweeping "); out_dec(BT_BAUD_COUNT); out_str(" speeds\n");
+    if (!bt_clocks_enable()) return 0;
+    if (!bt_bus_setup()) return 0;
+    for (unsigned i = 0; i < BT_BAUD_COUNT; i++) {
+#ifndef TOKAY_BT_NO_POWER_CYCLE
+        if (!bt_power_off()) return 0;
+        bt_delay_us(500000);
+        if (!bt_power_on()) return 0;
+        bt_delay_us(100000);
+#endif
+        if (!bt_uart_configure_baud(TOKAY_BT_BAUD_RATE, bt_baud_list[i], 0)) return 0;
+        bt_uart_flush();
+        bt_uart_drain(100000);
+        bt_saw_bytes = 0;
+        bt_delay_us(1000);
+        int status = bt_hci_reset(200000u);
+        out_str("bt: baud "); out_dec(bt_baud_list[i]);
+        out_str(" reset status "); out_dec(status < 0 ? 999 : (uint64_t)status);
+        out_str(" bytes "); out_dec(bt_saw_bytes ? 1 : 0); out_char('\n');
+        if (status == 0) {
+            out_str("bt: the controller answered at "); out_dec(bt_baud_list[i]); out_char('\n');
+            return (int)(i + 1);
+        }
+    }
+    out_str("bt: no speed answered\n");
+    return 0;
+}
+#endif
+
 #ifdef TOKAY_BT_CLOCKS
 // What the clock path holds. Eight bits:
 //   bit 0  the APM function gate took the forced-on write
@@ -511,6 +750,8 @@ int tokay_bt_clocks(void) {
     unsigned bits = 0;
     uint32_t word = 0;
     bt_ticks();
+    bt_clock_mux(BT_CLK_MUX_FUNCSRC, 0u);
+    bt_clock_mux(BT_CLK_MUX_FUNC, 1u);
     if (bt_clock_gate_on(BT_CLK_GAT_FUNC)) bits |= 1u << 0;
     if (bt_clock_gate_on(BT_CLK_GAT_IPCLK)) bits |= 1u << 1;
     if (bt_clock_gate_on(BT_CLK_GAT_PCLK)) bits |= 1u << 2;
@@ -537,7 +778,7 @@ int tokay_bt_raw(void) {
     bt_delay_us(30000);
     if (!bt_uart_configure(TOKAY_BT_BAUD_RATE, 0)) return 0;
     bt_uart_flush();
-    while (bt_uart_get(&discard, 10000u)) { }
+    bt_uart_drain(100000);
     bt_saw_bytes = 0;
     bt_delay_us(1000);
     if (!bt_hci_command(HCI_OP_RESET, 0, 0)) return 0;
@@ -563,8 +804,7 @@ int tokay_bt_sweep_pair(void) {
         bt_delay_us(20000);
         if (!bt_uart_configure(bt_sweep_rates[rate_index], table)) return 0;
         bt_uart_flush();
-        uint8_t discard;
-        while (bt_uart_get(&discard, 5000u)) { }
+        bt_uart_drain(100000);
         bt_saw_bytes = 0;
         bt_delay_us(1000);
         int status = bt_hci_reset(100000u);
@@ -573,7 +813,7 @@ int tokay_bt_sweep_pair(void) {
         out_str(" table "); out_dec(table);
         out_str(" reset status "); out_dec(status < 0 ? 999 : (uint64_t)status);
         out_str(" bytes "); out_dec(bt_saw_bytes ? 1 : 0); out_char('\n');
-        while (bt_uart_get(&discard, 5000u)) { }
+        bt_uart_drain(50000);
         if (status == 0) return (int)(k / 2) + 1;
     }
     out_str("bt: neither rate of the pair answered\n");
@@ -598,17 +838,16 @@ int tokay_bt_sweep(void) {
         bt_delay_us(50000);
         if (!bt_uart_configure(bt_sweep_rates[rate_index], table)) return 0;
         bt_uart_flush();
-        uint8_t discard;
-        while (bt_uart_get(&discard, 30000u)) { }
+        bt_uart_drain(100000);
         bt_saw_bytes = 0;
         bt_delay_us(1000);
-        int status = bt_hci_reset(200000u);
+        int status = bt_hci_reset(100000u);
         out_str("bt: attempt "); out_dec(i + 1);
         out_str(" rate "); out_dec(bt_sweep_rates[rate_index]);
         out_str(" table "); out_dec(table);
         out_str(" reset status "); out_dec(status < 0 ? 999 : (uint64_t)status);
         out_str(" bytes "); out_dec(bt_saw_bytes ? 1 : 0); out_char('\n');
-        while (bt_uart_get(&discard, 30000u)) { }
+        bt_uart_drain(50000);
         if (status == 0) {
             out_str("bt: the controller answered at attempt "); out_dec(i + 1); out_char('\n');
 #ifdef TOKAY_BT_SWEEP_CONST
