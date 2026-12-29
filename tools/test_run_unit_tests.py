@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run_unit_tests as runner  # noqa: E402
@@ -150,6 +151,61 @@ class RunnerRules(unittest.TestCase):
             dag.add(name, lambda name=name: order.append(name), priority=runner.python_test_priority(name, mine, took))
         dag.run()
         self.assertEqual(order, ["slow", "medium", "quick"])
+
+
+class RustLinkArchitecture(unittest.TestCase):
+    """C archives a Rust host test links follow the Rust toolchain's architecture."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def tool(self, name, says):
+        path = Path(self.tmp.name) / name
+        path.write_text("#!/bin/sh\n" + says + "\n")
+        path.chmod(0o755)
+        return path
+
+    def flags(self, rustc, cc, platform="darwin"):
+        with mock.patch.object(runner.sys, "platform", platform):
+            return runner.rust_link_arch_flags(rustc, str(cc))
+
+    def test_an_intel_rust_toolchain_gets_x86_64_archives(self):
+        rustc = self.tool("rustc", 'echo "host: x86_64-apple-darwin"')
+        cc = self.tool("cc", 'echo "arm64-apple-darwin27.3.0"')
+        self.assertEqual(self.flags(rustc, cc), ["-arch", "x86_64"])
+
+    def test_an_apple_silicon_rust_toolchain_gets_arm64_archives(self):
+        rustc = self.tool("rustc", 'echo "host: aarch64-apple-darwin"')
+        cc = self.tool("cc", 'echo "x86_64-apple-darwin27.3.0"')
+        self.assertEqual(self.flags(rustc, cc), ["-arch", "arm64"])
+
+    def test_the_same_architecture_in_two_spellings_adds_nothing(self):
+        # rustc says aarch64 and clang says arm64 for the same architecture.
+        rustc = self.tool("rustc", 'echo "host: aarch64-apple-darwin"')
+        cc = self.tool("cc", 'echo "arm64-apple-darwin27.3.0"')
+        self.assertEqual(self.flags(rustc, cc), [])
+        rustc = self.tool("rustc-x86", 'echo "host: x86_64-apple-darwin"')
+        cc = self.tool("cc-x86", 'echo "x86_64-apple-darwin27.3.0"')
+        self.assertEqual(self.flags(rustc, cc), [])
+
+    def test_other_platforms_and_unusable_tools_add_nothing(self):
+        rustc = self.tool("rustc", 'echo "host: x86_64-apple-darwin"')
+        cc = self.tool("cc", 'echo "aarch64-linux-gnu"')
+        self.assertEqual(self.flags(rustc, cc, platform="linux"), [])
+        missing = Path(self.tmp.name) / "missing"
+        self.assertEqual(self.flags(missing, missing), [])
+        # Without a rustc path, the one on PATH is asked.
+        with mock.patch.object(runner.shutil, "which", lambda name: str(rustc)):
+            self.assertEqual(self.flags(None, cc), ["-arch", "x86_64"])
+        with mock.patch.object(runner.shutil, "which", lambda name: None):
+            self.assertEqual(self.flags(None, cc), [])
+
+    def test_items_keep_their_flags_behind_the_architecture(self):
+        items = [(Path("a.c"), ["-O2", "-Wall"]), (Path("b.c"), [])]
+        self.assertEqual(runner.arch_items(items, ["-arch", "x86_64"]),
+                         [(Path("a.c"), ["-arch", "x86_64", "-O2", "-Wall"]), (Path("b.c"), ["-arch", "x86_64"])])
+        self.assertEqual(runner.arch_items(items, []), items)
 
 
 if __name__ == "__main__":

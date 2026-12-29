@@ -132,6 +132,50 @@ def resolve_cc(explicit: str | None = None) -> str:
     return explicit or os.environ.get("CC") or shutil.which("cc") or "cc"
 
 
+_ARCH_ALIASES = {"aarch64": "arm64", "arm64": "arm64", "amd64": "x86_64", "x86_64": "x86_64"}
+
+
+def _canonical_arch(triple: str | None) -> str | None:
+    """The architecture a target triple names, with rustc's and clang's spellings unified."""
+    if not triple:
+        return None
+    return _ARCH_ALIASES.get(triple.strip().split("-", 1)[0])
+
+
+def rust_link_arch_flags(rustc_bin: Path | None, cc_bin: str) -> list[str]:
+    """`-arch` for C objects a Rust host test links, when the C compiler's default
+    architecture is not the Rust toolchain's host.
+
+    An Intel Rust toolchain on an Apple Silicon Mac, or the reverse, otherwise links
+    C archives built for the other architecture: `ld: found architecture 'arm64',
+    required architecture 'x86_64'`. Standalone host C tests are left alone; only the
+    archives Rust links have to match.
+    """
+    if sys.platform != "darwin":
+        return []
+    rustc = str(rustc_bin) if rustc_bin else shutil.which("rustc")
+    if not rustc:
+        return []
+    try:
+        rust = subprocess.run([rustc, "-vV"], capture_output=True, text=True, timeout=60).stdout
+        cc = subprocess.run([cc_bin, "-dumpmachine"], capture_output=True, text=True, timeout=60).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    rust_arch = next((_canonical_arch(line.split(":", 1)[1]) for line in rust.splitlines()
+                      if line.startswith("host:")), None)
+    cc_arch = _canonical_arch(cc)
+    if not rust_arch or not cc_arch or rust_arch == cc_arch:
+        return []
+    return ["-arch", rust_arch]
+
+
+def arch_items(items: list[tuple[Path, list[str]]], arch_flags: list[str]) -> list[tuple[Path, list[str]]]:
+    """Prefix every item's flags with `arch_flags`, which is a no-op when they are empty."""
+    if not arch_flags:
+        return items
+    return [(src, [*arch_flags, *flags]) for src, flags in items]
+
+
 def file_sha256(path: Path) -> str:
     """Compute SHA-256 digest of a file."""
     h = hashlib.sha256()
@@ -1000,16 +1044,18 @@ def ensure_wifi_pki(pki: Path) -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def integration_prep(out: Path, cas: CompileCAS, cc_bin: str, jobs: int) -> None:
+def integration_prep(out: Path, cas: CompileCAS, cc_bin: str, jobs: int,
+                     rustc_bin: Path | None = None) -> None:
     """Prepare BearSSL libraries, fixtures, and Wi-Fi PKI for integration tests."""
     out.mkdir(parents=True, exist_ok=True)
     src = ensure_bearssl()
+    arch = rust_link_arch_flags(rustc_bin, cc_bin)
     tasks = {
-        "libpackagecrypto.a": bearssl_pkg_items(src),
-        "libwifitls.a": bearssl_wifitls_items(src),
-        "libbtcrypto.a": [(REPO / "services/bluetooth/crypto.c", ["-O2", "-Wall", "-Wextra", "-I", str(src / "inc")])],
-        "libwatchdoggate.a": [(REPO / "tests/integration/kernel/watchdog_gate.c", ["-O2", "-Wall", "-Wextra", "-I", str(REPO / "platform/sel4/include")])],
-        "libfogonausb.a": [(REPO / "tests/integration/kernel/fogona_usb.c", ["-O2", "-Wall", "-Wextra", "-I", str(REPO / "targets/moto-g-play-2024")])],
+        "libpackagecrypto.a": arch_items(bearssl_pkg_items(src), arch),
+        "libwifitls.a": arch_items(bearssl_wifitls_items(src), arch),
+        "libbtcrypto.a": arch_items([(REPO / "services/bluetooth/crypto.c", ["-O2", "-Wall", "-Wextra", "-I", str(src / "inc")])], arch),
+        "libwatchdoggate.a": arch_items([(REPO / "tests/integration/kernel/watchdog_gate.c", ["-O2", "-Wall", "-Wextra", "-I", str(REPO / "platform/sel4/include")])], arch),
+        "libfogonausb.a": arch_items([(REPO / "tests/integration/kernel/fogona_usb.c", ["-O2", "-Wall", "-Wextra", "-I", str(REPO / "targets/moto-g-play-2024")])], arch),
     }
 
     def run_archive(name: str, items: list[tuple[Path, list[str]]]) -> None:
@@ -1315,6 +1361,7 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
     """Assemble every unit/host test node from Makefile test-unit + companion Swift tests."""
     dag = DAGRunner(jobs)
     py = sys.executable
+    arch = rust_link_arch_flags(rustc_bin, cc_bin)
 
     # Generated Rust wrappers (written only if changed so mtimes/CAS stay steady).
     def write_generated_wrappers() -> tuple[bool, str]:
@@ -1361,32 +1408,32 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
 
     dag.add(
         "prep:libpackagecrypto",
-        lambda: cas.archive_c(cc_bin, bearssl_pkg_items(ensure_bearssl()), pkg_archive, max_workers=max(4, jobs // 4))[:2],
+        lambda: cas.archive_c(cc_bin, arch_items(bearssl_pkg_items(ensure_bearssl()), arch), pkg_archive, max_workers=max(4, jobs // 4))[:2],
         deps=["prep:bearssl"], priority=1,
     )
     dag.add(
         "prep:libpairingcrypto",
-        lambda: cas.archive_c(cc_bin, bearssl_pairing_items(ensure_bearssl()), pairing_archive, max_workers=max(4, jobs // 4))[:2],
+        lambda: cas.archive_c(cc_bin, arch_items(bearssl_pairing_items(ensure_bearssl()), arch), pairing_archive, max_workers=max(4, jobs // 4))[:2],
         deps=["prep:bearssl"], priority=2,
     )
     dag.add(
         "prep:libwifitls",
-        lambda: cas.archive_c(cc_bin, bearssl_wifitls_items(ensure_bearssl()), int_out / "libwifitls.a", max_workers=max(4, jobs // 2))[:2],
+        lambda: cas.archive_c(cc_bin, arch_items(bearssl_wifitls_items(ensure_bearssl()), arch), int_out / "libwifitls.a", max_workers=max(4, jobs // 2))[:2],
         deps=["prep:bearssl"], priority=1,
     )
     dag.add(
         "prep:libbtcrypto",
-        lambda: cas.archive_c(cc_bin, [(REPO / "services/bluetooth/crypto.c", ["-O2", "-Wall", "-Wextra", "-I", str(ensure_bearssl() / "inc")])], int_out / "libbtcrypto.a")[:2],
+        lambda: cas.archive_c(cc_bin, arch_items([(REPO / "services/bluetooth/crypto.c", ["-O2", "-Wall", "-Wextra", "-I", str(ensure_bearssl() / "inc")])], arch), int_out / "libbtcrypto.a")[:2],
         deps=["prep:bearssl"], priority=3,
     )
     dag.add(
         "prep:libwatchdoggate",
-        lambda: cas.archive_c(cc_bin, [(REPO / "tests/integration/kernel/watchdog_gate.c", ["-O2", "-Wall", "-Wextra", "-I", str(REPO / "platform/sel4/include")])], int_out / "libwatchdoggate.a")[:2],
+        lambda: cas.archive_c(cc_bin, arch_items([(REPO / "tests/integration/kernel/watchdog_gate.c", ["-O2", "-Wall", "-Wextra", "-I", str(REPO / "platform/sel4/include")])], arch), int_out / "libwatchdoggate.a")[:2],
         priority=3,
     )
     dag.add(
         "prep:libfogonausb",
-        lambda: cas.archive_c(cc_bin, [(REPO / "tests/integration/kernel/fogona_usb.c", ["-O2", "-Wall", "-Wextra", "-I", str(REPO / "targets/moto-g-play-2024")])], int_out / "libfogonausb.a")[:2],
+        lambda: cas.archive_c(cc_bin, arch_items([(REPO / "tests/integration/kernel/fogona_usb.c", ["-O2", "-Wall", "-Wextra", "-I", str(REPO / "targets/moto-g-play-2024")])], arch), int_out / "libfogonausb.a")[:2],
         priority=3,
     )
     def gen_wifi_pki(pki: Path) -> tuple[bool, str]:
@@ -1981,7 +2028,11 @@ def main() -> None:
     cas = CompileCAS()
 
     if options.integration_prep is not None:
-        integration_prep(options.integration_prep, cas, cc_bin, options.jobs)
+        try:
+            prep_rustc: Path | None = resolve_rustc(options.rustc)
+        except SystemExit:
+            prep_rustc = None  # only its architecture is wanted here
+        integration_prep(options.integration_prep, cas, cc_bin, options.jobs, prep_rustc)
         return
 
     if options.cas_rustc is not None:
