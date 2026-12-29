@@ -114,7 +114,7 @@ python3 targets/pixel-9/vendor_firmware.py list build/tokay/vendor.img '*bcmdhd*
 python3 targets/pixel-9/vendor_firmware.py extract build/tokay/vendor.img build/tokay/firmware '*bcmdhd*' '*.hcd'
 ```
 
-The Wi-Fi and Bluetooth firmware lives there, and VioletOS cannot read `/vendor` at runtime until the UFS host works, so it has to be embedded in the boot image. `make test-unit` runs [test_vendor_firmware.py](test_vendor_firmware.py) against a small ext4 image the test builds itself; the factory download has not been run.
+The Wi-Fi and Bluetooth firmware lives there, and VioletOS cannot read `/vendor` at runtime until the UFS host works, so it has to be embedded in the boot image. `make test-unit` runs [test_vendor_firmware.py](test_vendor_firmware.py) against a small ext4 image the test builds itself. The test handset's factory image was fetched on December 28, 2026 (`vendor.img`, 1,086,099,456 bytes, SHA-256 `873ed8f9368c155477119158004c25e09ecc6414bcebb4a59f38a208c657e9ce`); [docs/pixel9/wifi-bluetooth.md](../../docs/pixel9/wifi-bluetooth.md) lists the radio firmware it holds.
 
 ## Host test
 

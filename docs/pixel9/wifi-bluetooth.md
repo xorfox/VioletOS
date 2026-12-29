@@ -222,14 +222,52 @@ python3 targets/pixel-9/vendor_firmware.py extract build/tokay/vendor.img build/
 `vendor`, 4 KiB blocks, 260,955 blocks, 4,480 inodes of 256 bytes, extents and
 metadata checksums. In the factory zip it is deflated (540 MB compressed,
 1.086 GB inflated), so unlike `boot.img` it cannot be read with range requests
-and has to be inflated whole before a file can be extracted. That was measured
-from the first megabyte of the member, over HTTP ranges, without downloading
-the image. The reader is host tested
-(`targets/pixel-9/test_vendor_firmware.py`) against a small ext4 image this
-repository builds byte by byte: two block groups, a hole, an uninitialized
+and has to be inflated whole before a file can be extracted. The reader is host
+tested (`targets/pixel-9/test_vendor_firmware.py`) against a small ext4 image
+this repository builds byte by byte: two block groups, a hole, an uninitialized
 extent, a depth-one extent tree, a fast symlink and checksum directory tails.
-The factory download itself has **not** been run, so the shipped file names are
-still unconfirmed.
+
+The factory image for the test handset's build was fetched and listed on
+December 28, 2026: `vendor.img` is 1,086,099,456 bytes, SHA-256
+`873ed8f9368c155477119158004c25e09ecc6414bcebb4a59f38a208c657e9ce`. What it
+holds for the two radios:
+
+| Path under `/vendor` | Bytes | Notes |
+| --- | --- | --- |
+| `firmware/fw_bcmdhd.bin` | 2,852,472 | byte-identical to `fw_bcmdhd.bin_4390_a0` |
+| `firmware/fw_bcmdhd.bin_4390_a0` | 2,852,472 | revision A0 |
+| `firmware/fw_bcmdhd.bin_4390_b0` | 2,407,507 | revision B0 |
+| `firmware/fw_bcmdhd.bin_4390_b1` | 2,525,335 | revision B1 |
+| `firmware/bcmdhd.cal_4390_a0` | 18,763 | text nvram, `# nvram for bcm94390f10rfem board.` |
+| `firmware/bcmdhd.cal_4390_b0`, `_b1` | 22,190, 22,335 | |
+| `firmware/bcmdhd.cal_USI_G6BB_6313_V13`, `_6321_V21`, `_6325_V25`, `_6327_V27` | 19,404 to 22,564 | the OTP-VID names the driver tries first |
+| `firmware/bcmdhd_clm.blob_4390_a0`, `_b0`, `_b1` | 23,040, 25,984, 25,984 | |
+| `firmware/bcmdhd_txcap.blob_4390_a0`, `_b0`, `_b1` | 3,185, 1,793, 1,793 | |
+| `firmware/fw_bcmdhd.map*` | about 2.3 MB each | coredump symbols only; not needed |
+| `firmware/brcm/BCM.hcd` | 829,025 | the fallback patch name |
+| `firmware/brcm/BCM_188_S.hcd`, `BCM_188_U.hcd` | 952,229, 951,225 | |
+| `firmware/brcm/BCM_200.hcd`, `BTFW_B.hcd` | 818,034, 826,981 | |
+
+Three things follow:
+
+- **Three chip revisions ship**, so which firmware and blobs apply depends on
+  the revision read over the chip's backplane. There is **no bare
+  `bcmdhd.cal`, `bcmdhd_clm.blob` or `bcmdhd_txcap.blob`** in the image, so the
+  driver's suffixed names are the only ones that resolve.
+- **The Bluetooth patch name depends on the controller's chip id.** Five
+  candidates exist; the `.hcd` format is a sequence of HCI commands (the first
+  record of each is opcode `0xfc4c`, a length byte and its parameters).
+- **It fits.** One revision plus one board-data file, the two blobs and one
+  patch is about 3.8 MB; every revision, board-data file and patch together is
+  about 15 MB. The boot partition is 64 MiB and the current image about 12 MiB.
+
+`firmware/aoc.bin` (29 MB) is the always-on coprocessor's own firmware, the
+one that reads `wifi-chip`; `bcmdhd` does not need it.
+
+The extracted radio firmware is in this worktree's ignored `build/` directory,
+under `build/tokay/firmware/` with the image's own `firmware/` layout inside
+it; the inflated `vendor.img` was deleted afterwards and can be fetched again
+with the command above.
 
 What the drivers ask for:
 
@@ -301,18 +339,22 @@ read.
    resource 2 has zero length. Whether this endpoint's memory BAR is that
    resource is a question for the first endpoint configuration read.
 5. **Firmware size.** The boot partition is 64 MiB and the current image is
-   about 12 MiB. A `bcmdhd` firmware, its board data, two blobs and a
-   Bluetooth patch should fit; the Moto G Pure's 71 MiB Wi-Fi image would not.
+   about 12 MiB. One chip revision's firmware, board data, blobs and a
+   Bluetooth patch come to about 3.8 MB and every revision and patch together
+   to about 15 MB, so both fit; the Moto G Pure's 71 MiB Wi-Fi image would not.
 6. **Disk.** Inflating `vendor.img` needs about 1.1 GB of free space on the
    build machine, which is nearly full.
 
 ## Open questions
 
 - Which of `14e4:4438` and `14e4:4390` this endpoint reports, and its chip
-  revision — that decides the firmware and board-data file names.
+  revision — the factory image ships firmware and blobs for revisions A0, B0
+  and B1.
 - Which component attaches HCI to UART18 on a retail Pixel 9: the kernel's
   Broadcom line discipline or a vendor userspace transport.
-- The Bluetooth controller's chip id, and therefore its patch file name.
+- The Bluetooth controller's chip id: the factory image ships five candidate
+  patch files (`BCM.hcd`, `BCM_188_S.hcd`, `BCM_188_U.hcd`, `BCM_200.hcd`,
+  `BTFW_B.hcd`), and the chip id decides which one the driver asks for.
 - The register offsets behind the `samsung,zuma-clock` clock ids `0x0b` and
   `0x10` that gate UART18.
 - Whether UART18's pins are muxed at handoff, and at what baud the controller

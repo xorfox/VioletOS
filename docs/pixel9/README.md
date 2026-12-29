@@ -46,7 +46,7 @@ Read this page, the plan's two hardware tables, and [AGENTS.md](../../AGENTS.md)
 | 6.1 | Tests, README, `make pixel9` | host | all of the above | open |
 | 6.2 | Eight cores | host, then person | 2.3 | blocked |
 | 7.1 | Wi-Fi and Bluetooth recon, read-only handoff probe, host test | host, then person | none | host done; handset run pending |
-| 7.2 | Radio firmware inventory from the factory `vendor.img` | host | 7.1 | tool and host test done; factory download not run |
+| 7.2 | Radio firmware inventory from the factory `vendor.img` | host | 7.1 | done: the image is listed in [wifi-bluetooth.md](wifi-bluetooth.md) and the radio firmware extracted under `build/tokay/firmware` |
 | 7.3 | Bluetooth: UART18, the five pins and the Broadcom patch download | host, then person | 7.1, 7.2 | open |
 | 7.4 | Wi-Fi: PCIe channel 1 up to a link and an endpoint ID | host, then person | 7.1 | open |
 | 7.5 | Wi-Fi: the `bcmdhd` host side and Radio's Wi-Fi interface | host, then person | 7.2, 7.4 | open |
