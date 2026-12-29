@@ -1,40 +1,56 @@
 # Pixel 9 Wi-Fi and Bluetooth
 
-December 28, 2026. Package 7.1: what the two radios are, what the bootloader
-leaves of them, a read-only probe that reports that state from a `fastboot boot`
-RAM trial, and the packages that follow. Nothing here has run on the handset
-yet; every hardware fact below comes from the merged stock device tree, from
-Google's published kernel sources, or from the bootloader's own log, and each
-says which.
+December 28, 2026. Packages 7.1 and 7.2: what the two radios are, what the
+bootloader leaves of them, a read-only probe that reports that state from a
+`fastboot boot` RAM trial, a host tool that inventories the factory firmware,
+and the packages that follow. Nothing here has run on the handset yet; every
+hardware fact below comes from the merged stock device tree, from Google's
+published kernel sources, or from the bootloader's own log, and each says
+which.
 
 Read [findings.md](findings.md) first for the handset's state, and
-[ufs.md](ufs.md) for the storage work this depends on for firmware.
+[ufs.md](ufs.md) for the storage work the firmware depends on.
 
 ## What the hardware is
 
-### Wi-Fi: a Broadcom FullMAC chip on PCIe channel 1
+### Wi-Fi: a Broadcom 4390 endpoint on PCIe channel 1
 
-The merged stock tree (`targets/pixel-9/logs/stock-fdt-report-2026-12-23.txt`
-is its summary; the full tree is vendor tree 0 with overlay 59) describes:
+The merged stock tree (vendor tree 0 with overlay 59) describes:
 
 | Item | Value | Where it comes from |
 | --- | --- | --- |
 | Root port | `pcie@13120000`, `samsung,exynos-pcie-rc`, channel 1, one lane, Gen3 | stock tree |
 | Endpoint kind | `ep-device-type = <1>` (`EP_BCM_WIFI`) | stock tree; `zumapro-board-pcie.dtsi` says "pcie ch1 used for the connection with WiFi" |
-| Endpoint driver | `wlan { compatible = "android,bcmdhd_wlan"; }` inside the port, and a top-level `wlan-device { compatible = "android,bcmdhd_wlan-wonder"; }` with `wonder-device { compatible = "google,wonder-drv-v1"; }` | stock tree |
-| Pins | `wl_reg_on` gph3-4, `wl_dev_wake` gph3-5, `wl_host_wake` gpa5-3; PERST gph3-0, CLKREQ gph3-1 | stock tree; `zuma-caimito-wlan.dtsi` |
+| Endpoint driver | `wlan { compatible = "android,bcmdhd_wlan"; }` inside the port | stock tree; `zuma-caimito-wlan.dtsi` |
+| Pins | `wl_reg_on` gph3-4, `wl_dev_wake` gph3-5, `wl_host_wake` gpa5-3; PERST gph3-0, CLKREQ gph3-1 | stock tree |
 | IOMMU | `use-sysmmu = "false"`, `use-cache-coherency = "false"` | stock tree |
 | Memory protection | `s2mpu_s0_hsi2@131f0000` sits in front of this port | stock tree |
-| Chip variant | Boards with a 4390A0 part include `*-wifi-4390a0.dtsi`, whose whole content is `&aoc { wifi-chip = <1>; };`. Overlay 59, the one this handset uses, does not set `wifi-chip`, so it carries the default variant | `zumapro-tokay-wifi-4390a0.dtsi`, stock tree |
 
-So this is Broadcom's `bcmdhd` FullMAC driver over PCIe, not the Qualcomm
-WLAN stack the Moto G Play 2024 port uses (`targets/moto-g-play-2024/wlan`) and
-not the MediaTek one the Moto G Pure uses. Nothing in VioletOS drives it today.
-The exact chip is **not** in the tree: it has to be read from the endpoint's
-PCI configuration space (vendor 0x14e4), which needs the link up.
+Google's driver for this branch is
+[`kernel/google-modules/wlan/bcmdhd/bcm4390`](https://android.googlesource.com/kernel/google-modules/wlan/bcmdhd/bcm4390/+/refs/heads/android-gs-caimito-6.1-android16/),
+built as `bcmdhd4390.ko`, which binds `android,bcmdhd_wlan` from
+`dhd_linux_platdev.c`. That is Broadcom's proprietary FullMAC driver: nothing
+in VioletOS drives anything like it today (the Moto G Play 2024 port is a
+Qualcomm stack, the Moto G Pure a MediaTek one).
+
+- **Chip identity.** PCI `14e4:4438` with OTP, `14e4:4390` without, class
+  `0x0280` (`dhd_pcie_linux.c`, `include/bcmdevs.h`). The chipcommon id
+  `0x4390` and its revision are read over the backplane, not from
+  configuration space; "a0" in the device tree file names is revision 0.
+- **The two `wonder` nodes are not this.** `wlan-device
+  { compatible = "android,bcmdhd_wlan-wonder"; }` and `wonder-device
+  { compatible = "google,wonder-drv-v1"; }` belong to Google's separate
+  Wonder soft-MAC layer, published as `kernel/common-modules/wonder` on other
+  branches as an auxiliary driver named `bcmdhd4390.wondertap`. Nothing in the
+  published sources for this branch binds those compatible strings, and they
+  are irrelevant to getting a first reply from the chip.
+- **`wifi-chip` is not a bcmdhd property.** Boards with a 4390A0 part include
+  `*-wifi-4390a0.dtsi`, whose whole content is `&aoc { wifi-chip = <1>; };`.
+  Only the always-on coprocessor's driver reads it. Overlay 59, the one this
+  handset uses, does not set it.
 
 The root complex's register windows, from the stock tree's `reg-names` and
-Google's `drivers/pci/controller/dwc/pcie-exynos-rc.h`:
+[`pcie-exynos-rc.h`](https://android.googlesource.com/kernel/google-modules/soc/gs/+/refs/heads/android-gs-caimito-6.1-android16/drivers/pci/controller/dwc/pcie-exynos-rc.h):
 
 | Window | Address | What the driver uses it for |
 | --- | --- | --- |
@@ -46,27 +62,93 @@ Google's `drivers/pci/controller/dwc/pcie-exynos-rc.h`:
 | sysreg | `0x13020000` | shared with UFS; Wi-Fi PHY control +0x0c, sharability +0x700 and +0x730 |
 | PMU | `0x15460000` + `pmu-offset` `0x3ec8` (channel 1), `0x3ec4` (channel 0) | bit 0 is the PHY isolation control the driver writes through `rmw_priv_reg` first and plain MMIO second |
 
+What the host must do to reach the chip, as far as the published driver shows
+(`dhd_pcie.c`, `include/pcicfg.h`, `include/pcie_core.h`):
+
+- **BARs.** PCI resource 0 is the chip's registers plus a 32 KiB window onto
+  its backplane; resource 2 is device memory, which the driver calls "BAR1"
+  and needs to be at least 4 MiB (`pci_resource_len(pdev, 2) == 0` makes it
+  give up with "BAR1 Not enabled for this device"); resource 4 is optional
+  and used by one path to download *Bluetooth* firmware over PCIe. The window
+  registers are configuration-space offsets `0x80`, `0x84` and `0x8c`.
+- **RAM geometry**, fixed for this chip: RAM base `0x2a0000`, size 3,276,800
+  bytes, so the last word is `0x5bfffc`.
+- **Download.** Halt the chip's ARM (`SICF_CPUHALT`, `0x20`), copy the
+  firmware into BAR1 at `0x2a0000` in 2 KiB blocks keeping the first word as
+  the reset vector, write the nvram just below the top of RAM, point the reset
+  vector at backplane address 0, release the halt, then poll `0x5bfffc`: it
+  first holds the nvram length token and then a pointer to the chip's shared
+  structure.
+- **Alive.** That last word, within five seconds or on the firmware-boot
+  interrupt, is the chip answering. The shared structure then gives a console
+  address, and the host writes `0x12345678` to BAR0 `0x144` to say it is
+  ready; the host-to-device doorbell is BAR0 `0x140`.
+- **Power.** `bcmdhd` drives `wl_reg_on` (gph3-4) high itself and waits 10 ms;
+  `wl_host_wake` is only an out-of-band wake interrupt. The Exynos root
+  complex driver *also* owns that pin (`pcie,wlan-gpio`) and parks it low when
+  it probes, and `bcmdhd` powers the root complex through
+  `exynos_pcie_pm_resume`. The order of those two therefore matters.
+
 ### Bluetooth: a Broadcom controller on UART18
 
-`zumapro-board-bluetooth.dtsi` (repo `kernel/devices/google/zumapro`, branch
-`android-gs-caimito-6.1-android16`) enables `&serial_18` and adds the power
-management node:
+[`zumapro-board-bluetooth.dtsi`](https://android.googlesource.com/kernel/devices/google/zumapro/+/refs/heads/android-gs-caimito-6.1-android16/dts/zumapro-board-bluetooth.dtsi)
+enables `&serial_18` and adds the power management node:
 
 | Item | Value |
 | --- | --- |
-| Transport | `serial@155D0000`: `samsung,exynos-uart`, `samsung,usi-serial-v2`, 256-byte FIFO, `samsung,usi-phandle` → `syscon@154204E0` with `samsung,usi-offset = <4>`, clocks `gate_uart_clk18` and `ipclk_uart18`, GIC INTID 0x47 |
-| Power management | `btbcm { compatible = "goog,nitrous"; }` — Google's driver for a Broadcom controller reached over a UART |
+| Transport | `serial@155D0000`: `samsung,exynos-uart`, `samsung,usi-serial-v2`, 256-byte FIFO, `samsung,usi-phandle` → `syscon@154204E0` with `samsung,usi-offset = <4>`, clocks `gate_uart_clk18` and `ipclk_uart18`, GIC SPI 71 |
+| Power management | `btbcm { compatible = "goog,nitrous"; }` |
 | Pins | `shutdown-gpios` gpn8-0, `device-wakeup-gpios` gpn9-0, `host-wakeup-gpios` gpa5-6 (external interrupt, pull-down), `timesync-gpios` gpp11-1 (function F, pull-down), `bt-ble-dbo-le-gpios` gpp24-3 (input); all active high |
 
-The merged tree has **no** `brcm,*-bt` child and no `max-speed` on any serial
-node, so how the stock kernel attaches its HCI transport to this UART is not
-established from the tree alone. On Pixel 6 it was `hci_uart_bcm` with a
-`brcm,bcm4389-bt` child and a 3 Mbit/s baud; whether zumapro does the same is
-the first thing the Bluetooth package has to settle from Google's sources.
+[`nitrous.c`](https://android.googlesource.com/kernel/google-modules/bluetooth/broadcom/+/refs/heads/android-gs-caimito-6.1-android16/nitrous.c)
+is power management only — rfkill, the five GPIOs, runtime PM, a
+`/proc/bluetooth/sleep/*` interface and a timesync queue. It registers no HCI
+device and reads none of the properties its own binding document lists
+(`uart-port`, `power-gpio`, the polarities). What it does:
 
-Two things in the tree are easy to mistake for Bluetooth and are not:
+- **Power on**: REG_ON low, a DBO pulse, 30 ms, REG_ON high, a DBO pulse,
+  DEV_WAKE high, the timesync interrupt armed, 10 to 20 ms.
+- **Power off**: DEV_WAKE low, REG_ON low, a DBO pulse, 10 to 20 ms.
+- **DBO** (`bt-ble-dbo-le`, gpp24-3) is a 1 µs low, 1 µs high flip-flop pulse;
+  tokay does not set `off-mode-latch`, so it is driven on every power change.
+- **Defaults on tokay** (its node sets no `wake-polarity`, `off-mode-latch` or
+  `goog,wakelock-ctrl`): active-high wake, DBO toggling on, a 1000 ms receive
+  wakelock and 100 ms transmit autosuspend.
+- **DEV_WAKE** is asserted only through runtime PM on nitrous's own device,
+  and its transmit hook is reachable only by writing to
+  `/proc/bluetooth/sleep/btwrite`, which is strong evidence that a userspace
+  component owns the UART and toggles DEV_WAKE around its writes.
+
+Two things the tree does *not* say:
+
+- **How HCI reaches the controller.** No `brcm,*-bt` or `hci` child and no
+  `max-speed` exists on any zumapro, zuma or caimito Bluetooth include or in
+  the merged tree, so the kernel's serdev `hci_bcm` driver cannot bind; only
+  the `N_HCI` line discipline or a userspace transport can. The kernel does
+  build the Broadcom UART stack (`CONFIG_BT_HCIUART_BCM=y`, which selects H4),
+  but nothing in the tree connects it.
+- **Whether the UART's pins are muxed at handoff.** `serial@155D0000` is the
+  only one of the three APM serial ports with no `pinctrl-0`.
+
+Bluetooth is *not* carried over the Wi-Fi chip's PCIe link: that port has its
+own three pins and the `bcmdhd` sources for this chip contain no HCI code.
+
+The Broadcom UART start-up sequence, as the Android common kernel implements
+it (`drivers/bluetooth/hci_bcm.c`, `btbcm.c`): HCI Reset (`0x0c03`) and 100 ms,
+Read Local Version, vendor command `0xfc79` for the chip id, `0xfc6e`,
+`0x0c14`, then `0xfc2e` (Download Minidrv) and 50 ms, every record of the
+patch file as an HCI command, 250 ms, Read Local Version again and Read
+BD_ADDR. The baud switch is `0xfc45` for a 48 MHz clock followed by `0xfc18`;
+the initial baud is 115200, 8N1 with hardware flow control. Patch file
+candidates, under `firmware_class.path=/vendor/firmware`, are
+`brcm/<HW>.<board>.hcd`, `brcm/<HW>.hcd`, `brcm/BCM.<board>.hcd` and
+`brcm/BCM.hcd`, with `board` = `google,ZUMA PRO TOKAY`. Which one applies
+depends on a chip id nobody has read yet.
+
+Two nodes in the tree are easy to mistake for Bluetooth and are not:
 `qcom,qbt-handler` under `/odm` is the fingerprint sensor (its pinctrl group is
-`qcomfp_intr1`), and `gnssif` is the GNSS function of the connectivity chip.
+`qcomfp_intr1`, its pin gpa7-6), and `gnssif` is the GNSS function of the
+connectivity chip.
 
 ## What the bootloader leaves
 
@@ -77,7 +159,7 @@ PERST low, the PCIe channel 1 block unclocked with its link down, BT REG_ON
 low and UART18 unconfigured. That is an expectation from an absent log line,
 not a measurement, which is what the probe is for.
 
-## The probe
+## The probe (package 7.1)
 
 `python3 targets/pixel-9/build.py --radio-probe --hold-sec 30` builds a
 standalone RAM image that reads the handoff state and resets itself with the
@@ -88,9 +170,10 @@ It reads, and only reads:
 1. **The ten radio pins** — PERST and CLKREQ, the three Wi-Fi pins and the five
    Bluetooth pins — reporting each bank's CON, DAT, PUD and DRV words, the
    decoded function, pull and level, and what the stock tree asks for. Bank
-   addresses come from the zuma tables in Google's `pinctrl-gs.c`; the same
-   derivation gives `0x10840020`, the gpp1 address the touch probe already
-   uses on the handset.
+   addresses come from the zuma tables in Google's
+   [`pinctrl-gs.c`](https://android.googlesource.com/kernel/google-modules/soc/gs/+/refs/heads/android-gs-caimito-6.1-android16/drivers/pinctrl/gs/pinctrl-gs.c);
+   the same derivation gives `0x10840020`, the gpp1 address the touch probe
+   already uses on the handset.
 2. **The PCIe channel 1 power and glue state**: the PMU control words of both
    channels and `IDLE_IP3`, the sysreg Wi-Fi PHY control and sharability words,
    and sixteen words of `s2mpu_s0_hsi2`. The sysreg block is the one the UFS
@@ -116,41 +199,88 @@ Host test: `targets/pixel-9/test_radio_probe.c`, registered in
 against the block and bank index it was derived from, every decoder, and the
 address constants.
 
-## Firmware
+## Firmware (package 7.2)
 
 Both controllers need firmware from the stock `/vendor` partition, and VioletOS
 cannot read `/vendor` at runtime: the UFS host does not complete a transfer yet
 ([ufs.md](ufs.md)). The firmware therefore has to be embedded in the boot image,
 as the Moto ports do.
 
-The factory image's `vendor.img` is a **plain ext4 filesystem**, not a sparse
-image: volume name `vendor`, 4 KiB blocks, 260,955 blocks, 4,480 inodes of 256
-bytes, extents and metadata checksums. In the factory zip it is deflated
-(540 MB compressed, 1.086 GB inflated), so unlike `boot.img` it cannot be read
-with range requests; it has to be inflated whole before a file can be extracted.
-That was measured from the first megabyte of the member, over HTTP ranges,
-without downloading the image.
+`targets/pixel-9/vendor_firmware.py` lists and extracts files from a factory
+`vendor.img`:
 
-Which files are needed is not yet established: the names come from the drivers
-(`bcmdhd` requests its firmware by name) and the directory listing of
-`vendor.img` itself. A host tool to list and extract them is the next host
-package, not a handset one.
+```sh
+python3 targets/pixel-9/vendor_firmware.py fetch FACTORY_ZIP_URL build/tokay/vendor.img
+python3 targets/pixel-9/vendor_firmware.py list build/tokay/vendor.img '*bcmdhd*' '*.hcd'
+python3 targets/pixel-9/vendor_firmware.py extract build/tokay/vendor.img build/tokay/firmware '*bcmdhd*' '*.hcd'
+```
+
+`vendor.img` is a **plain ext4 filesystem**, not a sparse image: volume name
+`vendor`, 4 KiB blocks, 260,955 blocks, 4,480 inodes of 256 bytes, extents and
+metadata checksums. In the factory zip it is deflated (540 MB compressed,
+1.086 GB inflated), so unlike `boot.img` it cannot be read with range requests
+and has to be inflated whole before a file can be extracted. That was measured
+from the first megabyte of the member, over HTTP ranges, without downloading
+the image. The reader is host tested
+(`targets/pixel-9/test_vendor_firmware.py`) against a small ext4 image this
+repository builds byte by byte: two block groups, a hole, an uninitialized
+extent, a depth-one extent tree, a fast symlink and checksum directory tails.
+The factory download itself has **not** been run, so the shipped file names are
+still unconfirmed.
+
+What the drivers ask for:
+
+| Controller | Files | Notes |
+| --- | --- | --- |
+| Wi-Fi firmware | `fw_bcmdhd.bin_4390_a0`, then `fw_bcmdhd.bin` | may be a signed package; limited by the chip's 3,276,800 bytes of RAM |
+| Wi-Fi board data | `bcmdhd.cal` plus an OTP-VID suffix, then `bcmdhd.cal_4390_a0`, then `bcmdhd.cal` | at most 48 KiB |
+| Wi-Fi blobs | `bcmdhd_clm.blob…` (64 KiB) and `bcmdhd_txcap.blob…` (16 KiB) | loaded after the chip boots, through the `clmload` and `txcapload` iovars |
+| Wi-Fi map | `fw_bcmdhd.map…` | coredump symbol decoding only; never downloaded |
+| Bluetooth patch | `brcm/<HW>.<board>.hcd`, `brcm/<HW>.hcd`, `brcm/BCM.<board>.hcd`, `brcm/BCM.hcd` | which one depends on the chip id |
+
+The Wi-Fi names are bare, so the stock command line
+(`firmware_class.path=/vendor/firmware`) resolves them to `/vendor/firmware`.
+The load order is firmware, nvram, then the CLM and TXCAP blobs once the chip
+is running.
+
+## What a tokay Bluetooth backend has to do
+
+The Bluetooth service and `/dev/violet/hci` need no change: they are board
+independent, and `image/packages/build.py` always builds
+`services/bluetooth/process.rs`. A tokay backend replaces only the controller
+side that `targets/moto-g-pure/bt.rs` provides on that phone:
+
+- **Serve the two shared "HCI1" pages** with their existing layout: word 0 the
+  magic `0x31494348`, word 1 the state, words 3 to 8 the power request, byte
+  counts and drops, words 12 to 15 the controller's address and version, the
+  2048-byte command ring in the second half of the first page and the event
+  ring in the whole second page. It powers the controller from word 3 (there
+  is no connectivity chip to piggyback on), accepts H4 command and ACL packets
+  out, delivers only H4 event and ACL packets in, publishes the address and
+  version, and answers the HCI Reset the multiplexer writes after a fault.
+- **Own UART18 and the five pins**, which means new device windows in
+  `tokay_supervisor.h` and `hardware.yml`: the UART at `0x155d0000`, the USI
+  syscon at `0x154204e0`, the GPIO banks at `0x15060000` (REG_ON, DEV_WAKE),
+  `0x154e0000` (HOST_WAKE) and `0x10c40000` (DBO), the clock controller at
+  `0x26040000`, and GIC SPI 71. The timesync bank `0x10840000` already belongs
+  to Touch; timesync is optional.
+- **Reproduce nitrous's power sequence** and the Broadcom start-up sequence
+  above, including the patch download if VioletOS does it itself.
 
 ## Packages
 
 | Id | Package | Kind | Depends on | Status |
 | --- | --- | --- | --- | --- |
 | 7.1 | Recon and a read-only handoff probe with a host test | host, then person | none | host done; handset run pending |
-| 7.2 | Firmware inventory: list and extract the radio firmware from `vendor.img` | host | 7.1 | open |
+| 7.2 | Firmware inventory from the factory `vendor.img` | host | 7.1 | tool and host test done; factory download not run |
 | 7.3 | Bluetooth: UART18, the five pins and the Broadcom patch download behind the existing HCI pages | host, then person | 7.1, 7.2 | open |
 | 7.4 | Wi-Fi: the PCIe channel 1 root complex up to a link and an endpoint ID | host, then person | 7.1 | open |
 | 7.5 | Wi-Fi: the `bcmdhd` host side and Radio's Wi-Fi interface | host, then person | 7.2, 7.4 | open |
 
 Bluetooth comes first. It needs a UART, five pins, a patch file and the HCI
-pages VioletOS already has (`targets/moto-g-pure/bt.rs` describes that
-interface; the Bluetooth host itself is chip independent). It needs no PCIe, no
-PHY calibration, no S2MPU and no DMA. Wi-Fi needs all four before the chip
-answers its first configuration read.
+pages VioletOS already has. It needs no PCIe, no PHY calibration, no S2MPU and
+no DMA. Wi-Fi needs all four before the chip answers its first configuration
+read.
 
 ## Risks, in order
 
@@ -164,8 +294,25 @@ answers its first configuration read.
 3. **Protected PMU writes.** The driver reaches for `rmw_priv_reg` (an SMC)
    before plain MMIO for the PHY isolation bit. VioletOS can make the same SMC
    it already uses for the reboot-mode register, but that is unproven.
-4. **Firmware size.** The boot partition is 64 MiB and the current image is
-   about 12 MiB. A `bcmdhd` firmware plus its configuration and a Bluetooth
-   patch should fit; the Moto G Pure's 71 MiB Wi-Fi image would not.
-5. **Disk.** Inflating `vendor.img` needs about 1.1 GB of free space on the
+4. **The BAR the driver insists on.** `bcmdhd` refuses to attach when PCI
+   resource 2 has zero length. Whether this endpoint's memory BAR is that
+   resource is a question for the first endpoint configuration read.
+5. **Firmware size.** The boot partition is 64 MiB and the current image is
+   about 12 MiB. A `bcmdhd` firmware, its board data, two blobs and a
+   Bluetooth patch should fit; the Moto G Pure's 71 MiB Wi-Fi image would not.
+6. **Disk.** Inflating `vendor.img` needs about 1.1 GB of free space on the
    build machine, which is nearly full.
+
+## Open questions
+
+- Which of `14e4:4438` and `14e4:4390` this endpoint reports, and its chip
+  revision — that decides the firmware and board-data file names.
+- Which component attaches HCI to UART18 on a retail Pixel 9: the kernel's
+  Broadcom line discipline or a vendor userspace transport.
+- The Bluetooth controller's chip id, and therefore its patch file name.
+- The register offsets behind the `samsung,zuma-clock` clock ids `0x0b` and
+  `0x10` that gate UART18.
+- Whether UART18's pins are muxed at handoff, and at what baud the controller
+  would answer.
+- Whether the PCIe channel 1 block is clocked at handoff (the probe's
+  `--radio-probe-pcie` variant).

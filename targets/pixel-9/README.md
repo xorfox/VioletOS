@@ -104,6 +104,18 @@ Expected: `cpu: CurrentEL 0x2`, `fdt: walked 57 nodes`, `probe: unmapped address
 
 Checked on December 23, 2026: both runs behaved as described.
 
+## Factory vendor image
+
+[vendor_firmware.py](vendor_firmware.py) lists and extracts files from a factory `vendor.img`, which is a plain ext4 filesystem (4 KiB blocks, extents, metadata checksums) deflated inside the factory zip, so it has to be inflated whole before a file can be read:
+
+```sh
+python3 targets/pixel-9/vendor_firmware.py fetch FACTORY_ZIP_URL build/tokay/vendor.img
+python3 targets/pixel-9/vendor_firmware.py list build/tokay/vendor.img '*bcmdhd*' '*.hcd'
+python3 targets/pixel-9/vendor_firmware.py extract build/tokay/vendor.img build/tokay/firmware '*bcmdhd*' '*.hcd'
+```
+
+The Wi-Fi and Bluetooth firmware lives there, and VioletOS cannot read `/vendor` at runtime until the UFS host works, so it has to be embedded in the boot image. `make test-unit` runs [test_vendor_firmware.py](test_vendor_firmware.py) against a small ext4 image the test builds itself; the factory download has not been run.
+
 ## Host test
 
 `make test-unit` runs [test_loader.c](test_loader.c) for both handset and QEMU layouts (the ramoops header rules Linux checks, the device tree report against a tree shaped like the published one, and truncated and corrupted trees), [test_usb.c](test_usb.c) (the generic DWC3 endpoint against a fake register file, descriptors, read-only log chunks and control events), [test_ufs.c](test_ufs.c) (the UFS probe's request descriptors in both unit systems, command UPIUs, nexus mask, GPT and Android A/B records), [test_display.c](test_display.c) (DPP descriptor validation, cropping, compression rejection and pixel packing), and [test_radio_probe.c](test_radio_probe.c) (the radio probe's pin table, decoders and addresses, none of which touch hardware). Alone:
