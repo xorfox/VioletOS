@@ -101,14 +101,29 @@ def decode(off_seconds, base, step, overhead):
     return int(round((off_seconds - overhead - base) / step))
 
 
-def build_report(label, address, shift, bits, base, out_root, fastboot_reset=True):
-    """Build a --radio-report image for one register field."""
+def build_report(label, address, shift, bits, base, out_root, fastboot_reset=True, watchdog_reset=True,
+                 const=None, service_watchdog=False):
+    """Build a --radio-report image for one register field, or for a constant.
+
+    `fastboot_reset` writes reboot mode 0xfc; `watchdog_reset` then resets with
+    the watchdog, which is the combination that brings the phone back to
+    Fastboot (a PSCI reset comes back as Android)."""
     out = os.path.join(out_root, f"tokay-report-{label}")
     command = [sys.executable, "targets/pixel-9/build.py", "--radio-probe",
-               "--radio-report", f"{int(address, 16) if isinstance(address, str) else address:#x}:{shift}:{bits}",
                "--report-base", str(base), "--out", out]
+    if const is not None:
+        command += ["--report-const", str(const)]
+    else:
+        command += ["--radio-report",
+                    f"{int(address, 16) if isinstance(address, str) else address:#x}:{shift}:{bits}"]
     if fastboot_reset:
         command.append("--fastboot-reset")
+    if watchdog_reset:
+        command.append("--radio-watchdog")
+    if not service_watchdog:
+        # Reloading the watchdogs during the hold ended the trial at once on
+        # the handset: 1, 6 and 16 second holds all came back after 88 seconds.
+        command.append("--radio-no-watchdog-service")
     result = subprocess.run(command, capture_output=True, text=True)
     if result.returncode:
         raise SystemExit(f"radio_trial: building {label} failed: {result.stdout}{result.stderr}".strip())
@@ -116,20 +131,33 @@ def build_report(label, address, shift, bits, base, out_root, fastboot_reset=Tru
 
 
 def batch(plan_path, args):
-    """Build and run one trial per plan entry, appending each result to --json."""
+    """Build and run one trial per plan entry, appending each result to --json.
+
+    Only a trial that comes back as Fastboot is a usable sample: the same hold
+    measured through an Android boot reads about 70 seconds longer. A sample
+    that came back as Android is retried.
+    """
     with open(plan_path) as f:
         plan = json.load(f)
     for entry in plan:
-        image = build_report(entry["label"], entry["address"], entry.get("shift", 0),
-                             entry.get("bits", 8), args.base, args.out_root, not args.watchdog)
-        left, back, back_mode = trial(image, args.list_cmd, args.timeout)
-        off = back - left
-        value = decode(off, args.base, args.step, args.overhead)
+        image = build_report(entry["label"], entry.get("address", "0"), entry.get("shift", 0),
+                             entry.get("bits", 8), args.base, args.out_root,
+                             not args.watchdog, not args.psci_reset, entry.get("const"),
+                             args.service_watchdog)
+        value = None
+        for attempt in range(1, args.attempts + 1):
+            left, back, back_mode = trial(image, args.list_cmd, args.timeout)
+            off = back - left
+            value = decode(off, args.base, args.step, args.overhead)
+            if back_mode == "fastboot" or args.accept_android:
+                break
+            print(f"{entry['label']:>18}   attempt {attempt} came back as {back_mode}; retrying")
         print(f"{entry['label']:>18} = {value}  (off the bus {off:.2f} s, back as {back_mode})")
         if args.json:
             with open(args.json, "a") as f:
                 f.write(json.dumps({**entry, "image": image, "off_seconds": round(off, 3),
                                     "value": value, "returned_as": back_mode,
+                                    "attempts": attempt,
                                     "at": time.strftime("%Y-%m-%d %H:%M:%S")}) + "\n")
     return 0
 
@@ -149,7 +177,16 @@ def main():
                              "([{label, address, shift, bits}, ...])")
     parser.add_argument("--out-root", default="build/sel4", help="where --batch builds its images")
     parser.add_argument("--watchdog", action="store_true",
-                        help="with --batch, end each image with the watchdog reset instead of reboot mode 0xfc")
+                        help="with --batch, end each image with the plain watchdog reset instead of reboot mode 0xfc")
+    parser.add_argument("--psci-reset", action="store_true",
+                        help="with --batch, write reboot mode 0xfc and reset with PSCI instead of the watchdog")
+    parser.add_argument("--service-watchdog", action="store_true",
+                        help="with --batch, reload the watchdogs during the hold; off by default because it "
+                             "ended the trial at once on the handset")
+    parser.add_argument("--attempts", type=int, default=3,
+                        help="with --batch, how many times to retry a sample that came back as Android")
+    parser.add_argument("--accept-android", action="store_true",
+                        help="with --batch, keep a sample that came back as Android instead of retrying")
     parser.add_argument("--selftest", action="store_true",
                         help="measure a simulated phone that is absent for 27 s and check the decoding")
     args = parser.parse_args()

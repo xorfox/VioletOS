@@ -1,0 +1,307 @@
+// Bluetooth bring-up for the Pixel 9: the Broadcom controller on UART18.
+//
+// Google's `goog,nitrous` driver is power management only, so this file does
+// what the stock stack does around it: drive REG_ON, the DBO flip-flop and
+// DEV_WAKE in nitrous's order, configure UART18, and speak H4 to the
+// controller. The first exchange is HCI Reset, then Read Local Version and the
+// vendor chip-id command, which is how the stock driver identifies a Broadcom
+// part before it downloads a patch.
+//
+// The outcome is a small code the caller turns into the length of the hold,
+// because the probe's log cannot be read back from the Mac:
+//   0  no reply at all
+//   1  bytes arrived but not a Command Complete for Reset
+//   2  Reset answered with status 0
+//   3  Read Local Version (0x1001) answered
+//   4  the vendor chip-id command (0xfc79) answered
+//   5  Read BD_ADDR (0x1009) answered
+// With TOKAY_BT_FIELD the code is a nibble of the chip id, the local version
+// or the BD_ADDR instead, read from a controller that has already answered.
+//
+// Nothing here writes storage or a partition, and no host input is accepted.
+#include "radio_probe.h"
+
+int probe_read32(uint64_t addr, uint32_t *out);
+int probe_write32(uint64_t addr, uint32_t value);
+uint64_t read_counter(void);
+void read_cpu_state(uint64_t out[10]);
+
+// ---- pins, from the zuma pinctrl tables (radio_probe.h has the derivation) --
+#define BT_REG_ON    0x15060100ul // gpn8-0, CON nibble 0, DAT bit 0
+#define BT_DEV_WAKE  0x15060120ul // gpn9-0
+#define BT_DBO       0x10c40060ul // gpp24-3, CON nibble 3, DAT bit 3
+#define BT_HOST_WAKE 0x154e0000ul // gpa5-6, CON nibble 6, DAT bit 6
+#define BT_DBO_PIN   3u
+#define BT_HOST_WAKE_PIN 6u
+
+// ---- UART18 ----------------------------------------------------------------
+#define BT_UART      0x155d0000ul
+#define BT_ULCON     0x00u
+#define BT_UCON      0x04u
+#define BT_UFCON     0x08u
+#define BT_UMCON     0x0cu
+#define BT_UERSTAT   0x14u
+#define BT_UFSTAT    0x18u
+#define BT_UTXH      0x20u
+#define BT_URXH      0x24u
+#define BT_UBRDIV    0x28u
+#define BT_UFRACVAL  0x2cu
+#define BT_UFSTAT_RX_MASK 0xffu
+#define BT_UFSTAT_TX_FULL (1u << 24)
+
+#ifndef TOKAY_BT_BAUD_DIV
+#define TOKAY_BT_BAUD_DIV 12u
+#endif
+#ifndef TOKAY_BT_BAUD_FRAC
+#define TOKAY_BT_BAUD_FRAC 5u
+#endif
+#ifndef TOKAY_BT_RTS
+#define TOKAY_BT_RTS 0
+#endif
+
+// HCI opcodes, little endian on the wire.
+#define HCI_OP_RESET             0x0c03u
+#define HCI_OP_READ_LOCAL_VERSION 0x1001u
+#define HCI_OP_READ_BD_ADDR      0x1009u
+#define HCI_OP_BCM_CHIP_ID       0xfc79u
+
+static uint64_t bt_hz = 24576000ul;
+static int bt_saw_bytes; // any byte at all arrived from the controller
+static uint8_t bt_chip_id[2], bt_version[8], bt_address[6];
+static unsigned bt_chip_id_len, bt_version_len, bt_address_len;
+
+static void bt_ticks(void) {
+    uint64_t state[10];
+    read_cpu_state(state);
+    if (state[3]) bt_hz = state[3];
+}
+
+static void bt_delay_us(uint64_t us) {
+    uint64_t start = read_counter();
+    while (read_counter() - start < (us * bt_hz + 999999u) / 1000000u) {}
+}
+
+static int bt_read(uint64_t address, uint32_t *value) { return probe_read32(address, value); }
+static int bt_write(uint64_t address, uint32_t value) { return probe_write32(address, value); }
+
+// Make a pin an output at `level`. Function 1 is "output" in the CON nibble.
+static int bt_pin_output(uint64_t bank, unsigned pin, int level) {
+    uint32_t con = 0, dat = 0;
+    if (bt_read(bank, &con) || bt_read(bank + 4, &dat)) return 0;
+    con = (con & ~(0xfu << (4 * pin))) | (1u << (4 * pin));
+    dat = level ? (dat | (1u << pin)) : (dat & ~(1u << pin));
+    return !bt_write(bank, con) && !bt_write(bank + 4, dat);
+}
+
+static int bt_pin_input(uint64_t bank, unsigned pin) {
+    uint32_t con = 0;
+    if (bt_read(bank, &con)) return 0;
+    return !bt_write(bank, con & ~(0xfu << (4 * pin)));
+}
+
+static int bt_pin_level(uint64_t bank, unsigned pin) {
+    uint32_t dat = 0;
+    if (bt_read(bank + 4, &dat)) return -1;
+    return (int)((dat >> pin) & 1u);
+}
+
+// The DBO pin is a flip-flop: a one-microsecond low pulse flips it.
+static int bt_dbo_pulse(void) {
+    uint32_t dat = 0;
+    if (bt_read(BT_DBO + 4, &dat)) return 0;
+    if (bt_write(BT_DBO + 4, dat & ~(1u << BT_DBO_PIN))) return 0;
+    bt_delay_us(1);
+    return !bt_write(BT_DBO + 4, dat | (1u << BT_DBO_PIN));
+}
+
+static int bt_uart_put(uint8_t byte) {
+    for (uint32_t spin = 0; spin < 100000u; spin++) {
+        uint32_t status = 0;
+        if (bt_read(BT_UART + BT_UFSTAT, &status)) return 0;
+        if (!(status & BT_UFSTAT_TX_FULL)) {
+            return !bt_write(BT_UART + BT_UTXH, byte);
+        }
+    }
+    return 0;
+}
+
+static int bt_uart_get(uint8_t *byte, uint64_t timeout_us) {
+    uint64_t start = read_counter();
+    while (read_counter() - start < (timeout_us * bt_hz + 999999u) / 1000000u) {
+        uint32_t status = 0;
+        if (bt_read(BT_UART + BT_UFSTAT, &status)) return 0;
+        if (status & BT_UFSTAT_RX_MASK) {
+            uint32_t word = 0;
+            if (bt_read(BT_UART + BT_URXH, &word)) return 0;
+            *byte = (uint8_t)word;
+            bt_saw_bytes = 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int bt_hci_command(uint16_t opcode, const uint8_t *params, uint8_t plen) {
+    if (!bt_uart_put(0x01)) return 0;               // H4 command packet
+    if (!bt_uart_put((uint8_t)(opcode & 0xff)) || !bt_uart_put((uint8_t)(opcode >> 8))) return 0;
+    if (!bt_uart_put(plen)) return 0;
+    for (uint8_t i = 0; i < plen; i++)
+        if (!bt_uart_put(params[i])) return 0;
+    return 1;
+}
+
+// One H4 event: the 0x04 type byte, the event code, the length and that many
+// bytes. `payload` receives the event code and then its bytes, which is what a
+// Command Complete is parsed from. Anything else on the wire is skipped, and a
+// packet that does not finish is a failure.
+static int bt_hci_event(uint8_t *payload, uint8_t max, uint8_t *length, uint64_t timeout_us) {
+    uint8_t type = 0;
+    if (!bt_uart_get(&type, timeout_us)) return 0;
+    for (unsigned skipped = 0; type != 0x04 && skipped < 8; skipped++) {
+        uint8_t code = 0, plen = 0;
+        if (!bt_uart_get(&code, 100000u) || !bt_uart_get(&plen, 100000u)) return 0;
+        for (uint8_t i = 0; i < plen; i++) {
+            uint8_t discard;
+            if (!bt_uart_get(&discard, 100000u)) return 0;
+        }
+        if (!bt_uart_get(&type, timeout_us)) return 0;
+    }
+    if (type != 0x04) return 0;
+    uint8_t code = 0, plen = 0;
+    if (!bt_uart_get(&code, 100000u) || !bt_uart_get(&plen, 100000u)) return 0;
+    if (max < 1) return 0;
+    payload[0] = code;
+    for (uint8_t i = 0; i < plen; i++) {
+        uint8_t byte = 0;
+        if (!bt_uart_get(&byte, 100000u)) return 0;
+        if (1 + i < max) payload[1 + i] = byte;
+    }
+    *length = (uint8_t)(plen + 1);
+    return 1;
+}
+
+// Send a command and wait for its Command Complete. `params` receives the
+// bytes after the opcode echo; returns the status, or -1 with no reply.
+static int bt_hci_call(uint16_t opcode, uint8_t *params, uint8_t max, uint8_t *length) {
+    uint8_t event[64];
+    uint8_t plen = 0;
+    if (!bt_hci_command(opcode, 0, 0)) return -1;
+    if (!bt_hci_event(event, sizeof event, &plen, 500000u)) return -1;
+    // Command Complete: event code 0x0e, one status byte, the opcode, then
+    // the command's own return parameters.
+    if (plen < 4 || event[0] != 0x0e) return -1;
+    if (((uint16_t)event[2] | ((uint16_t)event[3] << 8)) != opcode) return -1;
+    uint8_t returned = (uint8_t)(plen - 4);
+    if (returned > max) returned = max;
+    for (uint8_t i = 0; i < returned; i++) params[i] = event[4 + i];
+    if (length) *length = returned;
+    return event[1];
+}
+
+static int bt_uart_configure(void) {
+    // 8 data bits, one stop bit, no parity; transmit and receive in polling
+    // mode; the FIFOs on; RTS only when asked for, since a controller that
+    // never asserts CTS would block the first command.
+    if (bt_write(BT_UART + BT_ULCON, 0x3u)) return 0;
+    if (bt_write(BT_UART + BT_UCON, (1u << 2) | (1u << 0))) return 0;
+    if (bt_write(BT_UART + BT_UFCON, 0x1u)) return 0;
+    if (bt_write(BT_UART + BT_UMCON, TOKAY_BT_RTS ? 0x1u : 0x0u)) return 0;
+    if (bt_write(BT_UART + BT_UBRDIV, TOKAY_BT_BAUD_DIV)) return 0;
+    if (bt_write(BT_UART + BT_UFRACVAL, TOKAY_BT_BAUD_FRAC)) return 0;
+    return 1;
+}
+
+int tokay_bt_bringup(void) {
+    bt_ticks();
+    bt_saw_bytes = 0;
+    out_str("bt: Broadcom controller on UART18, baud divisor ");
+    out_dec(TOKAY_BT_BAUD_DIV); out_str(" fraction "); out_dec(TOKAY_BT_BAUD_FRAC);
+    out_str(" rts "); out_dec(TOKAY_BT_RTS); out_char('\n');
+
+    if (!bt_pin_output(BT_REG_ON, 0, 0) || !bt_pin_output(BT_DEV_WAKE, 0, 0) ||
+        !bt_pin_output(BT_DBO, BT_DBO_PIN, 1) || !bt_pin_input(BT_HOST_WAKE, BT_HOST_WAKE_PIN)) {
+        out_str("bt: pin setup failed\n");
+        return 0;
+    }
+    // nitrous's power-on order: REG_ON low, a DBO pulse, 30 ms, REG_ON high, a
+    // second DBO pulse, DEV_WAKE high, then 10 to 20 ms.
+    bt_delay_us(10);
+    if (!bt_dbo_pulse()) { out_str("bt: DBO pulse failed\n"); return 0; }
+    bt_delay_us(30000);
+    if (!bt_pin_output(BT_REG_ON, 0, 1)) { out_str("bt: REG_ON failed\n"); return 0; }
+    if (!bt_dbo_pulse()) { out_str("bt: DBO pulse failed\n"); return 0; }
+    if (!bt_pin_output(BT_DEV_WAKE, 0, 1)) { out_str("bt: DEV_WAKE failed\n"); return 0; }
+    bt_delay_us(20000);
+    out_str("bt: powered; host wake is ");
+    out_dec(bt_pin_level(BT_HOST_WAKE, BT_HOST_WAKE_PIN)); out_char('\n');
+
+    if (!bt_uart_configure()) { out_str("bt: UART18 setup failed\n"); return 0; }
+    bt_delay_us(1000);
+
+    uint8_t params[16];
+    uint8_t length = 0;
+    int status = bt_hci_call(HCI_OP_RESET, params, sizeof params, &length);
+    out_str("bt: HCI Reset status "); out_dec(status < 0 ? 999 : (uint64_t)status); out_char('\n');
+    if (status < 0) {
+        // Distinguish "nothing arrived" from "something that was not a Command
+        // Complete for Reset". Whatever arrived has already been read.
+        out_str("bt: bytes on the wire "); out_dec(bt_saw_bytes ? 1 : 0); out_char('\n');
+        return bt_saw_bytes ? 1 : 0;
+    }
+    if (status != 0) return 1;
+
+    status = bt_hci_call(HCI_OP_READ_LOCAL_VERSION, params, sizeof params, &length);
+    out_str("bt: Read Local Version status "); out_dec(status < 0 ? 999 : (uint64_t)status);
+    out_str(" bytes "); out_dec(length); out_char('\n');
+    if (status != 0) return 2;
+    bt_version_len = length < sizeof bt_version ? length : sizeof bt_version;
+    for (unsigned i = 0; i < bt_version_len; i++) bt_version[i] = params[i];
+
+    status = bt_hci_call(HCI_OP_BCM_CHIP_ID, params, sizeof params, &length);
+    out_str("bt: chip id status "); out_dec(status < 0 ? 999 : (uint64_t)status);
+    out_str(" bytes "); out_dec(length); out_char('\n');
+    if (status != 0) return 3;
+    bt_chip_id_len = length < sizeof bt_chip_id ? length : sizeof bt_chip_id;
+    for (unsigned i = 0; i < bt_chip_id_len; i++) bt_chip_id[i] = params[i];
+    out_str("bt: chip id");
+    for (unsigned i = 0; i < bt_chip_id_len; i++) { out_char(' '); out_hex(bt_chip_id[i]); }
+    out_char('\n');
+
+    status = bt_hci_call(HCI_OP_READ_BD_ADDR, params, sizeof params, &length);
+    out_str("bt: Read BD_ADDR status "); out_dec(status < 0 ? 999 : (uint64_t)status);
+    out_str(" bytes "); out_dec(length); out_char('\n');
+    if (status != 0) return 4;
+    bt_address_len = length < sizeof bt_address ? length : sizeof bt_address;
+    for (unsigned i = 0; i < bt_address_len; i++) bt_address[i] = params[i];
+    out_str("bt: address");
+    for (unsigned i = 0; i < bt_address_len; i++) { out_char(' '); out_hex(bt_address[i]); }
+    out_char('\n');
+    return 5;
+}
+
+#ifdef TOKAY_BT_FIELD
+// A nibble of a field the controller has already answered: which field and
+// which nibble come from the build. The bring-up runs first, and a controller
+// that has not answered reports the same codes as above.
+int tokay_bt_field(void) {
+    int outcome = tokay_bt_bringup();
+    if (outcome < 3) return outcome;
+    const uint8_t *bytes = 0;
+    unsigned length = 0;
+#if TOKAY_BT_FIELD == 1
+    bytes = bt_chip_id; length = bt_chip_id_len;
+#elif TOKAY_BT_FIELD == 2
+    bytes = bt_version; length = bt_version_len;
+#else
+    bytes = bt_address; length = bt_address_len;
+#endif
+    unsigned index = TOKAY_BT_NIBBLE / 2;
+    if (index >= length) return 0;
+    unsigned value = (bytes[index] >> (4 * (TOKAY_BT_NIBBLE & 1))) & 0xfu;
+    out_str("bt: field "); out_dec(TOKAY_BT_FIELD);
+    out_str(" nibble "); out_dec(TOKAY_BT_NIBBLE);
+    out_str(" byte "); out_hex(bytes[index]);
+    out_str(" value "); out_dec(value); out_char('\n');
+    return (int)value;
+}
+#endif

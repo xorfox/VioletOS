@@ -205,17 +205,29 @@ hardware, which calibrates the reset and bootloader time around the hold.
 measures how long the phone stays off the bus:
 
 ```sh
-python3 targets/pixel-9/build.py --radio-probe --report-const 0 --fastboot-reset --out build/sel4/tokay-cal0
-python3 targets/pixel-9/build.py --radio-probe --report-const 20 --fastboot-reset --out build/sel4/tokay-cal20
-python3 targets/pixel-9/radio_trial.py build/sel4/tokay-cal0/boot.img
-python3 targets/pixel-9/radio_trial.py build/sel4/tokay-cal20/boot.img
+python3 targets/pixel-9/build.py --radio-probe --report-const 0 --report-base 1 \
+  --fastboot-reset --radio-watchdog --radio-no-watchdog-service --out build/sel4/tokay-cal0
+python3 targets/pixel-9/radio_trial.py --batch targets/pixel-9/radio_plan.json \
+  --base 1 --overhead 88.76 --json build/tokay/radio.jsonl
 ```
 
-The two calibration trials give the fixed overhead and confirm the step; from
-then on `--overhead` turns a measured absence into the reported value. With
-`--fastboot-reset` the image writes reboot mode `0xfc` and resets with PSCI, so
-the phone should return to Fastboot within seconds instead of booting Android;
-whether that works on this handset is the first thing a calibration pair shows.
+What the handset showed on December 29 (see [findings](findings.md)):
+
+- **One second per unit, and an overhead of 88.76 s** on the Fastboot return
+  path: a reported 0, 7 and 15 measured 89.74, 96.69 and 104.49 seconds, and a
+  repeat of the same hold differs by about 0.05 s.
+- **Only the Fastboot path is usable.** Writing reboot mode `0xfc` and then
+  resetting with the watchdog brings the phone back to Fastboot; a PSCI reset,
+  or a plain watchdog reset, brings it back to Android about 30 seconds later
+  and with ±6 s of noise. `radio_trial.py` retries a sample that came back as
+  Android.
+- **The hold must not reload the watchdogs** (`--radio-no-watchdog-service`):
+  kicking them during the hold ended the trial at once.
+- **A hold beyond about 30 seconds is cut short** by the watchdog the
+  bootloader leaves armed, so the usable window is a 1-second base plus a value
+  up to about 20. [radio_plan.json](../../targets/pixel-9/radio_plan.json)
+  therefore reads four-bit fields, one trial each.
+
 `radio_trial.py --selftest` checks the measurement and decoding against a
 simulated phone.
 

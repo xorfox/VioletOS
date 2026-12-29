@@ -151,6 +151,34 @@ Handset: retail Pixel 9 (`tokay`), build `CP4A.261205.008.B2`, bootloader `ripcu
   [radio_trial.py](../../targets/pixel-9/radio_trial.py) measures how long the
   phone stays off the bus, which is how a value reaches the Mac.
 
+## December 29, 2026: the length of a trial as a channel
+
+With the log unreadable, the radio probe reports a value through how long the
+phone stays off the bus. What the handset showed:
+
+- **The step is one second and the overhead is fixed.** With a 1-second base, a
+  reported 0 and a reported 15 measured 89.76 s and 104.49 s off the bus, and a
+  reported 7 measured 96.69 s. The Fastboot return path repeats to about
+  0.05 s.
+- **Reloading the watchdogs during the hold ends the trial at once.** An
+  earlier build kicked both watchdogs four times a second, and holds of 1, 6
+  and 16 seconds all came back after 88 seconds. The hold must not write the
+  watchdog reload register.
+- **The return path decides the overhead.** Writing reboot mode `0xfc` and then
+  resetting with the watchdog brings the phone back to Fastboot; the same write
+  with a PSCI reset, and a plain watchdog reset, bring it back to Android,
+  about 30 seconds later and with about ±6 s of noise. Only a Fastboot return is
+  a usable sample, so `radio_trial.py` retries a trial that came back as
+  Android.
+- **Holds beyond about 30 seconds are cut short**: a 40-second hold came back
+  as Android, which is what the watchdog the bootloader leaves armed would do.
+  The usable window is a 1-second base plus a value up to about 20, so a
+  four-bit field takes one trial and a byte takes two.
+- **Re-attaching USB at the end of the hold does not enumerate.** Clearing the
+  DWC3 soft-disconnect and starting the core, with the S2MPU opened for its
+  DMA, left the phone off the bus until after the reset, like the earlier
+  `--usb` attempts.
+
 ## What remains outside this milestone
 
 - Secondary CPU startup is not implemented; the Pixel image runs on one core. Storage, Wi-Fi, cellular, audio, camera, fingerprint, power management and USB diagnostics remain drivers to port, not claims of a complete daily-phone feature set.

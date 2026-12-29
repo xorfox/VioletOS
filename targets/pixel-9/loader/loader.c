@@ -395,6 +395,24 @@ __attribute__((unused)) static void watchdog_reset(void) {
     if (!armed) psci_reset();
     for (;;) __asm__ volatile("wfe");
 }
+
+// Hold for `seconds`, reloading both watchdogs four times a second. The
+// bootloader leaves a watchdog armed, and without this it fires at its own
+// deadline and ends a timed trial early: a 20-second and a 40-second hold
+// both came back after about 110 seconds (December 28). Reloading is all this
+// does; the clock and reset mode stay as the bootloader set them.
+__attribute__((unused)) static void hold_servicing_watchdog(u64 seconds) {
+    u64 state[10];
+    read_cpu_state(state);
+    u64 hz = state[3] ? state[3] : 24576000ul;
+    u64 until = read_counter() + seconds * hz, next = read_counter();
+    while (read_counter() < until) {
+        if (read_counter() < next) continue;
+        *(volatile u32 *)(WDT_CL0 + 8) = 1;
+        *(volatile u32 *)(WDT_CL1 + 8) = 1;
+        next = read_counter() + hz / 4;
+    }
+}
 #endif
 
 // Bisecting a trial that resets early, by timing alone: built with
@@ -515,7 +533,37 @@ void loader_main(u64 image, u64 image_end) {
     out_dec(radio_report < 0 ? 0 : (u64)radio_report); out_char('\n');
     out_str("\n=== end ===\n");
     flush_logs();
+#ifdef TOKAY_RADIO_NO_WATCHDOG_SERVICE
+    // The plain hold. Reloading the watchdogs during it (the default) ended the
+    // trial at once on the handset: a hold of 1, 6 and 16 seconds all came back
+    // after 88 seconds, so the reload register write resets the SoC here.
     hold(radio_hold);
+#else
+    hold_servicing_watchdog(radio_hold);
+#endif
+#ifdef TOKAY_RADIO_USB_ATTACH
+    // Re-attach the USB gadget the bootloader left configured: open the S2MPU
+    // for the controller's DMA, clear the soft-disconnect and start the core,
+    // without resetting the core or touching the PHY and the glue. The Mac
+    // then sees the phone return at the end of the hold instead of after the
+    // next boot, which is both a precise end-of-trial mark and, if the gadget
+    // answers, a way to read the log.
+    {
+        u32 dctl = 0;
+        out_str("usb: DCTL at handoff ");
+        if (probe_read32(USB_DWC3 + 0xc704, &dctl)) {
+            out_str("FAULT\n");
+        } else {
+            out_hex(dctl); out_char('\n');
+            if (probe_write32(S2MPU_HSI0 + 0x54, 0xff)) out_str("usb: S2MPU write FAULT\n");
+            if (probe_write32(USB_DWC3 + 0xc704, (dctl | (1u << 31)) & ~(1u << 16)))
+                out_str("usb: DCTL write FAULT\n");
+            else
+                out_str("usb: re-attached; holding 20 s\n");
+        }
+        hold_servicing_watchdog(20);
+    }
+#endif
 #else
     int radio_ok = tokay_radio_probe();
     out_str("radio: probe result "); out_dec(radio_ok);
@@ -525,8 +573,19 @@ void loader_main(u64 image, u64 image_end) {
 #endif
 #ifdef TOKAY_FASTBOOT_RESET
     // Back to Fastboot, so the Mac sees the phone return within seconds and
-    // the next trial can start at once.
+    // the next trial can start at once. A PSCI reset after the reboot-mode
+    // write came back as Android (December 28), so TOKAY_RADIO_WATCHDOG
+    // writes the mode and then lets the watchdog reset the SoC instead.
+#ifdef TOKAY_RADIO_WATCHDOG
+    if (tokay_reboot_mode) {
+        u64 result = el3_write_reg(0x15460810ul, tokay_reboot_mode);
+        out_kv("reboot: EL3 mode write result ", result);
+    }
+    flush_logs();
+    watchdog_reset();
+#else
     reset_now();
+#endif
 #else
     watchdog_reset();
 #endif

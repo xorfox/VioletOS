@@ -96,7 +96,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           touch_probe_expect_timeout=False, touch_probe_enable_qch=False, touch_probe_enable_gates=False,
           touch_probe_mux_osc=False, touch_probe_config_spi=False, touch_probe_reset_gpio=False,
           touch_probe_read_rails=False, touch_probe_enable_rails=False,
-          radio_probe=False, radio_probe_pcie=False, radio_report=None, report_base=20, report_const=None):
+          radio_probe=False, radio_probe_pcie=False, radio_report=None, report_base=20, report_const=None,
+          radio_watchdog=False, radio_usb_attach=False, radio_no_watchdog_service=False):
     out.mkdir(parents=True, exist_ok=True)
     if usb and (qemu or stage):
         sys.exit("pixel-9: --usb currently supports only the on-handset probe")
@@ -208,6 +209,12 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
             f"-DTOKAY_REPORT_CONST={report_const}",
             f"-DTOKAY_REPORT_BASE={report_base}",
         ]
+    if radio_watchdog:
+        flags.append("-DTOKAY_RADIO_WATCHDOG")
+    if radio_usb_attach:
+        flags.append("-DTOKAY_RADIO_USB_ATTACH")
+    if radio_no_watchdog_service:
+        flags.append("-DTOKAY_RADIO_NO_WATCHDOG_SERVICE")
     if display_probe:
         flags.append("-DTOKAY_DISPLAY_PROBE")
     if touch_probe:
@@ -308,6 +315,9 @@ def main():
     p.add_argument("--radio-report", metavar="ADDR:SHIFT:BITS", help="with --radio-probe, read one register and report BITS of it from SHIFT through the length of the hold: the bootloader rewrites the ramoops console, so this is how a value reaches the Mac")
     p.add_argument("--report-base", type=int, default=20, help="seconds held before the reported value is added (default 20)")
     p.add_argument("--report-const", type=int, help="with --radio-probe, report this constant instead of reading a register: a calibration trial for the Mac's timing")
+    p.add_argument("--radio-watchdog", action="store_true", help="with --radio-probe and --fastboot-reset, write the reboot mode and then reset with the watchdog instead of PSCI")
+    p.add_argument("--radio-usb-attach", action="store_true", help="with --radio-probe, re-attach the USB gadget the bootloader left configured at the end of the hold, so the Mac sees the phone return immediately")
+    p.add_argument("--radio-no-watchdog-service", action="store_true", help="with --radio-probe, hold without reloading the watchdogs: reloading them ended the trial at once on the handset")
     p.add_argument("--display-probe", action="store_true", help="paint into the bootloader's existing DPP framebuffer")
     p.add_argument("--touch-probe", action="store_true", help="send Synaptics IDENTIFY over SPI20 without reset or clock changes")
     p.add_argument("--handoff-only", action="store_true", help="with --touch-probe, check GIC/timer handoff state instead of SPI")
@@ -340,7 +350,8 @@ def main():
           args.touch_probe_expect_timeout, args.touch_probe_enable_qch, args.touch_probe_enable_gates, args.touch_probe_mux_osc,
           args.touch_probe_config_spi, args.touch_probe_reset_gpio,
           args.touch_probe_read_rails, args.touch_probe_enable_rails,
-          args.radio_probe, args.radio_probe_pcie, report, args.report_base, args.report_const)
+          args.radio_probe, args.radio_probe_pcie, report, args.report_base, args.report_const,
+          args.radio_watchdog, args.radio_usb_attach, args.radio_no_watchdog_service)
 
 
 if __name__ == "__main__":
