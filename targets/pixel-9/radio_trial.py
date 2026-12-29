@@ -102,16 +102,32 @@ def decode(off_seconds, base, step, overhead):
 
 
 def build_report(label, address, shift, bits, base, out_root, fastboot_reset=True, watchdog_reset=True,
-                 const=None, service_watchdog=False):
-    """Build a --radio-report image for one register field, or for a constant.
+                 const=None, service_watchdog=False, scale=1, chunk=0, bringup=None, options=None):
+    """Build a report image: one register field, a constant, or a bring-up.
 
     `fastboot_reset` writes reboot mode 0xfc; `watchdog_reset` then resets with
     the watchdog, which is the combination that brings the phone back to
     Fastboot (a PSCI reset comes back as Android)."""
     out = os.path.join(out_root, f"tokay-report-{label}")
     command = [sys.executable, "targets/pixel-9/build.py", "--radio-probe",
-               "--report-base", str(base), "--out", out]
-    if const is not None:
+               "--report-base", str(base), "--report-scale", str(scale),
+               "--report-chunk", str(chunk), "--out", out]
+    options = options or {}
+    if bringup == "bt":
+        command.append("--bt-bringup")
+        if options.get("sweep"):
+            command.append("--bt-sweep")
+        if "baud_rate" in options:
+            command += ["--bt-baud-rate", str(options["baud_rate"])]
+        if options.get("rts"):
+            command.append("--bt-rts")
+        if "field" in options:
+            command += ["--bt-field", options["field"], "--bt-nibble", str(options.get("nibble", 0))]
+    elif bringup == "wifi":
+        command += ["--wifi-bringup", "--wifi-stage", str(options.get("stage", 1))]
+        if "field" in options:
+            command += ["--wifi-field", options["field"]]
+    elif const is not None:
         command += ["--report-const", str(const)]
     else:
         command += ["--radio-report",
@@ -143,7 +159,8 @@ def batch(plan_path, args):
         image = build_report(entry["label"], entry.get("address", "0"), entry.get("shift", 0),
                              entry.get("bits", 8), args.base, args.out_root,
                              not args.watchdog, not args.psci_reset, entry.get("const"),
-                             args.service_watchdog)
+                             args.service_watchdog, int(args.step), entry.get("chunk", 0),
+                             entry.get("bringup"), entry)
         value = None
         for attempt in range(1, args.attempts + 1):
             left, back, back_mode = trial(image, args.list_cmd, args.timeout)
