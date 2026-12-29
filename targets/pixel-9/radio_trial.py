@@ -117,6 +117,8 @@ def build_report(label, address, shift, bits, base, out_root, fastboot_reset=Tru
         command.append("--bt-bringup")
         if options.get("sweep"):
             command.append("--bt-sweep")
+        if "sweep_pair" in options:
+            command += ["--bt-sweep-pair", str(options["sweep_pair"])]
         if "baud_rate" in options:
             command += ["--bt-baud-rate", str(options["baud_rate"])]
         if options.get("rts"):

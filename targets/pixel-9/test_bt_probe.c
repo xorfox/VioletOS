@@ -1,10 +1,14 @@
 // Host test for the Pixel 9 Bluetooth bring-up: loader/bt_probe.c run against
-// a fake UART18 and fake GPIO banks. It checks the power sequence nitrous
-// documents, the H4 bytes on the wire, the outcome codes the trial reports,
-// and the field nibbles a second trial reads back. Alone:
+// a fake UART18 and fake GPIO banks. It checks the power sequence, the H4 bytes
+// on the wire, every outcome code, the sweep and the pair sweep, the diagnostic
+// read-backs and the field nibbles. The fake controller answers on the command
+// write, so the drain the bring-up does before its first command does not
+// swallow the reply. Alone:
 //   cc -std=c11 -Wall -Wextra -Werror -O2 targets/pixel-9/test_bt_probe.c -o /tmp/tokay-bt && /tmp/tokay-bt
-//   cc -std=c11 -Wall -Wextra -Werror -O2 -DTOKAY_BT_FIELD=1 -DTOKAY_BT_NIBBLE=0 \
-//      targets/pixel-9/test_bt_probe.c -o /tmp/tokay-bt-field && /tmp/tokay-bt-field
+//   cc -std=c11 -Wall -Wextra -Werror -O2 -DTOKAY_BT_SWEEP targets/pixel-9/test_bt_probe.c -o /tmp/tokay-bt-sweep && /tmp/tokay-bt-sweep
+//   cc -std=c11 -Wall -Wextra -Werror -O2 -DTOKAY_BT_SWEEP_PAIR=1 targets/pixel-9/test_bt_probe.c -o /tmp/tokay-bt-pair && /tmp/tokay-bt-pair
+//   cc -std=c11 -Wall -Wextra -Werror -O2 -DTOKAY_BT_DIAG targets/pixel-9/test_bt_probe.c -o /tmp/tokay-bt-diag && /tmp/tokay-bt-diag
+//   cc -std=c11 -Wall -Wextra -Werror -O2 -DTOKAY_BT_FIELD=1 -DTOKAY_BT_NIBBLE=0 targets/pixel-9/test_bt_probe.c -o /tmp/tokay-bt-field && /tmp/tokay-bt-field
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -26,9 +30,8 @@ static void out_dec(uint64_t v) {
 }
 
 // ---- the fake device ------------------------------------------------------
-#define FAKE_GPIO 0x15060100ul // gpn8-0 REG_ON; the others are offsets from it
 #define FAKE_UART 0x155d0000ul
-#define FAKE_WORDS 64
+#define FAKE_WORDS 96
 
 static struct { uint64_t addr; uint32_t value; } fake[FAKE_WORDS];
 static size_t fake_count;
@@ -36,11 +39,16 @@ static uint8_t tx[512], rx[512];
 static size_t tx_len, rx_len, rx_pos;
 static uint64_t counter;
 static int uart_faults;
-static long uart_answer_divisor = -1; // the UBRDIV the fake controller understands
+static long uart_answer_divisor = -1; // the UBRDIV the fake controller understands, -1 for any
 
-static void fake_queue_reset_reply(void) {
-    static const uint8_t reply[] = {0x04, 0x0e, 0x03, 0x00, 0x03, 0x0c};
-    for (unsigned i = 0; i < sizeof reply && rx_len < sizeof rx; i++) rx[rx_len++] = reply[i];
+struct fake_reply { uint16_t opcode; int status; const uint8_t *params; size_t count; };
+static struct fake_reply fake_replies[8];
+static size_t fake_reply_count;
+static int fake_noise;                 // answer the first command with noise instead
+static int fake_wrong_opcode;          // answer every command for a different opcode
+
+static void queue(const uint8_t *bytes, size_t n) {
+    for (size_t i = 0; i < n && rx_len < sizeof rx; i++) rx[rx_len++] = bytes[i];
 }
 
 static uint32_t fake_ubrdiv(void) {
@@ -49,14 +57,46 @@ static uint32_t fake_ubrdiv(void) {
     return 0;
 }
 
+static void fake_answer(uint16_t opcode) {
+    if (fake_noise) {
+        static const uint8_t noise[] = {0xaa, 0x55, 0x00};
+        queue(noise, sizeof noise);
+        return;
+    }
+    if (fake_wrong_opcode) {
+        // A Command Complete whose opcode echo is not the command's.
+        uint16_t wrong = (uint16_t)(opcode ^ 0x1000u);
+        uint8_t event[8];
+        size_t n = 0;
+        event[n++] = 0x04; event[n++] = 0x0e; event[n++] = 0x03;
+        event[n++] = 0x00; event[n++] = (uint8_t)(wrong & 0xff); event[n++] = (uint8_t)(wrong >> 8);
+        queue(event, n);
+        return;
+    }
+    for (size_t i = 0; i < fake_reply_count; i++) {
+        const struct fake_reply *r = &fake_replies[i];
+        if (r->opcode != opcode) continue;
+        uint8_t event[64];
+        size_t n = 0;
+        event[n++] = 0x04;                        // H4 event
+        event[n++] = 0x0e;                        // Command Complete
+        event[n++] = (uint8_t)(r->count + 3);     // status, opcode, parameters
+        event[n++] = (uint8_t)r->status;
+        event[n++] = (uint8_t)(opcode & 0xff);
+        event[n++] = (uint8_t)(opcode >> 8);
+        for (size_t k = 0; k < r->count; k++) event[n++] = r->params[k];
+        queue(event, n);
+        return;
+    }
+}
+
 int probe_read32(uint64_t addr, uint32_t *out) {
     if (addr == FAKE_UART + 0x18) { // UFSTAT: the receive count, never transmit-full
         *out = (uint32_t)((rx_len - rx_pos) & 0xff);
         return 0;
     }
     if (addr == FAKE_UART + 0x24) { // URXH: pop the next received byte
-        if (rx_pos < rx_len) { *out = rx[rx_pos++]; return 0; }
-        *out = 0;
+        *out = rx_pos < rx_len ? rx[rx_pos++] : 0;
         return 0;
     }
     for (size_t i = 0; i < fake_count; i++)
@@ -68,12 +108,11 @@ int probe_read32(uint64_t addr, uint32_t *out) {
 int probe_write32(uint64_t addr, uint32_t value) {
     if (addr == FAKE_UART + 0x20) { // UTXH: the host's byte
         if (tx_len < sizeof tx) tx[tx_len++] = (uint8_t)value;
-        // A controller that understands the current divisor answers Reset.
-        if (uart_answer_divisor >= 0 && tx_len >= 4 &&
-            (uint32_t)uart_answer_divisor == fake_ubrdiv() &&
-            tx[tx_len - 4] == 0x01 && tx[tx_len - 3] == 0x03 &&
-            tx[tx_len - 2] == 0x0c && tx[tx_len - 1] == 0x00) {
-            fake_queue_reset_reply();
+        // A complete H4 command with no parameters: answer it when the fake
+        // controller understands the divisor in force.
+        if (tx_len >= 4 && tx[tx_len - 4] == 0x01 && tx[tx_len - 1] == 0x00 &&
+            (uart_answer_divisor < 0 || (uint32_t)uart_answer_divisor == fake_ubrdiv())) {
+            fake_answer((uint16_t)tx[tx_len - 3] | ((uint16_t)tx[tx_len - 2] << 8));
         }
         return 0;
     }
@@ -85,7 +124,7 @@ int probe_write32(uint64_t addr, uint32_t value) {
 }
 
 // The loader's timer: one millisecond of the counter per call, so the
-// bring-up's 30 ms waits and 500 ms receive timeouts run instantly.
+// bring-up's waits and receive timeouts run instantly.
 uint64_t read_counter(void) { counter += 24576; return counter; }
 void read_cpu_state(uint64_t out[10]) { memset(out, 0, 80); out[3] = 24576000ul; }
 
@@ -106,8 +145,11 @@ static void reset_device(void) {
     text[0] = 0;
     uart_faults = 0;
     uart_answer_divisor = -1;
-    // The four banks the bring-up touches, with their pins as inputs, plus
-    // UART18's own pin group, and the USI block's registers.
+    fake_reply_count = 0;
+    fake_noise = 0;
+    fake_wrong_opcode = 0;
+    // The four banks the bring-up touches, with their pins as inputs, UART18's
+    // own pin group, and the USI block's registers.
     const uint64_t banks[] = {BT_REG_ON, BT_DEV_WAKE, BT_DBO, BT_HOST_WAKE, BT_UART_PINS,
                               BT_USI_SYSREG, BT_USI_CON, BT_USI_OPTION};
     for (unsigned i = 0; i < 8; i++) {
@@ -117,22 +159,12 @@ static void reset_device(void) {
     }
 }
 
-static void queue(const uint8_t *bytes, size_t n) {
-    for (size_t i = 0; i < n && rx_len < sizeof rx; i++) rx[rx_len++] = bytes[i];
-}
-
-// A Command Complete event for `opcode`, with `params` after the status.
-static void queue_complete(uint16_t opcode, uint8_t status, const uint8_t *params, size_t n) {
-    uint8_t event[64];
-    size_t i = 0;
-    event[i++] = 0x04;                                   // H4 event
-    event[i++] = 0x0e;                                   // Command Complete
-    event[i++] = (uint8_t)(n + 3);                       // status, opcode, parameters
-    event[i++] = status;
-    event[i++] = (uint8_t)(opcode & 0xff);
-    event[i++] = (uint8_t)(opcode >> 8);
-    for (size_t k = 0; k < n; k++) event[i++] = params[k];
-    queue(event, i);
+static void reply(uint16_t opcode, int status, const uint8_t *params, size_t count) {
+    fake_replies[fake_reply_count].opcode = opcode;
+    fake_replies[fake_reply_count].status = status;
+    fake_replies[fake_reply_count].params = params;
+    fake_replies[fake_reply_count].count = count;
+    fake_reply_count++;
 }
 
 static int has(const char *needle) { return strstr(text, needle) != NULL; }
@@ -150,10 +182,6 @@ static void test_power_sequence_and_reset_bytes(void) {
     CHECK((reg(BT_DEV_WAKE + 4) & 1) == 1);
     CHECK(((reg(BT_DBO) >> 12) & 0xf) == 1);
     CHECK(((reg(BT_HOST_WAKE) >> 24) & 0xf) == 0);
-    // The first thing on the wire is HCI Reset: type 1, opcode 0x0c03, no
-    // parameters.
-    CHECK(tx_len == 4);
-    CHECK(tx[0] == 0x01 && tx[1] == 0x03 && tx[2] == 0x0c && tx[3] == 0x00);
     // The USI block is switched to UART, taken out of reset and asked for a
     // continuous clock.
     CHECK((reg(BT_USI_SYSREG) & BT_USI_SW_CONF_MASK) == BT_USI_SW_CONF_UART);
@@ -163,20 +191,24 @@ static void test_power_sequence_and_reset_bytes(void) {
     // UART18's four pins are muxed to function 2 with no pull.
     CHECK((reg(BT_UART_PINS) & 0xffffu) == 0x2222u);
     CHECK((reg(BT_UART_PINS + 8) & 0xffffu) == 0u);
+    // The first thing on the wire is HCI Reset: type 1, opcode 0x0c03, no
+    // parameters.
+    CHECK(tx_len == 4);
+    CHECK(tx[0] == 0x01 && tx[1] == 0x03 && tx[2] == 0x0c && tx[3] == 0x00);
     // 8N1, transmit and receive in polling mode, FIFOs on, no RTS by default,
-    // and the baud divisor the build asked for.
+    // and the divisors the clock rate asks for.
+    uint32_t div = (uint32_t)(TOKAY_BT_BAUD_RATE / BT_BAUD);
     CHECK(reg(FAKE_UART + BT_ULCON) == 0x3);
     CHECK(reg(FAKE_UART + BT_UCON) == 0x5);
     CHECK(reg(FAKE_UART + BT_UFCON) == 0x1);
     CHECK(reg(FAKE_UART + BT_UMCON) == 0x0);
-    uint32_t div = (uint32_t)(TOKAY_BT_BAUD_RATE / BT_BAUD);
     CHECK(reg(FAKE_UART + BT_UBRDIV) == div / 16 - 1);
     CHECK(reg(FAKE_UART + BT_UFRACVAL) == (div & 15));
 }
 
 static void test_reset_answered(void) {
     reset_device();
-    queue_complete(HCI_OP_RESET, 0, 0, 0);
+    reply(HCI_OP_RESET, 0, 0, 0);
     CHECK(tokay_bt_bringup() == 2);                       // Reset answered, version did not
     CHECK(tx_len == 8);                                   // Reset, then Read Local Version
     CHECK(tx[4] == 0x01 && tx[5] == 0x01 && tx[6] == 0x10 && tx[7] == 0x00);
@@ -184,32 +216,31 @@ static void test_reset_answered(void) {
 
 static void test_reset_rejected(void) {
     reset_device();
-    queue_complete(HCI_OP_RESET, 0x01, 0, 0);             // a status the controller refuses
+    reply(HCI_OP_RESET, 0x01, 0, 0);                      // a status the controller refuses
     CHECK(tokay_bt_bringup() == 1);
 }
 
-static void test_garbage_reply(void) {
+static void test_noise_instead_of_a_reply(void) {
     reset_device();
-    const uint8_t noise[] = {0xaa, 0x55, 0x00};           // not an H4 event
-    queue(noise, sizeof noise);
+    fake_noise = 1;                                       // bytes that are not an H4 event
     CHECK(tokay_bt_bringup() == 1);
 }
 
 static void test_wrong_opcode_reply(void) {
     reset_device();
-    queue_complete(0x1234, 0, 0, 0);                      // a Command Complete for something else
+    fake_wrong_opcode = 1;                                // a Command Complete for something else
     CHECK(tokay_bt_bringup() == 1);
 }
 
 static void test_full_chain(void) {
     reset_device();
-    const uint8_t version[] = {0x00, 0x0c, 0x00, 0x0b, 0x00, 0x00, 0x00, 0x00}; // a plausible reply
-    const uint8_t chip[] = {0xbc, 0x00};                  // 188, as the vendor image's names suggest
-    const uint8_t address[] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66};
-    queue_complete(HCI_OP_RESET, 0, 0, 0);
-    queue_complete(HCI_OP_READ_LOCAL_VERSION, 0, version, sizeof version);
-    queue_complete(HCI_OP_BCM_CHIP_ID, 0, chip, sizeof chip);
-    queue_complete(HCI_OP_READ_BD_ADDR, 0, address, sizeof address);
+    static const uint8_t version[] = {0x00, 0x0c, 0x00, 0x0b, 0x00, 0x00, 0x00, 0x00};
+    static const uint8_t chip[] = {0xbc, 0x00};           // 188, as the vendor image's names suggest
+    static const uint8_t address[] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66};
+    reply(HCI_OP_RESET, 0, 0, 0);
+    reply(HCI_OP_READ_LOCAL_VERSION, 0, version, sizeof version);
+    reply(HCI_OP_BCM_CHIP_ID, 0, chip, sizeof chip);
+    reply(HCI_OP_READ_BD_ADDR, 0, address, sizeof address);
     CHECK(tokay_bt_bringup() == 5);
     CHECK(has("bt: chip id 0xbc 0x0"));
     CHECK(has("bt: address 0x11 0x22 0x33 0x44 0x55 0x66"));
@@ -232,29 +263,59 @@ static void test_uart_fault_is_reported(void) {
 #ifdef TOKAY_BT_SWEEP
 static void test_sweep(void) {
     reset_device();
-    // The fake controller understands only the third rate in the list.
+    // The fake controller understands only the third rate in the list, which
+    // the sweep reaches as attempt five (two attempts per rate: the plain
+    // fraction first, then the divslot table).
     uint32_t div = (uint32_t)(bt_sweep_rates[2] / BT_BAUD);
     uart_answer_divisor = (long)(div / 16 - 1);
-    CHECK(tokay_bt_sweep() == 3);
-    CHECK(has("bt: the controller answered at rate index 3"));
-    // Each attempt power-cycles the controller and reconfigures the divisors.
-    CHECK(has("bt: sweeping"));
+    reply(HCI_OP_RESET, 0, 0, 0);
+    CHECK(tokay_bt_sweep() == 5);
+    CHECK(has("bt: the controller answered at attempt 5"));
 
     reset_device();
-    uart_answer_divisor = -1;                 // nothing understands any rate
-    CHECK(tokay_bt_sweep() == 0);
+    CHECK(tokay_bt_sweep() == 0);                         // nothing understands any rate
     CHECK(has("bt: no rate answered"));
+}
+#endif
+
+#ifdef TOKAY_BT_SWEEP_PAIR
+static void test_sweep_pair(void) {
+    reset_device();
+    // The fake understands the second rate of the pair, which the pair reaches
+    // as its third attempt (first rate with both encodings, then the second).
+    unsigned second = 2 * TOKAY_BT_SWEEP_PAIR + 1;
+    uint32_t div = (uint32_t)(bt_sweep_rates[second] / BT_BAUD);
+    uart_answer_divisor = (long)(div / 16 - 1);
+    reply(HCI_OP_RESET, 0, 0, 0);
+    CHECK(tokay_bt_sweep_pair() == 2);
+
+    reset_device();
+    CHECK(tokay_bt_sweep_pair() == 0);
+    CHECK(has("bt: neither rate of the pair answered"));
+}
+#endif
+
+#ifdef TOKAY_BT_DIAG
+static void test_diag(void) {
+    reset_device();
+    // Every register reads back as written, so every bit is set.
+    CHECK(tokay_bt_diag() == 0xff);
+    CHECK(has("bt: diagnostic bits 0xff"));
+
+    reset_device();
+    uart_faults = 1;                                      // the UART's registers fault
+    CHECK(tokay_bt_diag() == 0);
 }
 #endif
 
 #ifdef TOKAY_BT_FIELD
 static void test_field(void) {
     reset_device();
-    const uint8_t chip[] = {0xbc, 0x00};
-    queue_complete(HCI_OP_RESET, 0, 0, 0);
-    queue_complete(HCI_OP_READ_LOCAL_VERSION, 0, (const uint8_t[]){0x00, 0x0c}, 2);
-    queue_complete(HCI_OP_BCM_CHIP_ID, 0, chip, sizeof chip);
-    queue_complete(HCI_OP_READ_BD_ADDR, 0, (const uint8_t[]){0x11, 0x22, 0x33, 0x44, 0x55, 0x66}, 6);
+    static const uint8_t chip[] = {0xbc, 0x00};
+    reply(HCI_OP_RESET, 0, 0, 0);
+    reply(HCI_OP_READ_LOCAL_VERSION, 0, (const uint8_t[]){0x00, 0x0c}, 2);
+    reply(HCI_OP_BCM_CHIP_ID, 0, chip, sizeof chip);
+    reply(HCI_OP_READ_BD_ADDR, 0, (const uint8_t[]){0x11, 0x22, 0x33, 0x44, 0x55, 0x66}, 6);
     int value = tokay_bt_field();
 #if TOKAY_BT_FIELD == 1 && TOKAY_BT_NIBBLE == 0
     CHECK(value == 0xc);                                  // the chip id's low nibble
@@ -273,12 +334,18 @@ int main(void) {
     test_power_sequence_and_reset_bytes();
     test_reset_answered();
     test_reset_rejected();
-    test_garbage_reply();
+    test_noise_instead_of_a_reply();
     test_wrong_opcode_reply();
     test_full_chain();
     test_uart_fault_is_reported();
 #ifdef TOKAY_BT_SWEEP
     test_sweep();
+#endif
+#ifdef TOKAY_BT_SWEEP_PAIR
+    test_sweep_pair();
+#endif
+#ifdef TOKAY_BT_DIAG
+    test_diag();
 #endif
 #ifdef TOKAY_BT_FIELD
     test_field();

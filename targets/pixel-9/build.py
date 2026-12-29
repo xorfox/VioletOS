@@ -97,7 +97,11 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           touch_probe_mux_osc=False, touch_probe_config_spi=False, touch_probe_reset_gpio=False,
           touch_probe_read_rails=False, touch_probe_enable_rails=False,
           radio_probe=False, radio_probe_pcie=False, radio_report=None, report_base=20, report_const=None,
-          radio_watchdog=False, radio_usb_attach=False, radio_no_watchdog_service=False):
+          radio_watchdog=False, radio_usb_attach=False, radio_no_watchdog_service=False,
+          report_scale=1, report_chunk=None,
+          bt_bringup=False, bt_baud_rate=24576000, bt_rts=False, bt_field=None, bt_nibble=0, bt_sweep=False,
+          bt_power_cycle=False, bt_sweep_const=None, bt_diag=False, bt_sweep_pair=None, bt_raw=False,
+          wifi_bringup=False, wifi_stage=1, wifi_field=None):
     out.mkdir(parents=True, exist_ok=True)
     if usb and (qemu or stage):
         sys.exit("pixel-9: --usb currently supports only the on-handset probe")
@@ -113,6 +117,20 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         sys.exit("pixel-9: --radio-report is a single register read; drop --radio-probe-pcie")
     if report_const is not None and radio_report:
         sys.exit("pixel-9: --report-const and --radio-report are alternatives")
+    if bt_bringup and not radio_probe:
+        sys.exit("pixel-9: --bt-bringup requires --radio-probe")
+    if bt_bringup and (radio_report or report_const is not None or wifi_bringup):
+        sys.exit("pixel-9: --bt-bringup reports its own outcome; drop the other report options")
+    if bt_field and not bt_bringup:
+        sys.exit("pixel-9: --bt-field requires --bt-bringup")
+    if wifi_bringup and not radio_probe:
+        sys.exit("pixel-9: --wifi-bringup requires --radio-probe")
+    if wifi_bringup and (radio_report or report_const is not None):
+        sys.exit("pixel-9: --wifi-bringup reports its own outcome; drop the other report options")
+    if wifi_field and not wifi_bringup:
+        sys.exit("pixel-9: --wifi-field requires --wifi-bringup")
+    if report_chunk is not None and not (radio_report or report_const is not None or bt_bringup or wifi_bringup):
+        sys.exit("pixel-9: --report-chunk needs something to report")
     if display_probe and (qemu or stage or usb):
         sys.exit("pixel-9: --display-probe is a standalone on-handset probe")
     if touch_probe and (qemu or stage or usb):
@@ -215,6 +233,56 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         flags.append("-DTOKAY_RADIO_USB_ATTACH")
     if radio_no_watchdog_service:
         flags.append("-DTOKAY_RADIO_NO_WATCHDOG_SERVICE")
+    if radio_report or report_const is not None or bt_bringup or wifi_bringup:
+        # The hold is base plus scale times the value, so a coarse scale
+        # absorbs the occasional early return. A chunk is only defined when one
+        # was asked for, because defining it as zero would mask every report
+        # to two bits.
+        flags.append(f"-DTOKAY_REPORT_SCALE={report_scale}")
+        if report_chunk is not None:
+            flags.append(f"-DTOKAY_REPORT_CHUNK={report_chunk}")
+    if bt_bringup:
+        flags += [
+            "-DTOKAY_RADIO_REPORT",
+            "-DTOKAY_REPORT_ADDR=0ul",
+            "-DTOKAY_REPORT_SHIFT=0",
+            "-DTOKAY_REPORT_BITS=1",
+            f"-DTOKAY_REPORT_BASE={report_base}",
+            "-DTOKAY_BT_BRINGUP",
+            f"-DTOKAY_BT_BAUD_RATE={bt_baud_rate}ull",
+            f"-DTOKAY_BT_RTS={1 if bt_rts else 0}",
+        ]
+        if bt_sweep:
+            flags.append("-DTOKAY_BT_SWEEP")
+        if bt_power_cycle:
+            flags.append("-DTOKAY_BT_POWER_CYCLE")
+        if bt_sweep_const is not None:
+            flags.append(f"-DTOKAY_BT_SWEEP_CONST={bt_sweep_const}")
+        if bt_diag:
+            flags.append("-DTOKAY_BT_DIAG")
+        if bt_raw:
+            flags.append("-DTOKAY_BT_RAW")
+        if bt_sweep_pair is not None:
+            flags.append(f"-DTOKAY_BT_SWEEP_PAIR={bt_sweep_pair}")
+        if bt_field:
+            number = {"chip": 1, "version": 2, "address": 3}[bt_field]
+            flags += [f"-DTOKAY_BT_FIELD={number}", f"-DTOKAY_BT_NIBBLE={bt_nibble}"]
+    if wifi_bringup:
+        flags += [
+            "-DTOKAY_RADIO_REPORT",
+            "-DTOKAY_REPORT_ADDR=0ul",
+            "-DTOKAY_REPORT_SHIFT=0",
+            "-DTOKAY_REPORT_BITS=1",
+            f"-DTOKAY_REPORT_BASE={report_base}",
+            "-DTOKAY_WIFI_BRINGUP",
+            f"-DTOKAY_WIFI_STAGE={wifi_stage}",
+        ]
+        if wifi_field:
+            address, shift, bits = wifi_field
+            flags += ["-DTOKAY_WIFI_FIELD",
+                      f"-DTOKAY_WIFI_FIELD_ADDR={address:#x}ul",
+                      f"-DTOKAY_WIFI_FIELD_SHIFT={shift}",
+                      f"-DTOKAY_WIFI_FIELD_BITS={bits}"]
     if display_probe:
         flags.append("-DTOKAY_DISPLAY_PROBE")
     if touch_probe:
@@ -318,6 +386,33 @@ def main():
     p.add_argument("--radio-watchdog", action="store_true", help="with --radio-probe and --fastboot-reset, write the reboot mode and then reset with the watchdog instead of PSCI")
     p.add_argument("--radio-usb-attach", action="store_true", help="with --radio-probe, re-attach the USB gadget the bootloader left configured at the end of the hold, so the Mac sees the phone return immediately")
     p.add_argument("--radio-no-watchdog-service", action="store_true", help="with --radio-probe, hold without reloading the watchdogs: reloading them ended the trial at once on the handset")
+    p.add_argument("--report-scale", type=int, default=1,
+                   help="seconds added per unit of the reported value (default 1); eight absorbs the occasional "
+                        "four-second early return")
+    p.add_argument("--report-chunk", type=int,
+                   help="report bits 2*N and 2*N+1 of the value instead of all of it, so a scale of eight fits "
+                        "under the thirty seconds the watchdog the bootloader leaves armed allows")
+    p.add_argument("--bt-bringup", action="store_true", help="with --radio-probe, power the Bluetooth controller, select UART in its USI block, configure UART18 and speak HCI to it; the outcome is reported through the hold")
+    p.add_argument("--bt-baud-rate", type=int, default=24576000, help="the clock rate behind UART18, from which the divisors are computed (default 24576000)")
+    p.add_argument("--bt-rts", action="store_true", help="assert RTS during the bring-up")
+    p.add_argument("--bt-sweep", action="store_true", help="with --bt-bringup, try twelve candidate clock rates in one trial and report the one that answered HCI Reset")
+    p.add_argument("--bt-sweep-pair", type=int,
+                   help="with --bt-bringup, try the two rates at 2*N and 2*N+1 with both fraction encodings and "
+                        "report which one answered: 0 neither, 1 the first, 2 the second")
+    p.add_argument("--bt-raw", action="store_true",
+                   help="with --bt-bringup, send HCI Reset and report the first byte that comes back: 0 for "
+                        "nothing, 16 plus the byte's low nibble otherwise")
+    p.add_argument("--bt-diag", action="store_true",
+                   help="with --bt-bringup, write the USI and UART18 setup and report which registers read back")
+    p.add_argument("--bt-sweep-const", type=int,
+                   help="with --bt-sweep, run the sweep but report this constant: a calibration trial for the "
+                        "time the sweep itself adds")
+    p.add_argument("--bt-power-cycle", action="store_true", help="with --bt-bringup, power the controller off and on before the exchange, as the sweep does for each attempt")
+    p.add_argument("--bt-field", choices=("chip", "version", "address"), help="with --bt-bringup, report a nibble of this field instead of the outcome code")
+    p.add_argument("--bt-nibble", type=int, default=0, help="which nibble of --bt-field to report (0 is the low nibble of its first byte)")
+    p.add_argument("--wifi-bringup", action="store_true", help="with --radio-probe, power the Wi-Fi endpoint and, from stage 2, try to bring its PCIe link up; the outcome is reported through the hold")
+    p.add_argument("--wifi-stage", type=int, default=1, choices=(1, 2), help="1 powers the endpoint and reads the state back; 2 also enables the link state machine and watches it")
+    p.add_argument("--wifi-field", metavar="ADDR:SHIFT:BITS", help="with --wifi-bringup, report a field of one register read after the power-up instead of the outcome code")
     p.add_argument("--display-probe", action="store_true", help="paint into the bootloader's existing DPP framebuffer")
     p.add_argument("--touch-probe", action="store_true", help="send Synaptics IDENTIFY over SPI20 without reset or clock changes")
     p.add_argument("--handoff-only", action="store_true", help="with --touch-probe, check GIC/timer handoff state instead of SPI")
@@ -343,6 +438,13 @@ def main():
             sys.exit("pixel-9: --radio-report takes ADDR:SHIFT:BITS, for example 0x155d0004:2:2")
         if not 1 <= report[2] <= 32 or not 0 <= report[1] < 32:
             sys.exit("pixel-9: --radio-report needs 1..32 bits and a shift below 32")
+    wifi_field = None
+    if args.wifi_field:
+        try:
+            address, shift, bits = args.wifi_field.split(":")
+            wifi_field = (int(address, 16), int(shift), int(bits))
+        except ValueError:
+            sys.exit("pixel-9: --wifi-field takes ADDR:SHIFT:BITS, for example 0x15463ec8:0:4")
     build(args.out.resolve(), args.hold_sec, args.qemu, args.stop_after, args.entry_hold,
           args.stage, args.kernel, args.root, args.initfs, args.console,
           args.fastboot_reset, args.fastboot_log, args.usb, args.display_probe, args.touch_probe, args.handoff_only,
@@ -351,7 +453,11 @@ def main():
           args.touch_probe_config_spi, args.touch_probe_reset_gpio,
           args.touch_probe_read_rails, args.touch_probe_enable_rails,
           args.radio_probe, args.radio_probe_pcie, report, args.report_base, args.report_const,
-          args.radio_watchdog, args.radio_usb_attach, args.radio_no_watchdog_service)
+          args.radio_watchdog, args.radio_usb_attach, args.radio_no_watchdog_service,
+          args.report_scale, args.report_chunk,
+          args.bt_bringup, args.bt_baud_rate, args.bt_rts, args.bt_field, args.bt_nibble, args.bt_sweep,
+          args.bt_power_cycle, args.bt_sweep_const, args.bt_diag, args.bt_sweep_pair, args.bt_raw,
+          args.wifi_bringup, args.wifi_stage, wifi_field)
 
 
 if __name__ == "__main__":

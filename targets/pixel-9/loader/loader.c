@@ -113,6 +113,12 @@ static void out_kv2(const char *k, u64 a, const char *k2, u64 b) {
 #ifdef TOKAY_RADIO_PROBE
 #include "radio_probe.c"
 #endif
+#ifdef TOKAY_BT_BRINGUP
+#include "bt_probe.c"
+#endif
+#ifdef TOKAY_WIFI_BRINGUP
+#include "wifi_probe.c"
+#endif
 
 void loader_fault(u64 el, u64 esr, u64 elr, u64 far) {
     static int faulted;
@@ -526,10 +532,58 @@ void loader_main(u64 image, u64 image_end) {
 #ifdef TOKAY_RADIO_PROBE
     display_stage(0x7b4bc4);
 #ifdef TOKAY_RADIO_REPORT
+    // The report function's own running time is subtracted from the hold, so
+    // every image has the same measured length: a sweep of twelve rates takes
+    // seconds, and without this its trial read several units long.
+    u64 report_state[10];
+    read_cpu_state(report_state);
+    u64 report_hz = report_state[3] ? report_state[3] : 24576000ul;
+    u64 report_started = read_counter();
+#if defined(TOKAY_BT_BRINGUP)
+    // The Bluetooth bring-up's outcome code, or a nibble of a field it read,
+    // reported through the same length of hold.
+#ifdef TOKAY_BT_RAW
+    int radio_report = tokay_bt_raw();
+#elif defined(TOKAY_BT_DIAG)
+    int radio_report = tokay_bt_diag();
+#elif defined(TOKAY_BT_SWEEP_PAIR)
+    int radio_report = tokay_bt_sweep_pair();
+#elif defined(TOKAY_BT_SWEEP)
+    int radio_report = tokay_bt_sweep();
+#elif defined(TOKAY_BT_FIELD)
+    int radio_report = tokay_bt_field();
+#else
+    int radio_report = tokay_bt_bringup();
+#endif
+#elif defined(TOKAY_WIFI_BRINGUP)
+    // The same for the Wi-Fi endpoint's power-up and link.
+#ifdef TOKAY_WIFI_FIELD
+    int radio_report = tokay_wifi_field();
+#else
+    int radio_report = tokay_wifi_bringup();
+#endif
+#else
     // A single register, reported through the length of the hold.
     int radio_report = tokay_radio_report();
-    u32 radio_hold = (u32)TOKAY_REPORT_BASE + (radio_report > 0 ? (u32)radio_report : 0u);
-    out_str("report: holding "); out_dec(radio_hold); out_str(" s for value ");
+#endif
+#ifndef TOKAY_REPORT_SCALE
+#define TOKAY_REPORT_SCALE 1
+#endif
+#ifdef TOKAY_REPORT_CHUNK
+    // Two bits of the value per trial. A scale of eight absorbs the occasional
+    // four-second early return, and the hold then has to stay under the thirty
+    // seconds the watchdog the bootloader leaves armed allows.
+    if (radio_report > 0) radio_report = (radio_report >> (2 * TOKAY_REPORT_CHUNK)) & 3;
+#endif
+    // The value is scaled so that a coarse trial absorbs the occasional short
+    // return: a four-second early trial is under one unit at scale eight.
+    u64 report_ticks = (u64)(TOKAY_REPORT_BASE +
+                             (radio_report > 0 ? TOKAY_REPORT_SCALE * radio_report : 0)) * report_hz;
+    u64 report_elapsed = read_counter() - report_started;
+    u32 radio_hold = (u32)((report_ticks > report_elapsed + report_hz) ?
+                           (report_ticks - report_elapsed) / report_hz : 1);
+    out_str("report: ran "); out_dec(report_elapsed / report_hz);
+    out_str(" s, holding "); out_dec(radio_hold); out_str(" s for value ");
     out_dec(radio_report < 0 ? 0 : (u64)radio_report); out_char('\n');
     out_str("\n=== end ===\n");
     flush_logs();

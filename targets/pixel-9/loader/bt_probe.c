@@ -97,6 +97,15 @@ static const uint64_t bt_sweep_rates[] = {
     100000000ull, 156250000ull, 200000000ull, 250000000ull, 300000000ull, 400000000ull,
 };
 #define BT_SWEEP_COUNT (sizeof bt_sweep_rates / sizeof bt_sweep_rates[0])
+// The fractional register is a plain four-bit value on the parts with a
+// fracval register and a sixteen-bit pattern on the parts with a divslot
+// register. Which one this UART has is not established, so the sweep tries
+// both: attempt 2*rate + 0 is the plain value, 2*rate + 1 the table.
+static const uint16_t bt_udivslot_table[16] = {
+    0x0000, 0x0080, 0x0808, 0x0888, 0x2222, 0x4924, 0x4a52, 0x54aa,
+    0x5555, 0xd555, 0xd5d5, 0xddd5, 0xdddd, 0xdfdd, 0xdfdf, 0xffdf,
+};
+#define BT_SWEEP_ATTEMPTS (2 * BT_SWEEP_COUNT)
 
 static uint64_t bt_hz = 24576000ul;
 static int bt_saw_bytes; // any byte at all arrived from the controller
@@ -165,15 +174,13 @@ static int bt_power_on(void) {
     return 1;
 }
 
-#ifdef TOKAY_BT_SWEEP
 // nitrous's power-off order: DEV_WAKE low, REG_ON low, a DBO pulse, 10 to 20 ms.
-static int bt_power_off(void) {
+__attribute__((unused)) static int bt_power_off(void) {
     if (!bt_pin_output(BT_DEV_WAKE, 0, 0) || !bt_pin_output(BT_REG_ON, 0, 0)) return 0;
     if (!bt_dbo_pulse()) return 0;
     bt_delay_us(20000);
     return 1;
 }
-#endif
 
 static int bt_uart_put(uint8_t byte) {
     for (uint32_t spin = 0; spin < 100000u; spin++) {
@@ -202,9 +209,8 @@ static int bt_uart_get(uint8_t *byte, uint64_t timeout_us) {
     return 0;
 }
 
-#ifdef TOKAY_BT_SWEEP
 // Discard whatever a wrong-baud attempt left in the receive FIFO.
-static void bt_uart_flush(void) {
+__attribute__((unused)) static void bt_uart_flush(void) {
     for (unsigned i = 0; i < 256; i++) {
         uint32_t status = 0;
         if (bt_read(BT_UART + BT_UFSTAT, &status) || !(status & BT_UFSTAT_RX_MASK)) return;
@@ -212,7 +218,6 @@ static void bt_uart_flush(void) {
         if (bt_read(BT_UART + BT_URXH, &word)) return;
     }
 }
-#endif
 
 static int bt_hci_command(uint16_t opcode, const uint8_t *params, uint8_t plen) {
     if (!bt_uart_put(0x01)) return 0;               // H4 command packet
@@ -275,10 +280,10 @@ static int bt_hci_call(uint16_t opcode, uint8_t *params, uint8_t max, uint8_t *l
 // The Exynos UART's divisors for a clock rate and a baud rate: the driver
 // divides rate by baud, puts the sixteenths in UBRDIV (less one) and the
 // remainder in UFRACVAL.
-static void bt_uart_divisors(uint64_t rate, uint32_t *ubrdiv, uint32_t *fracval) {
+static void bt_uart_divisors(uint64_t rate, uint32_t *ubrdiv, uint32_t *fracval, int table) {
     uint64_t div = rate / BT_BAUD;
     *ubrdiv = (uint32_t)(div / 16) - 1u;
-    *fracval = (uint32_t)(div & 15u);
+    *fracval = table ? bt_udivslot_table[div & 15u] : (uint32_t)(div & 15u);
 }
 
 // Select UART in the USI block and take it out of reset, in the driver's order:
@@ -322,18 +327,20 @@ static int bt_uart_pins(void) {
 // 8 data bits, one stop bit, no parity; transmit and receive in polling
 // mode; the FIFOs on; RTS only when asked for, since a controller that never
 // asserts CTS would block the first command.
-static int bt_uart_configure(uint64_t rate) {
+static int bt_uart_configure(uint64_t rate, int table) {
     uint32_t ubrdiv = 0, fracval = 0;
-    bt_uart_divisors(rate, &ubrdiv, &fracval);
+    bt_uart_divisors(rate, &ubrdiv, &fracval, table);
     out_str("bt: uart18 rate "); out_dec(rate);
     out_str(" ubrdiv "); out_dec(ubrdiv);
     out_str(" fracval "); out_dec(fracval); out_char('\n');
-    if (bt_write(BT_UART + BT_ULCON, 0x3u)) return 0;
-    if (bt_write(BT_UART + BT_UCON, (1u << 2) | (1u << 0))) return 0;
-    if (bt_write(BT_UART + BT_UFCON, 0x1u)) return 0;
-    if (bt_write(BT_UART + BT_UMCON, TOKAY_BT_RTS ? 0x1u : 0x0u)) return 0;
+    // The driver writes the divisors before UCON, so they take effect when the
+    // line is enabled.
     if (bt_write(BT_UART + BT_UBRDIV, ubrdiv)) return 0;
     if (bt_write(BT_UART + BT_UFRACVAL, fracval)) return 0;
+    if (bt_write(BT_UART + BT_ULCON, 0x3u)) return 0;
+    if (bt_write(BT_UART + BT_UFCON, 0x1u)) return 0;
+    if (bt_write(BT_UART + BT_UMCON, TOKAY_BT_RTS ? 0x1u : 0x0u)) return 0;
+    if (bt_write(BT_UART + BT_UCON, (1u << 2) | (1u << 0))) return 0;
     return 1;
 }
 
@@ -357,10 +364,24 @@ int tokay_bt_bringup(void) {
     out_str("bt: Broadcom controller on UART18, rate ");
     out_dec(TOKAY_BT_BAUD_RATE); out_str(" rts "); out_dec(TOKAY_BT_RTS); out_char('\n');
     if (!bt_bus_setup()) return 0;
+#ifdef TOKAY_BT_POWER_CYCLE
+    // The sweep power-cycles before every attempt, and its winning attempt had
+    // one in front of it; a single power-on after the bootloader left REG_ON
+    // floating did not answer.
+    if (!bt_power_off()) return 0;
+#endif
     if (!bt_power_on()) return 0;
     out_str("bt: powered; host wake is ");
     out_dec(bt_pin_level(BT_HOST_WAKE, BT_HOST_WAKE_PIN)); out_char('\n');
-    if (!bt_uart_configure(TOKAY_BT_BAUD_RATE)) { out_str("bt: UART18 setup failed\n"); return 0; }
+    bt_delay_us(100000); // the controller needs to boot before the first command
+    if (!bt_uart_configure(TOKAY_BT_BAUD_RATE, 0)) { out_str("bt: UART18 setup failed\n"); return 0; }
+    // Whatever the controller emitted while it powered up is not the reply to
+    // the first command: the sweep drains it for every attempt, and without
+    // that the bring-up read it as the answer and reported no reply.
+    bt_uart_flush();
+    uint8_t discard;
+    while (bt_uart_get(&discard, 50000u)) { }
+    bt_saw_bytes = 0;
     bt_delay_us(1000);
 
     uint8_t params[16];
@@ -404,6 +425,98 @@ int tokay_bt_bringup(void) {
     return 5;
 }
 
+#ifdef TOKAY_BT_DIAG
+// Which parts of the path take a write. The clock behind UART18 and its gates
+// are not in the published tables, so a sweep that finds no rate cannot say
+// whether the rate is wrong or the block has no clock at all. This reads each
+// register back after writing it and returns one bit per item:
+//   bit 0  the USI sysreg word holds the UART protocol
+//   bit 1  the USI block's reset bit is clear
+//   bit 2  the USI block's clock request is set
+//   bit 3  UART18 ULCON reads back as written
+//   bit 4  UART18 UCON reads back as written
+//   bit 5  UART18 UBRDIV reads back as written
+//   bit 6  UART18 UFRACVAL reads back as written
+//   bit 7  the four UART pins are muxed to function 2
+int tokay_bt_diag(void) {
+    uint32_t ubrdiv = 0, fracval = 0, word = 0;
+    unsigned bits = 0;
+    bt_ticks();
+    bt_uart_divisors(TOKAY_BT_BAUD_RATE, &ubrdiv, &fracval, 0);
+    if (!bt_usi_enable() || !bt_uart_pins() || !bt_uart_configure(TOKAY_BT_BAUD_RATE, 0)) {
+        out_str("bt: diagnostic setup failed\n");
+        return 0;
+    }
+    if (!bt_read(BT_USI_SYSREG, &word) && (word & BT_USI_SW_CONF_MASK) == BT_USI_SW_CONF_UART) bits |= 1u << 0;
+    if (!bt_read(BT_USI_CON, &word) && !(word & BT_USI_CON_RESET)) bits |= 1u << 1;
+    if (!bt_read(BT_USI_OPTION, &word) && (word & BT_USI_OPTION_CLKREQ_ON)) bits |= 1u << 2;
+    if (!bt_read(BT_UART + BT_ULCON, &word) && word == 0x3u) bits |= 1u << 3;
+    if (!bt_read(BT_UART + BT_UCON, &word) && word == 0x5u) bits |= 1u << 4;
+    if (!bt_read(BT_UART + BT_UBRDIV, &word) && word == ubrdiv) bits |= 1u << 5;
+    if (!bt_read(BT_UART + BT_UFRACVAL, &word) && word == fracval) bits |= 1u << 6;
+    if (!bt_read(BT_UART_PINS, &word) && (word & 0xffffu) == 0x2222u) bits |= 1u << 7;
+    out_str("bt: diagnostic bits "); out_hex(bits); out_char('\n');
+    return (int)bits;
+}
+#endif
+
+#ifdef TOKAY_BT_RAW
+// What does the controller actually send? The pair sweep saw a reply that the
+// single-rate bring-up did not, and the two differ only in how long they settle
+// and drain, so this sends HCI Reset and reports the first byte that comes
+// back: 0 when nothing arrives, and 16 plus the byte's low nibble otherwise,
+// which tells an H4 event (0x04) from an echo of the command (0x01) or noise.
+int tokay_bt_raw(void) {
+    uint8_t first = 0, discard;
+    bt_ticks();
+    if (!bt_bus_setup()) return 0;
+    if (!bt_power_off() || !bt_power_on()) return 0;
+    bt_delay_us(30000);
+    if (!bt_uart_configure(TOKAY_BT_BAUD_RATE, 0)) return 0;
+    bt_uart_flush();
+    while (bt_uart_get(&discard, 10000u)) { }
+    bt_saw_bytes = 0;
+    bt_delay_us(1000);
+    if (!bt_hci_command(HCI_OP_RESET, 0, 0)) return 0;
+    int got = bt_uart_get(&first, 200000u);
+    out_str("bt: raw first byte "); out_dec(got ? (uint64_t)first : 999); out_char('\n');
+    while (bt_uart_get(&discard, 20000u)) { }
+    return got ? 16 + (int)(first & 0xfu) : 0;
+}
+#endif
+
+#ifdef TOKAY_BT_SWEEP_PAIR
+// Two rates per trial, both fraction encodings each, so a trial's own running
+// time stays inside a one-second base and the hold is not clamped. Reports 1
+// for the first rate, 2 for the second and 0 when neither answered.
+int tokay_bt_sweep_pair(void) {
+    bt_ticks();
+    if (!bt_bus_setup()) return 0;
+    for (unsigned k = 0; k < 4; k++) {
+        unsigned rate_index = 2 * TOKAY_BT_SWEEP_PAIR + (k / 2), table = k & 1;
+        if (rate_index >= BT_SWEEP_COUNT) break;
+        if (!bt_power_off() || !bt_power_on()) return 0;
+        bt_delay_us(30000);
+        if (!bt_uart_configure(bt_sweep_rates[rate_index], table)) return 0;
+        bt_uart_flush();
+        uint8_t discard;
+        while (bt_uart_get(&discard, 10000u)) { }
+        bt_saw_bytes = 0;
+        bt_delay_us(1000);
+        int status = bt_hci_reset(150000u);
+        out_str("bt: pair "); out_dec(TOKAY_BT_SWEEP_PAIR);
+        out_str(" rate "); out_dec(bt_sweep_rates[rate_index]);
+        out_str(" table "); out_dec(table);
+        out_str(" reset status "); out_dec(status < 0 ? 999 : (uint64_t)status);
+        out_str(" bytes "); out_dec(bt_saw_bytes ? 1 : 0); out_char('\n');
+        while (bt_uart_get(&discard, 10000u)) { }
+        if (status == 0) return (int)(k / 2) + 1;
+    }
+    out_str("bt: neither rate of the pair answered\n");
+    return 0;
+}
+#endif
+
 #ifdef TOKAY_BT_SWEEP
 // Try each candidate clock rate, power-cycling the controller between
 // attempts, and report the one that answered Reset as its position in the
@@ -412,22 +525,39 @@ int tokay_bt_sweep(void) {
     bt_ticks();
     out_str("bt: sweeping "); out_dec(BT_SWEEP_COUNT); out_str(" clock rates\n");
     if (!bt_bus_setup()) return 0;
-    for (unsigned i = 0; i < BT_SWEEP_COUNT; i++) {
-        bt_saw_bytes = 0;
+    for (unsigned i = 0; i < BT_SWEEP_ATTEMPTS; i++) {
+        unsigned rate_index = i / 2, table = i & 1;
         if (!bt_power_off() || !bt_power_on()) return 0;
-        if (!bt_uart_configure(bt_sweep_rates[i])) return 0;
+        // Let the controller boot before the first command, and drain whatever
+        // an earlier attempt left, so a late reply is not credited to this one.
+        bt_delay_us(50000);
+        if (!bt_uart_configure(bt_sweep_rates[rate_index], table)) return 0;
         bt_uart_flush();
+        uint8_t discard;
+        while (bt_uart_get(&discard, 30000u)) { }
+        bt_saw_bytes = 0;
         bt_delay_us(1000);
         int status = bt_hci_reset(200000u);
-        out_str("bt: rate "); out_dec(bt_sweep_rates[i]);
+        out_str("bt: attempt "); out_dec(i + 1);
+        out_str(" rate "); out_dec(bt_sweep_rates[rate_index]);
+        out_str(" table "); out_dec(table);
         out_str(" reset status "); out_dec(status < 0 ? 999 : (uint64_t)status);
         out_str(" bytes "); out_dec(bt_saw_bytes ? 1 : 0); out_char('\n');
+        while (bt_uart_get(&discard, 30000u)) { }
         if (status == 0) {
-            out_str("bt: the controller answered at rate index "); out_dec(i + 1); out_char('\n');
+            out_str("bt: the controller answered at attempt "); out_dec(i + 1); out_char('\n');
+#ifdef TOKAY_BT_SWEEP_CONST
+            // A calibration build: the sweep runs, so the trial takes as long,
+            // but the value is known.
+            return TOKAY_BT_SWEEP_CONST;
+#endif
             return (int)(i + 1);
         }
     }
     out_str("bt: no rate answered\n");
+#ifdef TOKAY_BT_SWEEP_CONST
+    return TOKAY_BT_SWEEP_CONST;
+#endif
     return 0;
 }
 #endif

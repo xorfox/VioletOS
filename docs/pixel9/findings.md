@@ -179,6 +179,43 @@ phone stays off the bus. What the handset showed:
   DMA, left the phone off the bus until after the reset, like the earlier
   `--usb` attempts.
 
+## December 29, 2026: what the radios do on the handset
+
+Measured through the length of the trial (see above), one register field at a
+time. The channel was checked first against a register whose value is known:
+the GIC distributor's implementer nibble read back `0xb`, so a non-zero value
+does reach the Mac and a zero is a real zero.
+
+- **Every radio register reads 0 at handoff.** UART18's `UCON` bits 3:0, the
+  USI18 protocol word, the Bluetooth `REG_ON` and `DEV_WAKE` pin functions, the
+  Wi-Fi `WLAN_EN` and `PERST` pin functions, the PCIe channel 1 PMU control, the
+  sysreg's link and PCS lane bits and the first nibble of the S2MPU in front of
+  the Wi-Fi port. The bootloader leaves both radios off, as its log suggested.
+- **UART18's path is alive.** A diagnostic that writes the USI protocol word
+  (UART), clears the USI block's reset, asks for its clock, configures the UART
+  and muxes `gpa3-0..3` to function 2 reported every one of its eight bits set:
+  all of it reads back as written.
+- **The Bluetooth controller does not answer yet.** nitrous's power sequence
+  (REG_ON low, a DBO pulse, 30 ms, REG_ON high, a second pulse, DEV_WAKE high)
+  followed by HCI Reset produced no bytes at all: a raw read of the first byte
+  came back empty, and twelve clock rates with both fraction encodings, each
+  power-cycled, produced nothing. What is left to try is the controller's rails
+  and its 32 kHz clock, the pin the chip's enable really is, and the UART's
+  clock gates, none of which are in the published tables.
+- **The Wi-Fi endpoint powers up.** WLAN_EN, PERST, the PMU's PHY isolation bit
+  (through the secure monitor, with an MMIO fallback), the sysreg's link 1 and
+  PCS lane 0, the shareable window and the S2MPU's per-VID protection all took
+  their writes and read back. Enabling the link state machine is where it stops:
+  the root complex's own registers fault, which is what an unclocked block does,
+  and Google's `exynos_pcie_rc_establish_link` does much more before it gets
+  there (a PHY reset, calibration and equalisation).
+- **Two traps in reading a trial.** A report whose own running time exceeds its
+  hold budget clamps to a one-second hold, so every value reads the same; and a
+  trial that comes back as Android is about thirty seconds longer than one that
+  comes back to Fastboot. Both produced confident wrong readings before they
+  were understood, so a value is only trustworthy from a Fastboot return whose
+  hold was not clamped.
+
 ## What remains outside this milestone
 
 - Secondary CPU startup is not implemented; the Pixel image runs on one core. Storage, Wi-Fi, cellular, audio, camera, fingerprint, power management and USB diagnostics remain drivers to port, not claims of a complete daily-phone feature set.
