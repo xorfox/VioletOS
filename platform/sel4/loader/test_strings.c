@@ -2,6 +2,16 @@
 // at every alignment, overlapping both ways and not at all.
 #include <stdio.h>
 #include <string.h>
+// A fortified <string.h> defines some of these as macros; redefining one is an error.
+#undef memcpy
+#undef memset
+#undef memcmp
+#undef memchr
+#undef memmove
+#undef strlen
+#undef strnlen
+#undef strcmp
+#undef strrchr
 #define memcpy own_memcpy
 #define memset own_memset
 #define memcmp own_memcmp
