@@ -237,11 +237,18 @@ does reach the Mac and a zero is a real zero.
   **DETECT ACT** (and POLL ACTIVE before the clock-request pin was muxed to its
   hardware function), so the root complex is looking for a receiver and the
   endpoint is not answering.
-- **What is left for Wi-Fi** is on the endpoint's side of the link: it does not
-  present a receiver, so either its own power or its reference clock is not
-  there. The clock-request pin (`gph3-1`, function 2 in the stock tree's
-  `pcie1_clkreq` group) is now muxed; the endpoint's rails and its own boot are
-  the next things to check.
+- **The Wi-Fi link is up.** Two steps the driver's power-on does before
+  `establish_link` were missing: a word in the SOC block (`0x13130000 + 0x4000
+  = 0x15`) and `exynos_pcie_rc_phy_all_pwrdn_clear`, which gates the external
+  PLL and clears the PHY's power-down bits (`PHY + 0x000c`, `+0x0928`,
+  `+0x0580`, `+0x0208`, `+0x1044`, `+0x1048`, `+0x104c`, `+0x1050`, `+0x185c`).
+  The endpoint's pinctrl state matters too: the stock tree asks for a strong
+  drive on PERST and the clock request and a pull on the clock request, and with
+  only the functions set the link stopped in DETECT ACT. **With all of it, the
+  link state machine reaches L0 (state `0x11`) — the PCIe link to the Broadcom
+  endpoint is up, in two consecutive trials.** What is left is the endpoint's own
+  configuration space: the root complex's ATU and BAR programming, which is what
+  `dw_pcie_setup_rc` does after the link is up.
 - **Two traps in reading a trial.** A report whose own running time exceeds its
   hold budget clamps to a one-second hold, so every value reads the same; and a
   trial that comes back as Android is about thirty seconds longer than one that

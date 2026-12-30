@@ -77,6 +77,31 @@ static int wifi_clkreq_function(void) {
     return !probe_write32(WIFI_PIN_BANK, con);
 }
 
+// The stock tree's pinctrl state for a gph3 pin: a function, a pull and a drive
+// strength, four bits each. The probe set only the function, and the tree asks
+// for a strong drive on PERST and the clock request and a pull on the clock
+// request - a pin the endpoint cannot see is a link that never leaves DETECT.
+#define WIFI_PIN_DRV 0x0c
+static int wifi_pin_setup(unsigned pin, uint32_t function, uint32_t pull, uint32_t drive) {
+    uint32_t con = 0, pud = 0, drv = 0;
+    if (probe_read32(WIFI_PIN_BANK, &con) || probe_read32(WIFI_PIN_BANK + 8, &pud) ||
+        probe_read32(WIFI_PIN_BANK + WIFI_PIN_DRV, &drv)) return 0;
+    con = (con & ~(0xfu << (4 * pin))) | (function << (4 * pin));
+    pud = (pud & ~(0xfu << (4 * pin))) | (pull << (4 * pin));
+    drv = (drv & ~(0xfu << (4 * pin))) | (drive << (4 * pin));
+    return !probe_write32(WIFI_PIN_BANK, con) && !probe_write32(WIFI_PIN_BANK + 8, pud) &&
+           !probe_write32(WIFI_PIN_BANK + WIFI_PIN_DRV, drv);
+}
+
+// The five groups the stock pcie node selects, in its order.
+static int wifi_pinctrl(void) {
+    int ok = wifi_pin_setup(WIFI_CLKREQ_PIN, 0x2u, 0x3u, 0x3u);   // pcie1_clkreq
+    ok &= wifi_pin_setup(WIFI_PERST_PIN, 0x1u, 0x0u, 0x3u);      // pcie1_perst
+    ok &= wifi_pin_setup(WIFI_REG_ON_PIN, 0x1u, 0x0u, 0x0u);     // cfg_wlanen
+    ok &= wifi_pin_setup(WIFI_DEV_WAKE_PIN, 0x0u, 0x1u, 0x0u);   // wlan_dev_wake
+    return ok;
+}
+
 static int wifi_pin_input(unsigned pin) {
     uint32_t con = 0;
     if (probe_read32(WIFI_PIN_BANK, &con)) return 0;
@@ -147,13 +172,17 @@ int tokay_wifi_bringup(void) {
 
     // Power: WLAN_EN high for 10 ms, as bcmdhd does, then PERST high for the
     // 15 ms the stock tree's perst-delay-us asks for.
-    if (!wifi_pin_output(WIFI_REG_ON_PIN, 0) || !wifi_pin_input(WIFI_DEV_WAKE_PIN) ||
+    if (!wifi_pinctrl() ||
+        !wifi_pin_output(WIFI_REG_ON_PIN, 0) || !wifi_pin_input(WIFI_DEV_WAKE_PIN) ||
         !wifi_pin_output(WIFI_PERST_PIN, 0) || !wifi_clkreq_function()) {
         out_str("wifi: pin setup failed\n");
         return 0;
     }
     if (!wifi_pin_output(WIFI_REG_ON_PIN, 1)) { out_str("wifi: WLAN_EN failed\n"); return 0; }
-    wifi_delay_us(10000);
+#ifndef TOKAY_WIFI_REGON_DELAY_US
+#define TOKAY_WIFI_REGON_DELAY_US 10000
+#endif
+    wifi_delay_us(TOKAY_WIFI_REGON_DELAY_US);
     if (!wifi_pin_output(WIFI_PERST_PIN, 1)) { out_str("wifi: PERST failed\n"); return 0; }
     wifi_delay_us(15000);
 
@@ -236,6 +265,31 @@ int tokay_wifi_bringup(void) {
         steps++;                                                                           \
         if (TOKAY_WIFI_STOP_AFTER && steps >= TOKAY_WIFI_STOP_AFTER) return (int)steps;    \
     } while (0)
+
+    // The two steps the driver's power-on does before establish_link: a word in
+    // the SOC block, and clearing the PHY's power-down bits. Without the second
+    // the endpoint never presents a receiver and the link stops in DETECT.
+    WIFI_WRITE(RADIO_PCIE1_SOC + 0x4000, 0x15u);
+    {
+        uint32_t udbg = 0;
+        if (probe_read32(RADIO_PCIE1_UDBG + 0xc700, &udbg) ||
+            probe_write32(RADIO_PCIE1_UDBG + 0xc700, udbg | 0x1u)) {
+            out_str("wifi: external PLL gating failed\n");
+            return 0;
+        }
+        wifi_delay_us(100);
+        WIFI_WRITE(RADIO_PCIE1_PHY + 0x000c, 0x00u);
+        WIFI_WRITE(RADIO_PCIE1_PHY + 0x0928, 0x55u);
+        WIFI_WRITE(RADIO_PCIE1_PHY + 0x0580, 0x02u);
+        WIFI_WRITE(RADIO_PCIE1_PHY + 0x0208, 0x00u);
+        WIFI_WRITE(RADIO_PCIE1_PHY + 0x1044, 0x00u);
+        WIFI_WRITE(RADIO_PCIE1_PHY + 0x1048, 0x00u);
+        WIFI_WRITE(RADIO_PCIE1_PHY + 0x104c, 0x00u);
+        WIFI_WRITE(RADIO_PCIE1_PHY + 0x1050, 0x00u);
+        WIFI_WRITE(RADIO_PCIE1_PHY + 0x185c, 0x00u);
+        wifi_delay_us(10);
+        steps += 10;   // the reads above are not counted by the macro
+    }
 
     // The channel's PMU word: establish_link sets bit 10 before the PHY reset.
     {
