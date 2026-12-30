@@ -556,6 +556,20 @@ does reach the Mac and a zero is a real zero.
   a power hold to come back. `stty`, a single `pinmux-pins` and the coprocessor's
   sysfs attributes stay safe to read.
 
+- **The download path was tried end to end, and the chip is silent before it
+  starts.** A patch-first trial - power on, `0xfc18` to 4 Mbit/s, `0xfe72`, the
+  minidriver, the 3,174 records - reports 8, which is the fast-download command
+  answering nothing, so the chip does not hear the host even at the speed the
+  stock configuration asks for. The download needs a clock that can carry 4
+  Mbit/s: at the 40 MHz of the trials that answered, `UBRDIV` would be -1, so the
+  trial runs at the handoff's own 200 MHz with the divider forced to 1.
+- **The four UART18 pins read the same before and after the power sequence.**
+  `--bt-line` reads them as GPIO inputs at handoff and again after a power-off
+  and power-on: both nibbles are `0x3` (pins 0 and 1 high), so nothing the probe
+  powers changes what drives those lines. That is the same reading with the
+  coprocessor's power domain cleared, and it is what a pair of pull-ups looks
+  like as much as an idle UART.
+
 ## What remains outside this milestone
 
 - Secondary CPU startup is not implemented; the Pixel image runs on one core. Storage, Wi-Fi, cellular, audio, camera, fingerprint, power management and USB diagnostics remain drivers to port, not claims of a complete daily-phone feature set.

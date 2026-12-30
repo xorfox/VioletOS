@@ -208,9 +208,14 @@ static void test_power_sequence_and_reset_bytes(void) {
     CHECK(((reg(BT_DBO + 4) >> BT_DBO_PIN) & 1) == 0);
 #endif
     // The host-wake line is the stock tree's external interrupt (function 0xf),
-    // not a plain GPIO input.
+    // not a plain GPIO input - unless the probe is asked for the pin state it
+    // had in the trials that answered.
+#ifdef TOKAY_BT_OLD_PINS
+    CHECK(((reg(BT_HOST_WAKE) >> 24) & 0xf) == 0x0);
+#else
     CHECK(((reg(BT_HOST_WAKE) >> 24) & 0xf) == 0xf);
     CHECK(((reg(BT_HOST_WAKE + 8) >> 24) & 0xf) == 0x1);
+#endif
     // The USI block is switched to UART, taken out of reset and asked for a
     // continuous clock.
     CHECK((reg(BT_USI_SYSREG) & BT_USI_SW_CONF_MASK) == BT_USI_SW_CONF_UART);
@@ -408,7 +413,7 @@ static void patch_replies(int with_launch, int with_fast_download) {
     if (with_launch) reply(0xfc4e, 0, 0, 0);         // Launch RAM
 }
 
-static void test_patch(void) {
+__attribute__((unused)) static void test_patch(void) {
     reset_device();
     CHECK(tokay_bt_bringup() == 0);                  // nothing answers at all
     CHECK(has("bt: bytes on the wire 0"));
@@ -446,6 +451,24 @@ static void test_patch(void) {
 }
 #endif
 
+#if defined(TOKAY_BT_PATCH) && defined(TOKAY_BT_PATCH_FIRST)
+// The download goes first: a chip left in its boot ROM answers the download
+// commands and nothing else, so nothing is asked of it beforehand.
+static void test_patch_first(void) {
+    reset_device();
+    CHECK(tokay_bt_bringup() == 8);                  // the fast-download command answered nothing
+    CHECK(has("bt: fast download command failed"));
+
+    reset_device();
+    patch_replies(1, 1);
+    reply(HCI_OP_READ_BD_ADDR, 0, (const uint8_t[]){0x11, 0x22, 0x33, 0x44, 0x55, 0x66}, 6);
+    CHECK(tokay_bt_bringup() == 5);                  // patched, and the address answered
+    CHECK(has("bt: sent 3 patch records"));
+    CHECK(has("bt: after the patch, HCI Reset status 0"));
+    CHECK(has("bt: address 0x11 0x22 0x33 0x44 0x55 0x66"));
+}
+#endif
+
 int main(void) {
 #if !defined(TOKAY_BT_PATCH) && !defined(TOKAY_BT_NO_POWER_CYCLE)
     test_power_sequence_and_reset_bytes();
@@ -469,8 +492,11 @@ int main(void) {
 #ifdef TOKAY_BT_FIELD
     test_field();
 #endif
-#ifdef TOKAY_BT_PATCH
+#if defined(TOKAY_BT_PATCH) && !defined(TOKAY_BT_PATCH_FIRST)
     test_patch();
+#endif
+#if defined(TOKAY_BT_PATCH) && defined(TOKAY_BT_PATCH_FIRST)
+    test_patch_first();
 #endif
     if (failures) {
         printf("%d bluetooth bring-up check(s) failed\n", failures);

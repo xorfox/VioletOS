@@ -102,14 +102,15 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           report_scale=1, report_chunk=None,
           bt_bringup=False, bt_baud_rate=24576000, bt_rts=False, bt_field=None, bt_nibble=0, bt_sweep=False,
           bt_power_cycle=False, bt_sweep_const=None, bt_diag=False, bt_sweep_pair=None, bt_raw=False,
-          bt_clocks=False, bt_patch=None, bt_patch_baud=2000000, bt_init_baud=115200,
+          bt_clocks=False, bt_patch=None, bt_patch_baud=4000000, bt_init_baud=115200,
           bt_baud_sweep=False, bt_divider=None, bt_no_power_cycle=False, bt_power_sweep=False,
           bt_sweep_minidriver=False, bt_line=False, bt_pulse_sweep=False, bt_dbo_old=False, bt_afc=False,
+          bt_old_pins=False,
           bt_resets=4, bt_attempts=3, bt_attempt_gap_us=0, bt_deep_off=False, bt_strap_sweep=False, bt_aoc_off=False,
           wifi_bringup=False, wifi_stage=1, wifi_field=None,
           wifi_clocks=False, wifi_force_clocks=False, wifi_rc=False, wifi_stop_after=0,
           wifi_link_once=False, wifi_link_delay_us=50000, wifi_perst_delay_us=15000,
-          wifi_regon_delay_us=10000, wifi_endpoint_byte=None):
+          wifi_regon_delay_us=10000, wifi_endpoint_byte=None, bt_patch_first=False):
     out.mkdir(parents=True, exist_ok=True)
     if usb and (qemu or stage):
         sys.exit("pixel-9: --usb currently supports only the on-handset probe")
@@ -132,6 +133,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
     # --report-const stays allowed with a bring-up: the loader runs the whole
     # path and then reports the constant, which is how a trial's own running
     # time and the Mac's timing are calibrated.
+    if bt_patch_first and not bt_patch:
+        sys.exit("pixel-9: --bt-patch-first needs --bt-patch: there is nothing to download")
     if bt_field and not bt_bringup:
         sys.exit("pixel-9: --bt-field requires --bt-bringup")
     if wifi_bringup and not radio_probe:
@@ -298,6 +301,10 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
             flags.append("-DTOKAY_BT_PULSE_SWEEP")
         if bt_dbo_old:
             flags.append("-DTOKAY_BT_DBO_OLD")
+        if bt_patch_first:
+            flags.append("-DTOKAY_BT_PATCH_FIRST")
+        if bt_old_pins:
+            flags.append("-DTOKAY_BT_OLD_PINS")
         if bt_afc:
             flags.append("-DTOKAY_BT_AFC")
         if bt_resets != 4:
@@ -527,9 +534,15 @@ def main():
     p.add_argument("--bt-afc", action="store_true",
                    help="with --bt-bringup, set the UART's auto-flow-control bit: the stock host driver refuses to "
                         "open this port without flow control, and without it the host never raises RTS in hardware")
+    p.add_argument("--bt-patch-first", action="store_true",
+                   help="with --bt-patch, run the download before asking the controller anything: a chip left in "
+                        "its boot ROM answers the download commands and nothing else")
     p.add_argument("--bt-dbo-old", action="store_true",
                    help="with --bt-bringup, use the flip-flop pulse that ends high, which is the shape the probe "
                         "used when the controller first answered")
+    p.add_argument("--bt-old-pins", action="store_true",
+                   help="with --bt-bringup, leave host wake as a plain GPIO input and the timesync line alone, "
+                        "which is the pin state the probe had in the trials that answered")
     p.add_argument("--bt-pulse-sweep", action="store_true",
                    help="with --bt-bringup, try eight counts of the DBO flip-flop's pulses, with and without a "
                         "power-off, and report the position of the one that answered HCI Reset (0 for none)")
@@ -641,11 +654,12 @@ def main():
           args.bt_power_cycle, args.bt_sweep_const, args.bt_diag, args.bt_sweep_pair, args.bt_raw,
           args.bt_clocks, args.bt_patch, args.bt_patch_baud, args.bt_init_baud, args.bt_baud_sweep,
           args.bt_divider, args.bt_no_power_cycle, args.bt_power_sweep, args.bt_sweep_minidriver,
-          args.bt_line, args.bt_pulse_sweep, args.bt_dbo_old, args.bt_afc, args.bt_resets,
+          args.bt_line, args.bt_pulse_sweep, args.bt_dbo_old, args.bt_afc, args.bt_old_pins, args.bt_resets,
           args.bt_attempts, args.bt_attempt_gap_us, args.bt_deep_off, args.bt_strap_sweep, args.bt_aoc_off,
           args.wifi_bringup, args.wifi_stage, wifi_field, args.wifi_clocks, args.wifi_force_clocks,
           args.wifi_rc, args.wifi_stop_after, args.wifi_link_once, args.wifi_link_delay_us,
-          args.wifi_perst_delay_us, args.wifi_regon_delay_us, args.wifi_endpoint_byte)
+          args.wifi_perst_delay_us, args.wifi_regon_delay_us, args.wifi_endpoint_byte,
+          args.bt_patch_first)
 
 
 if __name__ == "__main__":

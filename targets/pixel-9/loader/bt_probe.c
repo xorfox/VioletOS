@@ -179,7 +179,7 @@ static int bt_pin_level(uint64_t bank, unsigned pin) {
 // The stock tree's pinctrl state for a Bluetooth pin: a function and a pull,
 // four bits each. The host-wake and timesync lines are external interrupts
 // (function 0xf) with a pull, not plain GPIO inputs.
-static int bt_pin_function(uint64_t con_address, unsigned pin, uint32_t function, uint32_t pull) {
+__attribute__((unused)) static int bt_pin_function(uint64_t con_address, unsigned pin, uint32_t function, uint32_t pull) {
     uint32_t con = 0, pud = 0;
     if (bt_read(con_address, &con) || bt_read(con_address + 8, &pud)) return 0;
     con = (con & ~(0xfu << (4 * pin))) | (function << (4 * pin));
@@ -210,6 +210,18 @@ static int bt_dbo_pulse(void) {
 // nitrous's power-on order: REG_ON low, a DBO pulse, 30 ms, REG_ON high, a
 // second DBO pulse, DEV_WAKE high, then 10 to 20 ms.
 static int bt_power_on(void) {
+#ifdef TOKAY_BT_OLD_PINS
+    // The pins exactly as the probe left them in the trials that answered:
+    // host wake as a plain GPIO input and the timesync line untouched. The
+    // stock tree's own state for both is an external interrupt with a pull,
+    // which is what the other branch applies.
+    if (!bt_pin_output(BT_REG_ON, 0, 0) || !bt_pin_output(BT_DEV_WAKE, 0, 0) ||
+        !bt_pin_output(BT_DBO, BT_DBO_PIN, 1) ||
+        !bt_pin_input(BT_HOST_WAKE, BT_HOST_WAKE_PIN)) {
+        out_str("bt: pin setup failed\n");
+        return 0;
+    }
+#else
     if (!bt_pin_output(BT_REG_ON, 0, 0) || !bt_pin_output(BT_DEV_WAKE, 0, 0) ||
         !bt_pin_output(BT_DBO, BT_DBO_PIN, 1) ||
         !bt_pin_function(BT_HOST_WAKE, BT_HOST_WAKE_PIN, 0xfu, 0x1u) ||
@@ -217,6 +229,7 @@ static int bt_power_on(void) {
         out_str("bt: pin setup failed\n");
         return 0;
     }
+#endif
     bt_delay_us(10);
     if (!bt_dbo_pulse()) { out_str("bt: DBO pulse failed\n"); return 0; }
     bt_delay_us(30000);
@@ -680,7 +693,7 @@ static int bt_deep_off(void) {
 }
 #endif
 
-static int bt_power_and_reset(unsigned attempt) {
+__attribute__((unused)) static int bt_power_and_reset(unsigned attempt) {
 #ifdef TOKAY_BT_NO_POWER_CYCLE
     // The controller exactly as the bootloader left it: the pins are not
     // touched at all, so whatever speed the bootloader and the chip already
@@ -755,6 +768,37 @@ int tokay_bt_bringup(void) {
     // behind it: on the handset the first power cycle after a half-finished
     // download left the chip silent for the rest of the session.
     int status = -1;
+#ifdef TOKAY_BT_PATCH_FIRST
+    // The chip may be sitting in its boot ROM, which answers the download
+    // commands and nothing else: power it, switch to the download speed and run
+    // the patch before asking it anything. A download that stops says how far
+    // it got, and the exchange afterwards runs at the download speed without
+    // touching the power again.
+    {
+        if (!bt_power_on()) { out_str("bt: a power pin failed\n"); return BT_PIN_FAILED; }
+        bt_delay_us(100000); // the controller needs to boot before the first command
+        if (!bt_uart_configure(TOKAY_BT_BAUD_RATE, 0)) { out_str("bt: UART18 setup failed\n"); return BT_PIN_FAILED; }
+        bt_uart_flush();
+        bt_uart_drain(200000);
+        bt_saw_bytes = 0;
+        bt_delay_us(1000);
+        unsigned records = 0;
+        if (!bt_set_baudrate(TOKAY_BT_PATCH_BAUD)) return 4;
+        if (!bt_patch_download(&records)) {
+            unsigned blocks = records / 256u;
+            if (blocks > 12u) blocks = 12u;
+            return (int)(8u + blocks);
+        }
+        for (unsigned i = 0; i < TOKAY_BT_RESETS; i++) {
+            status = bt_hci_reset(200000u);
+            if (status >= 0) break;
+            bt_uart_drain(20000);
+            bt_delay_us(10000);
+        }
+        out_str("bt: after the patch, HCI Reset status ");
+        out_dec(status < 0 ? 999 : (uint64_t)status); out_char('\n');
+    }
+#else
     for (unsigned attempt = 0; attempt < TOKAY_BT_ATTEMPTS; attempt++) {
         if (attempt) bt_delay_us(TOKAY_BT_ATTEMPT_GAP_US);
         status = bt_power_and_reset(attempt);
@@ -764,6 +808,7 @@ int tokay_bt_bringup(void) {
         if (status >= 0) break;          // it answered, or refused outright
         if (bt_saw_bytes) break;         // bytes came back: a retry will not help
     }
+#endif
     if (status < 0) {
         // Distinguish "nothing arrived" from "something that was not a Command
         // Complete for Reset", and from a command that never left the FIFO.
@@ -791,7 +836,7 @@ int tokay_bt_bringup(void) {
     for (unsigned i = 0; i < bt_chip_id_len; i++) { out_char(' '); out_hex(bt_chip_id[i]); }
     out_char('\n');
 
-#ifdef TOKAY_BT_PATCH
+#if defined(TOKAY_BT_PATCH) && !defined(TOKAY_BT_PATCH_FIRST)
     // The controller answers the address only after its patch: switch the
     // baud, download, then ask again. The codes continue the ones above, so a
     // single trial at one second per unit says where the download stopped:
