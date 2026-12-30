@@ -599,6 +599,30 @@ does reach the Mac and a zero is a real zero.
   **host wake stays low** - the line the controller drives when it is awake and
   has something to say.
 
+- **No kernel-visible rail gates the controller.** All 97 regulators were read by
+  name and state with Bluetooth on, and again with it off and the HAL stopped:
+  the two listings are identical, and no rail is named for Bluetooth, RF or
+  WLAN. The stock tree agrees - `btbcm` has no supply, and its `shutdown-gpios`
+  is the same pin as its `bt-reg-on` state (gpn8-0), so the chip's power is that
+  one line and nothing else.
+- **The application processor does own the power and wake pins.** `odm:btbcm` is
+  bound to `nitrous_bluetooth`, which registers `rfkill0`; its log buffer shows
+  the sequence it runs (`rfkill: blocked=off`, `Power down BT chip`) and that it
+  takes the host-wake interrupt active high (`init: IRQ: 501 active: High`) and
+  the timesync interrupt. The probe runs the same sequence, and `--bt-pins` shows
+  REG_ON and DEV_WAKE high afterwards.
+- **The other Bluetooth-looking node is not the HCI path.** `qcom,qbt-handler` is
+  bound to `qbt_handler`, which exposes `/dev/qbt_fd` and `/dev/qbt_ipc` and is
+  shared with the touch driver; its only Bluetooth-looking properties are an IPC
+  GPIO on gpa7-6 and a 40 MHz SPI limit.
+- **Resetting the coprocessor does not bring the direct path back.** Writing 1 to
+  the coprocessor's `reset` attribute moved `restart_count` from 0 to 1, the
+  driver re-established all 94 services, and the known-good 40 MHz trial from
+  that handoff still reports 0.
+- **Unbinding the coprocessor's driver takes the handset off the bus**, so the
+  state where the coprocessor has no firmware cannot be produced that way; it is
+  the fourth time a kernel-side action has done that.
+
 ## What remains outside this milestone
 
 - Secondary CPU startup is not implemented; the Pixel image runs on one core. Storage, Wi-Fi, cellular, audio, camera, fingerprint, power management and USB diagnostics remain drivers to port, not claims of a complete daily-phone feature set.
