@@ -136,6 +136,7 @@ static const uint16_t bt_udivslot_table[16] = {
 
 static uint64_t bt_hz = 24576000ul;
 static int bt_saw_bytes; // any byte at all arrived from the controller
+static unsigned bt_tx_stuck; // bytes that never left the transmit FIFO
 static uint8_t bt_chip_id[2], bt_version[8], bt_address[6];
 static unsigned bt_chip_id_len, bt_version_len, bt_address_len;
 
@@ -241,6 +242,7 @@ static int bt_uart_put(uint8_t byte) {
             return !bt_write(BT_UART + BT_UTXH, byte);
         }
     }
+    bt_tx_stuck++;
     return 0;
 }
 
@@ -291,6 +293,8 @@ static int bt_hci_command(uint16_t opcode, const uint8_t *params, uint8_t plen) 
         if (!bt_uart_put(params[i])) return 0;
     return 1;
 }
+
+
 
 // One H4 event. The controller's reply can be preceded by bytes it emitted
 // while it was starting, and a parser that assumes the first byte is the event
@@ -407,7 +411,16 @@ static int bt_uart_configure_baud(uint64_t rate, uint32_t baud, int table) {
     if (bt_write(BT_UART + BT_UFRACVAL, fracval)) return 0;
     if (bt_write(BT_UART + BT_ULCON, 0x3u)) return 0;
     if (bt_write(BT_UART + BT_UFCON, 0x1u)) return 0;
+#ifdef TOKAY_BT_AFC
+    // The stock host driver refuses to open this port without flow control
+    // (bcm_open returns -EOPNOTSUPP), and the serial driver then sets UMCON's
+    // auto-flow-control bit and clears the FIFO trigger field. Without it the
+    // host never raises RTS the way the hardware would, and the controller has
+    // no reason to transmit.
+    if (bt_write(BT_UART + BT_UMCON, 0x1u | (1u << 4))) return 0;
+#else
     if (bt_write(BT_UART + BT_UMCON, TOKAY_BT_RTS ? 0x1u : 0x0u)) return 0;
+#endif
     if (bt_write(BT_UART + BT_UCON, (1u << 2) | (1u << 0))) return 0;
     return 1;
 }
@@ -569,6 +582,10 @@ static int bt_patch_download(void) {
 // own these read as a silent controller, which is a different thing.
 #define BT_BUS_FAILED 10
 #define BT_PIN_FAILED 11
+// The command could not be put on the wire at all: with flow control on, the
+// controller holding CTS low is a different thing from a controller that
+// receives the command and does not answer.
+#define BT_TX_FAILED 12
 
 #ifndef TOKAY_BT_ATTEMPTS
 #define TOKAY_BT_ATTEMPTS 3
@@ -647,8 +664,10 @@ int tokay_bt_bringup(void) {
     }
     if (status < 0) {
         // Distinguish "nothing arrived" from "something that was not a Command
-        // Complete for Reset". Whatever arrived has already been read.
-        out_str("bt: bytes on the wire "); out_dec(bt_saw_bytes ? 1 : 0); out_char('\n');
+        // Complete for Reset", and from a command that never left the FIFO.
+        out_str("bt: bytes on the wire "); out_dec(bt_saw_bytes ? 1 : 0);
+        out_str(" stuck "); out_dec(bt_tx_stuck); out_char('\n');
+        if (bt_tx_stuck) return BT_TX_FAILED;
         return bt_saw_bytes ? 1 : 0;
     }
     if (status != 0) return 1;

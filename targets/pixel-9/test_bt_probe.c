@@ -232,7 +232,12 @@ static void test_power_sequence_and_reset_bytes(void) {
     CHECK(reg(FAKE_UART + BT_ULCON) == 0x3);
     CHECK(reg(FAKE_UART + BT_UCON) == 0x5);
     CHECK(reg(FAKE_UART + BT_UFCON) == 0x1);
+#ifdef TOKAY_BT_AFC
+    // Auto flow control, which the stock host driver requires of this port.
+    CHECK(reg(FAKE_UART + BT_UMCON) == 0x11);
+#else
     CHECK(reg(FAKE_UART + BT_UMCON) == 0x0);
+#endif
     CHECK(reg(FAKE_UART + BT_UBRDIV) == div / 16 - 1);
     CHECK(reg(FAKE_UART + BT_UFRACVAL) == (div & 15));
 }

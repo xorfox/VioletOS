@@ -348,6 +348,15 @@ does reach the Mac and a zero is a real zero.
   and it needed a power hold to come back. The probe reads the same registers
   safely from its own EL1 mapping; the kernel's `/dev/mem` path does not. The
   stock `init_boot` was restored afterwards.
+- **The host driver's flow control is not the answer either.** `bcm_open`
+  refuses to open the port without flow control, and the serial driver then sets
+  UMCON's auto-flow-control bit (`0x10`) and clears the FIFO trigger field, so
+  the probe has `--bt-afc` for it. With it on, at 40 MHz with the divider forced
+  to 9, the bring-up still reports 0 — and not the new code 12, so the command
+  did leave the transmit FIFO and the controller is not holding CTS low.
+  `nitrous_wake_controller` asserts DEV_WAKE high before every transmission
+  (`wake-polarity` defaults to 1 in the device tree, which does not set it), and
+  the probe already leaves it high, so that step is covered as well.
 - **Neither flip-flop pulse shape is the answer.** The eight pulse counts were
   swept with nitrous's shape (ending low) and again with the shape the probe
   used when the controller first answered (ending high), at 40 MHz with the
