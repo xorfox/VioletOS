@@ -105,7 +105,7 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           bt_clocks=False, bt_patch=None, bt_patch_baud=2000000, bt_init_baud=115200,
           bt_baud_sweep=False, bt_divider=None, bt_no_power_cycle=False, bt_power_sweep=False,
           bt_sweep_minidriver=False, bt_line=False, bt_pulse_sweep=False, bt_dbo_old=False, bt_afc=False,
-          bt_resets=4, bt_attempts=3, bt_attempt_gap_us=0,
+          bt_resets=4, bt_attempts=3, bt_attempt_gap_us=0, bt_deep_off=False,
           wifi_bringup=False, wifi_stage=1, wifi_field=None,
           wifi_clocks=False, wifi_force_clocks=False, wifi_rc=False, wifi_stop_after=0,
           wifi_link_once=False, wifi_link_delay_us=50000, wifi_perst_delay_us=15000,
@@ -306,6 +306,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
             flags.append(f"-DTOKAY_BT_ATTEMPTS={bt_attempts}")
         if bt_attempt_gap_us:
             flags.append(f"-DTOKAY_BT_ATTEMPT_GAP_US={bt_attempt_gap_us}ull")
+        if bt_deep_off:
+            flags.append("-DTOKAY_BT_DEEP_OFF")
         if bt_no_power_cycle:
             flags.append("-DTOKAY_BT_NO_POWER_CYCLE")
         if bt_divider is not None:
@@ -500,6 +502,9 @@ def main():
     p.add_argument("--bt-patch-baud", type=int, default=2000000,
                    help="the speed to switch to before the patch (default 2000000; the controller clock here is "
                         "about 40 MHz, so 3 Mbit/s is out of reach)")
+    p.add_argument("--bt-deep-off", action="store_true",
+                   help="with --bt-bringup, hold REG_ON and DEV_WAKE low and the flip-flop pulsed for milliseconds "
+                        "before each power-on, so a chip an earlier trial left running really loses its rail")
     p.add_argument("--bt-attempts", type=int, default=3,
                    help="with --bt-bringup, how many power cycles to try before giving up (default 3; the stock "
                         "stack retries about ten)")
@@ -627,7 +632,7 @@ def main():
           args.bt_clocks, args.bt_patch, args.bt_patch_baud, args.bt_init_baud, args.bt_baud_sweep,
           args.bt_divider, args.bt_no_power_cycle, args.bt_power_sweep, args.bt_sweep_minidriver,
           args.bt_line, args.bt_pulse_sweep, args.bt_dbo_old, args.bt_afc, args.bt_resets,
-          args.bt_attempts, args.bt_attempt_gap_us,
+          args.bt_attempts, args.bt_attempt_gap_us, args.bt_deep_off,
           args.wifi_bringup, args.wifi_stage, wifi_field, args.wifi_clocks, args.wifi_force_clocks,
           args.wifi_rc, args.wifi_stop_after, args.wifi_link_once, args.wifi_link_delay_us,
           args.wifi_perst_delay_us, args.wifi_regon_delay_us, args.wifi_endpoint_byte)

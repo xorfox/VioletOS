@@ -593,6 +593,12 @@ static int bt_patch_download(void) {
 #ifndef TOKAY_BT_ATTEMPTS
 #define TOKAY_BT_ATTEMPTS 3
 #endif
+#ifndef TOKAY_BT_DEEP_PULSE_US
+#define TOKAY_BT_DEEP_PULSE_US 50000
+#endif
+#ifndef TOKAY_BT_DEEP_WAIT_US
+#define TOKAY_BT_DEEP_WAIT_US 2000000
+#endif
 // The stock stack retries the whole power cycle several times, seconds apart:
 // the Pixel 6 Pro notes record one boot in five where the controller stays
 // silent, and a boot-time retry that power-cycles up to about ten times.
@@ -605,6 +611,28 @@ static int bt_patch_download(void) {
 // UART up, drain whatever it emitted while booting and ask for an HCI Reset.
 // Returns the Reset status, -1 when nothing answered at all, or
 // BT_ATTEMPT_HARD when a pin or the UART would not take a write.
+#ifdef TOKAY_BT_DEEP_OFF
+// The controller's rail sits behind the flip-flop, and a one-microsecond pulse
+// does not discharge it: a chip an earlier trial left running keeps its state
+// through the power cycles the probe does. This holds REG_ON and DEV_WAKE low,
+// holds the flip-flop pulsed for milliseconds, and waits, so the rail really
+// goes away before the next power-on.
+static int bt_deep_off(void) {
+    uint32_t dat = 0;
+    if (!bt_pin_output(BT_DEV_WAKE, 0, 0) || !bt_pin_output(BT_REG_ON, 0, 0) ||
+        !bt_pin_output(BT_DBO, BT_DBO_PIN, 1)) return 0;
+    bt_delay_us(1000);
+    if (bt_read(BT_DBO + 4, &dat)) return 0;
+    if (bt_write(BT_DBO + 4, dat & ~(1u << BT_DBO_PIN))) return 0;
+    bt_delay_us(TOKAY_BT_DEEP_PULSE_US);
+    if (bt_write(BT_DBO + 4, dat | (1u << BT_DBO_PIN))) return 0;
+    bt_delay_us(10000);
+    if (bt_write(BT_DBO + 4, dat & ~(1u << BT_DBO_PIN))) return 0;
+    bt_delay_us(TOKAY_BT_DEEP_WAIT_US);
+    return 1;
+}
+#endif
+
 static int bt_power_and_reset(unsigned attempt) {
 #ifdef TOKAY_BT_NO_POWER_CYCLE
     // The controller exactly as the bootloader left it: the pins are not
@@ -626,6 +654,9 @@ static int bt_power_and_reset(unsigned attempt) {
     int cycle = 1;
 #else
     int cycle = attempt > 0;
+#endif
+#ifdef TOKAY_BT_DEEP_OFF
+    if (!bt_deep_off()) return BT_ATTEMPT_HARD;
 #endif
     if (cycle) {
         if (!bt_power_off()) return BT_ATTEMPT_HARD;

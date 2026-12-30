@@ -367,6 +367,12 @@ does reach the Mac and a zero is a real zero.
   The clock they measure on a cold boot is 196.608 MHz, which is what the
   divider ratio 1 over PLL_ALV_DIV2 gives here. Ten power cycles two seconds
   apart with four Resets each still read 0.
+- **Discharging the controller's rail does not do it either.** The flip-flop
+  sits in front of the rail and a one-microsecond pulse does not discharge it,
+  so a chip an earlier trial left running keeps its state through the power
+  cycles the probe does. `--bt-deep-off` holds REG_ON and DEV_WAKE low, holds
+  the flip-flop pulsed for fifty milliseconds, and waits two seconds before
+  each power-on; it still reads 0.
 - **Neither flip-flop pulse shape is the answer.** The eight pulse counts were
   swept with nitrous's shape (ending low) and again with the shape the probe
   used when the controller first answered (ending high), at 40 MHz with the
