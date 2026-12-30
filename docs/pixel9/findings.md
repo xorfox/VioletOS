@@ -461,6 +461,29 @@ does reach the Mac and a zero is a real zero.
   used when the controller first answered (ending high), at 40 MHz with the
   divider forced to 9. Nothing answers.
 
+- **Reverse-engineered from the running handset.** The coprocessor's platform
+  device exposes every service as a directory, and a `services` attribute lists
+  all 94 with their mailbox index and ring geometry:
+
+  ```
+  22 : "chre_bt_offload_ctl" mbox 0
+   Up Size:16x64B Tx:11 Rx:11
+   Down Size:16x64B Tx:2 Rx:2
+  ```
+
+  so the Bluetooth offload is service 22, sixteen slots of 64 bytes each way,
+  and its three channels are `chre_bt_offload_ctl`, `chre_bt_offload_data_tx`
+  and `chre_bt_offload_data_rx` - the same three the HAL holds as
+  `/dev/acd-chre_bt_offload_*`. Those nodes are **single-open**: writing to
+  `data_tx` while the HAL holds it returns `EBUSY`, so anything that speaks the
+  offload has to take the channels after the stack has let them go, and the
+  control channel is what starts the offload. The firmware is encrypted at rest
+  (`aoc.bin` begins with ciphertext and the driver authenticates it through the
+  GSA), so the IPC offset has to come from the live DRAM: the service table sits
+  at the IPC base and its first entry is `"control"` with 2x1024B up and
+  1x1024B down, which is enough to find it by scanning the 48 MB region at
+  `0x94000000`.
+
 ## What remains outside this milestone
 
 - Secondary CPU startup is not implemented; the Pixel image runs on one core. Storage, Wi-Fi, cellular, audio, camera, fingerprint, power management and USB diagnostics remain drivers to port, not claims of a complete daily-phone feature set.
