@@ -348,6 +348,33 @@ does reach the Mac and a zero is a real zero.
   and it needed a power hold to come back. The probe reads the same registers
   safely from its own EL1 mapping; the kernel's `/dev/mem` path does not. The
   stock `init_boot` was restored afterwards.
+- **The controller is not on UART18 in the stock design at all: it is behind the
+  AoC.** Read with a root shell while the stock stack had the controller up, the
+  Bluetooth HAL (pid 986) has these descriptors open and **not** `/dev/ttySAC18`:
+
+  ```
+  12 -> /dev/acd-chre_bt_offload_ctl
+  13 -> /dev/acd-chre_bt_offload_data_tx
+  14 -> /dev/acd-chre_bt_offload_data_rx
+  17 -> /sys/devices/platform/155d0000.serial/uart_dbg
+  ```
+
+  The vendor overlay config agrees: `UartPort = /dev/ttySAC18` with
+  `UserialTypePriority = 2-1` (the AoC serial port first) and
+  `BtOffloadCap = AOC`. The device tree's coprocessor is `aoc@17000000`
+  (`google,aoc`, `blk_aoc` / `aoc_req` / `aoc_s2mpu` / `ssmt_aoc`), and the
+  stack's own log shows live HCI traffic - `sendHciCommand: len 244, 1st 5
+  bytes '520cf10108'` and `hciEventReceived: len 6, 1st 5 bytes '0e0401520c'`,
+  a Command Complete with status 0 for the Broadcom patch opcode `0xfc52`.
+
+  So UART18 is the Bluetooth subsystem's **debug** port (`uart_dbg`), and the
+  controller's HCI runs through the AoC's CHRE offload. That is why the probe's
+  UART18 bring-up cannot reach it while the AoC owns the chip, and why
+  `stty -F /dev/ttySAC18` reports the default 9600 baud with flow control off
+  while Bluetooth is on. The probe answered on this port earlier in the session,
+  so the direct path does exist when the AoC is not driving the chip; the next
+  step is to stop the AoC's offload (its power domain `pd-aoc` or the `aoc_req`
+  block) before the bring-up, or to speak the CHRE offload protocol.
 - **The host driver's flow control is not the answer either.** `bcm_open`
   refuses to open the port without flow control, and the serial driver then sets
   UMCON's auto-flow-control bit (`0x10`) and clears the FIFO trigger field, so
