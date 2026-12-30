@@ -590,7 +590,9 @@ void loader_main(u64 image, u64 image_end) {
 #if defined(TOKAY_BT_BRINGUP)
     // The Bluetooth bring-up's outcome code, or a nibble of a field it read,
     // reported through the same length of hold.
-#ifdef TOKAY_BT_LINE
+#ifdef TOKAY_BT_PULSE_SWEEP
+    int radio_report = tokay_bt_pulse_sweep();
+#elif defined(TOKAY_BT_LINE)
     int radio_report = tokay_bt_line();
 #elif defined(TOKAY_BT_POWER_SWEEP)
     int radio_report = tokay_bt_power_sweep();

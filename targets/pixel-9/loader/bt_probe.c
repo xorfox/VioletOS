@@ -41,6 +41,10 @@ void read_cpu_state(uint64_t out[10]);
 #define BT_HOST_WAKE 0x154e0000ul // gpa5-6, CON nibble 6, DAT bit 6
 #define BT_DBO_PIN   3u
 #define BT_HOST_WAKE_PIN 6u
+// The timesync line, from the same zuma pinctrl tables: gpp11 is in the PERIC0
+// block at +0x160, pin 1.
+#define BT_TIMESYNC  0x10840160ul
+#define BT_TIMESYNC_PIN 1u
 // UART18's own pins. The stock tree defines a `uart18-bus` group on
 // gpa3-0..3 at function 2 and `serial_18` references no pinctrl of its own, so
 // the loader sets them: gpa3 is the ALIVE block's fourth bank, at +0x60.
@@ -158,7 +162,7 @@ static int bt_pin_output(uint64_t bank, unsigned pin, int level) {
     return !bt_write(bank, con) && !bt_write(bank + 4, dat);
 }
 
-static int bt_pin_input(uint64_t bank, unsigned pin) {
+__attribute__((unused)) static int bt_pin_input(uint64_t bank, unsigned pin) {
     uint32_t con = 0;
     if (bt_read(bank, &con)) return 0;
     return !bt_write(bank, con & ~(0xfu << (4 * pin)));
@@ -168,6 +172,17 @@ static int bt_pin_level(uint64_t bank, unsigned pin) {
     uint32_t dat = 0;
     if (bt_read(bank + 4, &dat)) return -1;
     return (int)((dat >> pin) & 1u);
+}
+
+// The stock tree's pinctrl state for a Bluetooth pin: a function and a pull,
+// four bits each. The host-wake and timesync lines are external interrupts
+// (function 0xf) with a pull, not plain GPIO inputs.
+static int bt_pin_function(uint64_t con_address, unsigned pin, uint32_t function, uint32_t pull) {
+    uint32_t con = 0, pud = 0;
+    if (bt_read(con_address, &con) || bt_read(con_address + 8, &pud)) return 0;
+    con = (con & ~(0xfu << (4 * pin))) | (function << (4 * pin));
+    pud = (pud & ~(0xfu << (4 * pin))) | (pull << (4 * pin));
+    return !bt_write(con_address, con) && !bt_write(con_address + 8, pud);
 }
 
 // The DBO pin is a flip-flop. nitrous drives it false, true, false with a
@@ -188,7 +203,9 @@ static int bt_dbo_pulse(void) {
 // second DBO pulse, DEV_WAKE high, then 10 to 20 ms.
 static int bt_power_on(void) {
     if (!bt_pin_output(BT_REG_ON, 0, 0) || !bt_pin_output(BT_DEV_WAKE, 0, 0) ||
-        !bt_pin_output(BT_DBO, BT_DBO_PIN, 1) || !bt_pin_input(BT_HOST_WAKE, BT_HOST_WAKE_PIN)) {
+        !bt_pin_output(BT_DBO, BT_DBO_PIN, 1) ||
+        !bt_pin_function(BT_HOST_WAKE, BT_HOST_WAKE_PIN, 0xfu, 0x1u) ||
+        !bt_pin_function(BT_TIMESYNC, BT_TIMESYNC_PIN, 0xfu, 0x1u)) {
         out_str("bt: pin setup failed\n");
         return 0;
     }
@@ -542,6 +559,10 @@ static int bt_patch_download(void) {
 // of its own a sweep reports it as "no speed answered", which is a different
 // thing: the controller was never given a clock.
 #define BT_CLOCK_FAILED 9
+// The bus setup or a power pin would not take a write. Without codes of their
+// own these read as a silent controller, which is a different thing.
+#define BT_BUS_FAILED 10
+#define BT_PIN_FAILED 11
 
 #ifndef TOKAY_BT_ATTEMPTS
 #define TOKAY_BT_ATTEMPTS 3
@@ -589,7 +610,7 @@ int tokay_bt_bringup(void) {
     if (!bt_clocks_enable()) { out_str("bt: clock path did not take\n"); return BT_CLOCK_FAILED; }
     out_str("bt: Broadcom controller on UART18, rate ");
     out_dec(TOKAY_BT_BAUD_RATE); out_str(" rts "); out_dec(TOKAY_BT_RTS); out_char('\n');
-    if (!bt_bus_setup()) return 0;
+    if (!bt_bus_setup()) { out_str("bt: bus setup failed\n"); return BT_BUS_FAILED; }
 
     uint8_t params[16];
     uint8_t length = 0;
@@ -599,7 +620,7 @@ int tokay_bt_bringup(void) {
     int status = -1;
     for (unsigned attempt = 0; attempt < TOKAY_BT_ATTEMPTS; attempt++) {
         status = bt_power_and_reset(attempt);
-        if (status == BT_ATTEMPT_HARD) return 0;
+        if (status == BT_ATTEMPT_HARD) { out_str("bt: a power pin or the UART failed\n"); return BT_PIN_FAILED; }
         out_str("bt: attempt "); out_dec(attempt + 1);
         out_str(" HCI Reset status "); out_dec(status < 0 ? 999 : (uint64_t)status); out_char('\n');
         if (status >= 0) break;          // it answered, or refused outright
@@ -699,6 +720,70 @@ int tokay_bt_diag(void) {
 }
 #endif
 
+#ifdef TOKAY_BT_PULSE_SWEEP
+// The flip-flop behind the DBO pin. nitrous pulses it once on power-down and
+// twice on power-up; if the latch is what keeps the controller silent, the
+// number of pulses is the thing to sweep. Eight variants, and the report is the
+// position of the one that answered HCI Reset, or 0.
+#define BT_PULSE_COUNT 8
+
+static int bt_power_variant(unsigned which) {
+    // Variants 0-4 power the controller off first, 5-7 leave it as it is.
+    int power_off = which < 5;
+    unsigned before = 0, after = 0;
+    switch (which % 5) {
+    case 0: before = 1; after = 1; break;   // nitrous: one pulse either side
+    case 1: before = 1; after = 0; break;
+    case 2: before = 0; after = 1; break;
+    case 3: before = 0; after = 0; break;
+    case 4: before = 2; after = 1; break;   // three pulses
+    default: break;
+    }
+    if (power_off) {
+        if (!bt_pin_output(BT_DEV_WAKE, 0, 0) || !bt_pin_output(BT_REG_ON, 0, 0)) return 0;
+        if (!bt_dbo_pulse()) return 0;
+        bt_delay_us(300000);
+    }
+    if (!bt_pin_output(BT_REG_ON, 0, 0) || !bt_pin_output(BT_DEV_WAKE, 0, 0) ||
+        !bt_pin_output(BT_DBO, BT_DBO_PIN, 1) ||
+        !bt_pin_function(BT_HOST_WAKE, BT_HOST_WAKE_PIN, 0xfu, 0x1u) ||
+        !bt_pin_function(BT_TIMESYNC, BT_TIMESYNC_PIN, 0xfu, 0x1u)) return 0;
+    bt_delay_us(10);
+    for (unsigned i = 0; i < before; i++) if (!bt_dbo_pulse()) return 0;
+    bt_delay_us(30000);
+    if (!bt_pin_output(BT_REG_ON, 0, 1)) return 0;
+    for (unsigned i = 0; i < after; i++) if (!bt_dbo_pulse()) return 0;
+    if (!bt_pin_output(BT_DEV_WAKE, 0, 1)) return 0;
+    bt_delay_us(100000);
+    return 1;
+}
+
+int tokay_bt_pulse_sweep(void) {
+    bt_ticks();
+    out_str("bt: sweeping "); out_dec(BT_PULSE_COUNT); out_str(" flip-flop pulse counts\n");
+    if (!bt_clocks_enable()) return BT_CLOCK_FAILED;
+    if (!bt_bus_setup()) return 0;
+    for (unsigned i = 0; i < BT_PULSE_COUNT; i++) {
+        if (!bt_power_variant(i)) return 0;
+        if (!bt_uart_configure(TOKAY_BT_BAUD_RATE, 0)) return 0;
+        bt_uart_flush();
+        bt_uart_drain(100000);
+        bt_saw_bytes = 0;
+        bt_delay_us(1000);
+        int status = bt_hci_reset(200000u);
+        out_str("bt: variant "); out_dec(i + 1);
+        out_str(" reset status "); out_dec(status < 0 ? 999 : (uint64_t)status);
+        out_str(" bytes "); out_dec(bt_saw_bytes ? 1 : 0); out_char('\n');
+        if (status == 0) {
+            out_str("bt: the controller answered after variant "); out_dec(i + 1); out_char('\n');
+            return (int)(i + 1);
+        }
+    }
+    out_str("bt: no pulse count answered\n");
+    return 0;
+}
+#endif
+
 #ifdef TOKAY_BT_LINE
 // Which of UART18's four pins does the controller drive? A powered controller
 // holds its transmit line at the idle level, which is high; an unpowered one
@@ -749,7 +834,9 @@ static int bt_power_sequence(unsigned which) {
         bt_delay_us(which == 2 ? 1000000u : 300000u);
     }
     if (!bt_pin_output(BT_REG_ON, 0, 0) || !bt_pin_output(BT_DEV_WAKE, 0, 0) ||
-        !bt_pin_output(BT_DBO, BT_DBO_PIN, 1) || !bt_pin_input(BT_HOST_WAKE, BT_HOST_WAKE_PIN)) return 0;
+        !bt_pin_output(BT_DBO, BT_DBO_PIN, 1) ||
+        !bt_pin_function(BT_HOST_WAKE, BT_HOST_WAKE_PIN, 0xfu, 0x1u) ||
+        !bt_pin_function(BT_TIMESYNC, BT_TIMESYNC_PIN, 0xfu, 0x1u)) return 0;
     bt_delay_us(10);
     if (which != 3 && !bt_dbo_pulse()) return 0;      // sequence 3 leaves the flip-flop alone
     bt_delay_us(30000);

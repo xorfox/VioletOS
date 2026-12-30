@@ -199,7 +199,10 @@ static void test_power_sequence_and_reset_bytes(void) {
     CHECK(((reg(BT_DBO) >> 12) & 0xf) == 1);
     // nitrous's flip-flop pulse leaves the pin low.
     CHECK(((reg(BT_DBO + 4) >> BT_DBO_PIN) & 1) == 0);
-    CHECK(((reg(BT_HOST_WAKE) >> 24) & 0xf) == 0);
+    // The host-wake line is the stock tree's external interrupt (function 0xf),
+    // not a plain GPIO input.
+    CHECK(((reg(BT_HOST_WAKE) >> 24) & 0xf) == 0xf);
+    CHECK(((reg(BT_HOST_WAKE + 8) >> 24) & 0xf) == 0x1);
     // The USI block is switched to UART, taken out of reset and asked for a
     // continuous clock.
     CHECK((reg(BT_USI_SYSREG) & BT_USI_SW_CONF_MASK) == BT_USI_SW_CONF_UART);
@@ -287,7 +290,9 @@ static void test_retry_after_silence(void) {
 static void test_uart_fault_is_reported(void) {
     reset_device();
     uart_faults = 1;
-    CHECK(tokay_bt_bringup() == 0);
+    // A pin or the UART that will not take a write has a code of its own, so a
+    // silent controller (0) is not confused with a bus that would not take.
+    CHECK(tokay_bt_bringup() == BT_PIN_FAILED || tokay_bt_bringup() == BT_BUS_FAILED);
     // The USI block's registers share the serial base, so a faulting UART
     // stops the bring-up there or at the UART setup; both are reported.
     CHECK(has("bt: UART18 setup failed") || has("bt: USI enable failed"));

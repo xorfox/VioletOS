@@ -104,7 +104,7 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           bt_power_cycle=False, bt_sweep_const=None, bt_diag=False, bt_sweep_pair=None, bt_raw=False,
           bt_clocks=False, bt_patch=None, bt_patch_baud=2000000, bt_init_baud=115200,
           bt_baud_sweep=False, bt_divider=None, bt_no_power_cycle=False, bt_power_sweep=False,
-          bt_sweep_minidriver=False, bt_line=False,
+          bt_sweep_minidriver=False, bt_line=False, bt_pulse_sweep=False,
           wifi_bringup=False, wifi_stage=1, wifi_field=None,
           wifi_clocks=False, wifi_force_clocks=False, wifi_rc=False, wifi_stop_after=0,
           wifi_link_once=False, wifi_link_delay_us=50000, wifi_perst_delay_us=15000):
@@ -292,6 +292,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
             flags.append("-DTOKAY_BT_SWEEP_MINIDRIVER")
         if bt_line:
             flags.append("-DTOKAY_BT_LINE")
+        if bt_pulse_sweep:
+            flags.append("-DTOKAY_BT_PULSE_SWEEP")
         if bt_no_power_cycle:
             flags.append("-DTOKAY_BT_NO_POWER_CYCLE")
         if bt_divider is not None:
@@ -482,6 +484,9 @@ def main():
     p.add_argument("--bt-patch-baud", type=int, default=2000000,
                    help="the speed to switch to before the patch (default 2000000; the controller clock here is "
                         "about 40 MHz, so 3 Mbit/s is out of reach)")
+    p.add_argument("--bt-pulse-sweep", action="store_true",
+                   help="with --bt-bringup, try eight counts of the DBO flip-flop's pulses, with and without a "
+                        "power-off, and report the position of the one that answered HCI Reset (0 for none)")
     p.add_argument("--bt-line", action="store_true",
                    help="with --bt-bringup, power the controller and read UART18's four pins as GPIO inputs: a "
                         "powered controller holds its transmit line high")
@@ -583,7 +588,7 @@ def main():
           args.bt_power_cycle, args.bt_sweep_const, args.bt_diag, args.bt_sweep_pair, args.bt_raw,
           args.bt_clocks, args.bt_patch, args.bt_patch_baud, args.bt_init_baud, args.bt_baud_sweep,
           args.bt_divider, args.bt_no_power_cycle, args.bt_power_sweep, args.bt_sweep_minidriver,
-          args.bt_line,
+          args.bt_line, args.bt_pulse_sweep,
           args.wifi_bringup, args.wifi_stage, wifi_field, args.wifi_clocks, args.wifi_force_clocks,
           args.wifi_rc, args.wifi_stop_after, args.wifi_link_once, args.wifi_link_delay_us,
           args.wifi_perst_delay_us)

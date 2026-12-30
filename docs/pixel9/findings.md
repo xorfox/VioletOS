@@ -296,6 +296,16 @@ does reach the Mac and a zero is a real zero.
   Android's own stack brings the adapter up in 1.5 s with an address, so the
   controller is alive; what is missing is whatever the stock driver does that
   these do not.
+- **A full power-off did not change it, and the probe now says which side
+  failed.** After a long power hold, with the stock driver powering the
+  controller down (Bluetooth off in Android) and a clean bootloader handoff,
+  the bring-up still reports 0. The codes for the probe's own failures are
+  distinct now — 9 the clock path, 10 the bus setup, 11 a power pin — so 0
+  really is a controller that answers nothing. Since the power-off, the stock
+  pinctrl state (the host-wake and timesync lines as external interrupts with a
+  pull, which the probe had left as GPIO inputs), the known-good divider, eight
+  counts of the flip-flop's pulses and the twelve-rate sweep have all been tried
+  as well.
 
 ## What remains outside this milestone
 
