@@ -570,6 +570,35 @@ does reach the Mac and a zero is a real zero.
   coprocessor's power domain cleared, and it is what a pair of pull-ups looks
   like as much as an idle UART.
 
+- **Nothing on the application processor claims the UART18 pins, in either
+  Bluetooth state.** The live pin mux for the block that owns them
+  (`/sys/kernel/debug/pinctrl/154d0000.pinctrl-samsung-pinctrl/pinmux-pins`)
+  reads the same with Bluetooth on and with it off and the HAL stopped, and the
+  whole 55-line file is identical between the two:
+
+  ```
+  pin 142 (gpa3-0): (MUX UNCLAIMED) (GPIO UNCLAIMED)
+  pin 143 (gpa3-1): (MUX UNCLAIMED) (GPIO UNCLAIMED)
+  pin 144 (gpa3-2): (MUX UNCLAIMED) (GPIO UNCLAIMED)
+  pin 145 (gpa3-3): (MUX UNCLAIMED) (GPIO UNCLAIMED)
+  ```
+
+  So the stock serial driver never muxes them and the coprocessor does not take
+  them through the AP's pinctrl either: whatever routes the controller's UART is
+  decided below the kernel, which is why the probe's own muxing is what connects
+  it - and why the trials that answered could work at all.
+- **The download's first commands are no better at the speed the controller woke
+  at.** `--bt-patch-probe` sends `0xfe72` and `0xfc2e` and the first records
+  without the `0xfc18` switch, and reports which answered: the trial reports 0,
+  so neither command is heard at 115200 either.
+- **The probe's power sequence does land, and the controller drives nothing
+  back.** `--bt-pins` reads the Bluetooth pins before and after a power-on and
+  reports one bit each: the trial reports 3, which is REG_ON and DEV_WAKE high
+  after the sequence. REG_ON was low at handoff, the DBO flip-flop ends low as
+  nitrous leaves it, the receive FIFO is empty, HCI Reset is unanswered, and
+  **host wake stays low** - the line the controller drives when it is awake and
+  has something to say.
+
 ## What remains outside this milestone
 
 - Secondary CPU startup is not implemented; the Pixel image runs on one core. Storage, Wi-Fi, cellular, audio, camera, fingerprint, power management and USB diagnostics remain drivers to port, not claims of a complete daily-phone feature set.

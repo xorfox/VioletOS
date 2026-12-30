@@ -110,7 +110,7 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           wifi_bringup=False, wifi_stage=1, wifi_field=None,
           wifi_clocks=False, wifi_force_clocks=False, wifi_rc=False, wifi_stop_after=0,
           wifi_link_once=False, wifi_link_delay_us=50000, wifi_perst_delay_us=15000,
-          wifi_regon_delay_us=10000, wifi_endpoint_byte=None, bt_patch_first=False):
+          wifi_regon_delay_us=10000, wifi_endpoint_byte=None, bt_patch_first=False, bt_patch_probe=None, bt_pins=False):
     out.mkdir(parents=True, exist_ok=True)
     if usb and (qemu or stage):
         sys.exit("pixel-9: --usb currently supports only the on-handset probe")
@@ -135,6 +135,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
     # time and the Mac's timing are calibrated.
     if bt_patch_first and not bt_patch:
         sys.exit("pixel-9: --bt-patch-first needs --bt-patch: there is nothing to download")
+    if bt_patch_probe is not None and not bt_patch:
+        sys.exit("pixel-9: --bt-patch-probe needs --bt-patch: there is nothing to download")
     if bt_field and not bt_bringup:
         sys.exit("pixel-9: --bt-field requires --bt-bringup")
     if wifi_bringup and not radio_probe:
@@ -303,6 +305,10 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
             flags.append("-DTOKAY_BT_DBO_OLD")
         if bt_patch_first:
             flags.append("-DTOKAY_BT_PATCH_FIRST")
+        if bt_patch_probe is not None:
+            flags.append(f"-DTOKAY_BT_PATCH_PROBE={bt_patch_probe}")
+        if bt_pins:
+            flags.append("-DTOKAY_BT_PINS")
         if bt_old_pins:
             flags.append("-DTOKAY_BT_OLD_PINS")
         if bt_afc:
@@ -537,6 +543,14 @@ def main():
     p.add_argument("--bt-patch-first", action="store_true",
                    help="with --bt-patch, run the download before asking the controller anything: a chip left in "
                         "its boot ROM answers the download commands and nothing else")
+    p.add_argument("--bt-patch-probe", type=int, metavar="N",
+                   help="with --bt-patch, send the download's first commands at the speed the controller woke at, "
+                        "without the 0xfc18 switch, and report which of them answered: 0 neither, 1 only 0xfe72, "
+                        "2 only 0xfc2e, 3 both and no record, 4..20 both and that many fewer three records")
+    p.add_argument("--bt-pins", action="store_true",
+                   help="with --bt-bringup, power the controller and report what the Bluetooth pins read before "
+                        "and after: REG_ON, DEV_WAKE, the DBO flip-flop, host wake, the receive FIFO and whether "
+                        "HCI Reset answered")
     p.add_argument("--bt-dbo-old", action="store_true",
                    help="with --bt-bringup, use the flip-flop pulse that ends high, which is the shape the probe "
                         "used when the controller first answered")
@@ -659,7 +673,7 @@ def main():
           args.wifi_bringup, args.wifi_stage, wifi_field, args.wifi_clocks, args.wifi_force_clocks,
           args.wifi_rc, args.wifi_stop_after, args.wifi_link_once, args.wifi_link_delay_us,
           args.wifi_perst_delay_us, args.wifi_regon_delay_us, args.wifi_endpoint_byte,
-          args.bt_patch_first)
+          args.bt_patch_first, args.bt_patch_probe, args.bt_pins)
 
 
 if __name__ == "__main__":

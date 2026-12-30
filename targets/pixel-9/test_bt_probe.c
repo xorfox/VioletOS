@@ -389,6 +389,18 @@ static void test_field(void) {
 }
 #endif
 
+#ifdef TOKAY_BT_PINS
+// The pin diagnostic reports what the probe's own power sequence left on the
+// pins, and that nothing answered.
+static void test_pins(void) {
+    reset_device();
+    int bits = tokay_bt_pins();
+    CHECK((bits & 0x3) == 0x3);                     // REG_ON and DEV_WAKE read high after the power-on
+    CHECK((bits & (1 << 7)) == 0);                  // and HCI Reset answered nothing
+    CHECK(has("bt: pins"));
+}
+#endif
+
 #ifdef TOKAY_BT_PATCH
 // A three-record .hcd: two Write RAM records and the Launch RAM record.
 const uint8_t bt_patch_start[] = {
@@ -451,6 +463,36 @@ __attribute__((unused)) static void test_patch(void) {
 }
 #endif
 
+#if defined(TOKAY_BT_PATCH) && defined(TOKAY_BT_PATCH_PROBE)
+// The download's first commands at the speed the controller woke at: the value
+// says which of them answered.
+static void test_patch_probe(void) {
+    reset_device();
+    CHECK(tokay_bt_bringup() == 0);                  // neither command answers
+    CHECK(has("bt: fast download 0 minidriver 0"));
+
+    reset_device();
+    reply(0xfe72, 0, 0, 0);
+    CHECK(tokay_bt_bringup() == 1);                  // only the fast-download command
+
+    reset_device();
+    reply(0xfc2e, 0, 0, 0);
+    CHECK(tokay_bt_bringup() == 2);                  // only the minidriver command
+
+    reset_device();
+    reply(0xfe72, 0, 0, 0);
+    reply(0xfc2e, 0, 0, 0);
+    CHECK(tokay_bt_bringup() == 3);                  // both, and no record
+
+    reset_device();
+    reply(0xfe72, 0, 0, 0);
+    reply(0xfc2e, 0, 0, 0);
+    reply(0xfc4c, 0, 0, 0);
+    CHECK(tokay_bt_bringup() == 5);                  // both, and the patch's two records
+    CHECK(has("bt: patch records answered 2"));
+}
+#endif
+
 #if defined(TOKAY_BT_PATCH) && defined(TOKAY_BT_PATCH_FIRST)
 // The download goes first: a chip left in its boot ROM answers the download
 // commands and nothing else, so nothing is asked of it beforehand.
@@ -492,11 +534,17 @@ int main(void) {
 #ifdef TOKAY_BT_FIELD
     test_field();
 #endif
-#if defined(TOKAY_BT_PATCH) && !defined(TOKAY_BT_PATCH_FIRST)
+#if defined(TOKAY_BT_PATCH) && !defined(TOKAY_BT_PATCH_FIRST) && !defined(TOKAY_BT_PATCH_PROBE)
     test_patch();
 #endif
 #if defined(TOKAY_BT_PATCH) && defined(TOKAY_BT_PATCH_FIRST)
     test_patch_first();
+#endif
+#if defined(TOKAY_BT_PATCH) && defined(TOKAY_BT_PATCH_PROBE)
+    test_patch_probe();
+#endif
+#ifdef TOKAY_BT_PINS
+    test_pins();
 #endif
     if (failures) {
         printf("%d bluetooth bring-up check(s) failed\n", failures);

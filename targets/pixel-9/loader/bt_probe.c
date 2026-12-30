@@ -593,6 +593,45 @@ static int bt_set_baudrate(uint32_t speed) {
 // command, and a 250 ms wait for the launch the last record asks for.
 // `records_out` says how many records went down, so a trial that stops can say
 // where.
+#ifdef TOKAY_BT_PATCH_PROBE
+// How many of the download's first commands does the controller answer at the
+// speed it woke at? The stock configuration switches to 4 Mbit/s first, but a
+// chip in its boot ROM may only be listening at the speed it came up at, so
+// this sends the commands without switching. The value says what answered:
+//   0  neither the fast-download nor the minidriver command
+//   1  only 0xfe72
+//   2  only 0xfc2e
+//   3  both, and no patch record
+//   4..20  both, and that many fewer three patch records
+static int bt_patch_probe(void) {
+    const uint8_t *p = bt_patch_start, *end = bt_patch_start + bt_patch_size;
+    uint8_t reply[64];
+    uint8_t length = 0;
+    static const uint8_t fast_download[2] = {0x00, 0x01};
+    int fast = bt_hci_call_ex(0xfe72, fast_download, sizeof fast_download, reply, sizeof reply,
+                              &length, 200000u) >= 0;
+    int mini = bt_hci_call(0xfc2e, reply, sizeof reply, &length, 200000u) >= 0;
+    out_str("bt: fast download "); out_dec(fast ? 1 : 0);
+    out_str(" minidriver "); out_dec(mini ? 1 : 0); out_char('\n');
+    if (!fast && !mini) return 0;
+    if (fast && !mini) return 1;
+    if (!fast && mini) return 2;
+    bt_delay_us(50000);
+    unsigned records = 0;
+    for (unsigned i = 0; i < TOKAY_BT_PATCH_PROBE && p + 3 <= end; i++) {
+        uint16_t opcode = (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+        uint8_t plen = p[2];
+        if (p + 3 + plen > end) break;
+        if (bt_hci_call_ex(opcode, p + 3, plen, reply, sizeof reply, &length, 200000u) < 0) break;
+        records++;
+        p += 3 + plen;
+    }
+    out_str("bt: patch records answered "); out_dec(records); out_char('\n');
+    unsigned value = 3u + records;
+    return (int)(value > 20u ? 20u : value);
+}
+#endif
+
 static int bt_patch_download(unsigned *records_out) {
     const uint8_t *p = bt_patch_start, *end = bt_patch_start + bt_patch_size;
     uint8_t reply[64]; // an H4 event carries at most 60 bytes after its header
@@ -761,6 +800,22 @@ int tokay_bt_bringup(void) {
     out_str("bt: Broadcom controller on UART18, rate ");
     out_dec(TOKAY_BT_BAUD_RATE); out_str(" rts "); out_dec(TOKAY_BT_RTS); out_char('\n');
     if (!bt_bus_setup()) { out_str("bt: bus setup failed\n"); return BT_BUS_FAILED; }
+
+#ifdef TOKAY_BT_PATCH_PROBE
+    // Ask the download's first commands at the speed the controller woke at,
+    // without switching: a trial that fits in a short hold, and one that says
+    // exactly which command stopped answering.
+    {
+        if (!bt_power_on()) { out_str("bt: a power pin failed\n"); return BT_PIN_FAILED; }
+        bt_delay_us(100000); // the controller needs to boot before the first command
+        if (!bt_uart_configure(TOKAY_BT_BAUD_RATE, 0)) { out_str("bt: UART18 setup failed\n"); return BT_PIN_FAILED; }
+        bt_uart_flush();
+        bt_uart_drain(200000);
+        bt_saw_bytes = 0;
+        bt_delay_us(1000);
+        return bt_patch_probe();
+    }
+#endif
 
     uint8_t params[16];
     uint8_t length = 0;
@@ -1039,6 +1094,41 @@ int tokay_bt_pulse_sweep(void) {
     }
     out_str("bt: no pulse count answered\n");
     return 0;
+}
+#endif
+
+#ifdef TOKAY_BT_PINS
+// What the Bluetooth pins read, before and after a power-on: one bit each, so
+// a trial says whether the probe's own writes took and whether the controller
+// drives anything back.
+//   bit 0  REG_ON reads high after the power-on
+//   bit 1  DEV_WAKE reads high after it
+//   bit 2  the DBO flip-flop reads high after it
+//   bit 3  host wake reads high after it (read as a GPIO input)
+//   bit 4  REG_ON read high at handoff
+//   bit 5  host wake read high at handoff
+//   bit 6  the receive FIFO held a byte after the power-on
+//   bit 7  the controller answered HCI Reset
+int tokay_bt_pins(void) {
+    bt_ticks();
+    unsigned bits = 0;
+    if (bt_pin_input(BT_HOST_WAKE, BT_HOST_WAKE_PIN) && bt_pin_level(BT_HOST_WAKE, BT_HOST_WAKE_PIN) > 0)
+        bits |= 1u << 5;
+    if (bt_pin_level(BT_REG_ON, 0) > 0) bits |= 1u << 4;
+    if (!bt_clocks_enable()) return BT_CLOCK_FAILED;
+    if (!bt_bus_setup()) return 0;
+    if (!bt_power_on()) return 0;
+    bt_delay_us(200000);
+    if (bt_pin_level(BT_REG_ON, 0) > 0) bits |= 1u << 0;
+    if (bt_pin_level(BT_DEV_WAKE, 0) > 0) bits |= 1u << 1;
+    if (bt_pin_level(BT_DBO, BT_DBO_PIN) > 0) bits |= 1u << 2;
+    if (bt_pin_input(BT_HOST_WAKE, BT_HOST_WAKE_PIN) && bt_pin_level(BT_HOST_WAKE, BT_HOST_WAKE_PIN) > 0)
+        bits |= 1u << 3;
+    uint32_t status = 0;
+    if (!bt_read(BT_UART + BT_UFSTAT, &status) && (status & BT_UFSTAT_RX_MASK)) bits |= 1u << 6;
+    if (bt_hci_reset(200000u) == 0) bits |= 1u << 7;
+    out_str("bt: pins "); out_hex(bits); out_char('\n');
+    return (int)bits;
 }
 #endif
 

@@ -594,6 +594,8 @@ void loader_main(u64 image, u64 image_end) {
     int radio_report = tokay_bt_strap_sweep();
 #elif defined(TOKAY_BT_PULSE_SWEEP)
     int radio_report = tokay_bt_pulse_sweep();
+#elif defined(TOKAY_BT_PINS)
+    int radio_report = tokay_bt_pins();
 #elif defined(TOKAY_BT_LINE)
     int radio_report = tokay_bt_line();
 #elif defined(TOKAY_BT_POWER_SWEEP)
