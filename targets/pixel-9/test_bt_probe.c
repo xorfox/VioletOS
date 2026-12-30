@@ -137,6 +137,9 @@ int probe_write32(uint64_t addr, uint32_t value) {
 // The loader's timer: one millisecond of the counter per call, so the
 // bring-up's waits and receive timeouts run instantly.
 uint64_t read_counter(void) { counter += 24576; return counter; }
+// The secure monitor's register write: the fake records it as an ordinary write
+// so the AoC power-domain step reads back what it asked for.
+uint64_t el3_write_reg(uint64_t addr, uint32_t value) { probe_write32(addr, value); return 0; }
 void read_cpu_state(uint64_t out[10]) { memset(out, 0, 80); out[3] = 24576000ul; }
 
 #include "loader/bt_probe.c"

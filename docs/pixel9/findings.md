@@ -372,9 +372,18 @@ does reach the Mac and a zero is a real zero.
   UART18 bring-up cannot reach it while the AoC owns the chip, and why
   `stty -F /dev/ttySAC18` reports the default 9600 baud with flow control off
   while Bluetooth is on. The probe answered on this port earlier in the session,
-  so the direct path does exist when the AoC is not driving the chip; the next
-  step is to stop the AoC's offload (its power domain `pd-aoc` or the `aoc_req`
-  block) before the bring-up, or to speak the CHRE offload protocol.
+  so the direct path does exist when the AoC is not driving the chip.
+- **Neither stopping the AoC nor the transport straps brings it back.** The
+  coprocessor's power domain is `pd-aoc@15462280` (`need_smc = <0x19010204>`,
+  `status = "disabled"` because the coprocessor is always on); its control and
+  status registers both read 1, and clearing the control register - through the
+  secure monitor first, then plain MMIO - leaves the bring-up reading 0, with
+  the phone coming back to Fastboot rather than hanging. The transport straps
+  were swept too: host wake held low and high across the power-on, the flip-flop
+  held low, and device wake held low, each with four HCI Resets; none answered.
+  What is left is the offload protocol itself: the HAL's
+  `/dev/acd-chre_bt_offload_ctl`, `_data_tx` and `_data_rx` are the only path to
+  the controller from the application processor.
 - **The host driver's flow control is not the answer either.** `bcm_open`
   refuses to open the port without flow control, and the serial driver then sets
   UMCON's auto-flow-control bit (`0x10`) and clears the FIFO trigger field, so

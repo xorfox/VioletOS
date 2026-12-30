@@ -31,6 +31,7 @@
 
 int probe_read32(uint64_t addr, uint32_t *out);
 int probe_write32(uint64_t addr, uint32_t value);
+uint64_t el3_write_reg(uint64_t addr, uint32_t value);
 uint64_t read_counter(void);
 void read_cpu_state(uint64_t out[10]);
 
@@ -461,6 +462,31 @@ static int bt_clock_divider(uint32_t ratio) {
 }
 #endif
 
+#ifdef TOKAY_BT_AOC_OFF
+// The controller's HCI runs through the always-on coprocessor: the stock HAL
+// holds /dev/acd-chre_bt_offload_* and only the debug port on UART18. Its power
+// domain is pd-aoc at 0x15462280, which the device tree marks status=disabled
+// because the coprocessor is always on; its control register reads 1 (on).
+// Clearing it takes the coprocessor out of the path so the probe can drive the
+// controller's own UART. The write goes through the secure monitor first, as
+// the device tree's need_smc asks, and falls back to plain MMIO.
+#define BT_AOC_PD_CONTROL 0x15462280ul
+static int bt_aoc_off(void) {
+    uint32_t before = 0, after = 0;
+    if (bt_read(BT_AOC_PD_CONTROL, &before)) { out_str("bt: pd-aoc read failed\n"); return 0; }
+    out_str("bt: pd-aoc control "); out_hex(before); out_char('\n');
+    el3_write_reg(BT_AOC_PD_CONTROL, 0u);
+    if (bt_read(BT_AOC_PD_CONTROL, &after) && bt_write(BT_AOC_PD_CONTROL, 0u)) {
+        out_str("bt: pd-aoc write failed\n");
+        return 0;
+    }
+    bt_read(BT_AOC_PD_CONTROL, &after);
+    out_str("bt: pd-aoc now "); out_hex(after); out_char('\n');
+    bt_delay_us(100000);
+    return 1;
+}
+#endif
+
 // Force one clock gate on: manual, clock running, no automatic gating. The
 // touch probe does the same for USI2's gates.
 static int bt_clock_gate_on(uint64_t address) {
@@ -694,6 +720,9 @@ static int bt_power_and_reset(unsigned attempt) {
 int tokay_bt_bringup(void) {
     bt_ticks();
     bt_saw_bytes = 0;
+#ifdef TOKAY_BT_AOC_OFF
+    if (!bt_aoc_off()) return BT_PIN_FAILED;
+#endif
     if (!bt_clocks_enable()) { out_str("bt: clock path did not take\n"); return BT_CLOCK_FAILED; }
     out_str("bt: Broadcom controller on UART18, rate ");
     out_dec(TOKAY_BT_BAUD_RATE); out_str(" rts "); out_dec(TOKAY_BT_RTS); out_char('\n');
@@ -807,6 +836,73 @@ int tokay_bt_diag(void) {
     if (!bt_read(BT_UART_PINS, &word) && (word & 0xffffu) == 0x2222u) bits |= 1u << 7;
     out_str("bt: diagnostic bits "); out_hex(bits); out_char('\n');
     return (int)bits;
+}
+#endif
+
+#ifdef TOKAY_BT_STRAP_SWEEP
+// The controller's transport is chosen by a strap it latches at power-up: the
+// Switch's CYW4356 latches it from BT_HOST_WAKE a few milliseconds after POR,
+// and the stock stack here drives the controller through the AoC, which is why
+// the AP-facing UART18 is only a debug port. Each variant parks a strap at a
+// level across the power-on and then tries HCI Reset; the report is the variant
+// that answered, or 0.
+#define BT_STRAP_COUNT 5
+
+static int bt_strap_variant(unsigned which) {
+    switch (which) {
+    case 0: break;                                                  // as the stock pinctrl leaves it
+    case 1: if (!bt_pin_output(BT_HOST_WAKE, BT_HOST_WAKE_PIN, 0)) return 0; break;   // host wake low
+    case 2: if (!bt_pin_output(BT_HOST_WAKE, BT_HOST_WAKE_PIN, 1)) return 0; break;   // host wake high
+    case 3: if (!bt_pin_output(BT_DBO, BT_DBO_PIN, 0)) return 0; break;             // flip-flop low
+    case 4: if (!bt_pin_output(BT_DEV_WAKE, 0, 0)) return 0; break;                 // device wake low
+    default: break;
+    }
+    return 1;
+}
+
+static void bt_strap_release(unsigned which) {
+    switch (which) {
+    case 1: case 2: bt_pin_input(BT_HOST_WAKE, BT_HOST_WAKE_PIN); break;
+    case 3: bt_pin_output(BT_DBO, BT_DBO_PIN, 1); break;
+    case 4: bt_pin_output(BT_DEV_WAKE, 0, 1); break;
+    default: break;
+    }
+}
+
+int tokay_bt_strap_sweep(void) {
+    bt_ticks();
+    out_str("bt: sweeping "); out_dec(BT_STRAP_COUNT); out_str(" transport straps\n");
+    if (!bt_clocks_enable()) return BT_CLOCK_FAILED;
+    if (!bt_bus_setup()) return BT_BUS_FAILED;
+    for (unsigned i = 0; i < BT_STRAP_COUNT; i++) {
+        if (!bt_power_off()) return BT_PIN_FAILED;
+        bt_delay_us(300000);
+        if (!bt_strap_variant(i)) return BT_PIN_FAILED;
+        if (!bt_power_on()) return BT_PIN_FAILED;
+        bt_delay_us(100000);
+        bt_strap_release(i);
+        if (!bt_uart_configure(TOKAY_BT_BAUD_RATE, 0)) return BT_PIN_FAILED;
+        bt_uart_flush();
+        bt_uart_drain(100000);
+        bt_saw_bytes = 0;
+        bt_delay_us(1000);
+        int status = -1;
+        for (unsigned k = 0; k < TOKAY_BT_RESETS; k++) {
+            status = bt_hci_reset(200000u);
+            if (status >= 0) break;
+            bt_uart_drain(20000);
+            bt_delay_us(10000);
+        }
+        out_str("bt: strap "); out_dec(i + 1);
+        out_str(" reset status "); out_dec(status < 0 ? 999 : (uint64_t)status);
+        out_str(" bytes "); out_dec(bt_saw_bytes ? 1 : 0); out_char('\n');
+        if (status == 0) {
+            out_str("bt: the controller answered with strap "); out_dec(i + 1); out_char('\n');
+            return (int)(i + 1);
+        }
+    }
+    out_str("bt: no strap answered\n");
+    return 0;
 }
 #endif
 
