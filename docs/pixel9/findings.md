@@ -484,6 +484,18 @@ does reach the Mac and a zero is a real zero.
   1x1024B down, which is enough to find it by scanning the 48 MB region at
   `0x94000000`.
 
+- **What the channel device does with a write.** The per-service char device
+  hands the buffer straight to the ring - `aoc_service_write(service, buffer,
+  ...)` - so the driver adds no framing of its own, and whatever the HAL writes
+  is the CHRE offload message itself. With the HAL stopped, a raw HCI Reset
+  (`01 03 0c 00`) written to `/dev/acd-chre_bt_offload_data_tx` is accepted
+  (write returns 0) but nothing comes back on `_data_rx` within five seconds,
+  so the offload has to be started first. The control service's counters say
+  how small that handshake is: `chre_bt_offload_ctl` is 16 slots of 64 bytes
+  with `Tx:2 Rx:2`, two messages each way. Learning those two messages is the
+  next step, and the phone has no `strace`, so they have to come from the HAL
+  itself or from the unpublished `acd` driver.
+
 ## What remains outside this milestone
 
 - Secondary CPU startup is not implemented; the Pixel image runs on one core. Storage, Wi-Fi, cellular, audio, camera, fingerprint, power management and USB diagnostics remain drivers to port, not claims of a complete daily-phone feature set.
