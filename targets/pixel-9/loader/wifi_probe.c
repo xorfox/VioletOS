@@ -70,6 +70,28 @@ static int wifi_pin_output(unsigned pin, int level) {
 // The clock request is a hardware function, not a GPIO: the stock tree's
 // pcie1_clkreq group muxes gph3-1 to function 2. Left as a GPIO the endpoint
 // never gets its reference clock, and the link stops in POLL ACTIVE.
+// The endpoint's configuration window and the outbound ATU, as the driver
+// programs them after the link is up: viewport 0, CFG0, bus 1 device 0
+// function 0, mapped at the DTS's config window.
+#define WIFI_CFG_BASE 0x60ffe000ul
+#define WIFI_CFG_SIZE 0x2000u
+static int wifi_atu_cfg0(void) {
+    static const struct { uint32_t offset; uint32_t value; } atu[] = {
+        { 0x300008, (uint32_t)WIFI_CFG_BASE },                          // lower base
+        { 0x30000c, 0u },                                               // upper base
+        { 0x300010, (uint32_t)WIFI_CFG_BASE + WIFI_CFG_SIZE - 1u },     // limit
+        { 0x300014, (1u << 24) | (0u << 19) | (0u << 16) },             // bus 1, dev 0, func 0
+        { 0x300018, 0u },                                               // upper target
+        { 0x300000, 0x4u },                                             // CR1: CFG0
+        { 0x300004, 0x80000000u },                                      // CR2: enable
+    };
+    for (unsigned i = 0; i < sizeof atu / sizeof atu[0]; i++)
+        if (probe_write32(RADIO_PCIE1_DBI + atu[i].offset, atu[i].value)) return 0;
+    // The driver drops the transfer-pending bit once the windows are programmed.
+    if (probe_write32(WIFI_ELBI + 0x074, 0u)) return 0;
+    return 1;
+}
+
 static int wifi_clkreq_function(void) {
     uint32_t con = 0;
     if (probe_read32(WIFI_PIN_BANK, &con)) return 0;
@@ -497,9 +519,27 @@ int tokay_wifi_bringup(void) {
     }
     out_str("wifi: link word "); out_hex(word);
     out_str(" state "); out_hex(radio_ltssm_state(word)); out_char('\n');
+    // 0x11 is L0: the state the driver waits for before it programs the windows.
+    if (radio_ltssm_state(word) != 0x11u) {
+        // One more than the state, so 0 still means the read failed: where the
+        // training stops says what is missing.
+        return 1 + (int)radio_ltssm_state(word);
+    }
+#ifdef TOKAY_WIFI_ENDPOINT
+    // The link is up: program the outbound configuration window the driver
+    // programs after establish_link, then read the endpoint's first
+    // configuration word. The report is one byte of it, so four trials spell out
+    // the vendor and device identifiers.
+    if (!wifi_atu_cfg0()) { out_str("wifi: ATU programming failed\n"); return 0; }
+    uint32_t id = 0;
+    if (probe_read32(WIFI_CFG_BASE, &id)) { out_str("wifi: config read failed\n"); return 0; }
+    out_str("wifi: endpoint id "); out_hex(id); out_char('\n');
+    return (int)((id >> (8 * TOKAY_WIFI_ENDPOINT_BYTE)) & 0xffu);
+#else
     // One more than the link state machine's state, so 0 still means the read
     // failed: where the training stops says what is missing.
     return 1 + (int)radio_ltssm_state(word);
+#endif
 #endif
     for (unsigned i = 0; i < 200; i++) {
         if (probe_read32(WIFI_ELBI + WIFI_ELBI_RDLH_LINKUP, &word)) {

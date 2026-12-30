@@ -108,7 +108,7 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           wifi_bringup=False, wifi_stage=1, wifi_field=None,
           wifi_clocks=False, wifi_force_clocks=False, wifi_rc=False, wifi_stop_after=0,
           wifi_link_once=False, wifi_link_delay_us=50000, wifi_perst_delay_us=15000,
-          wifi_regon_delay_us=10000):
+          wifi_regon_delay_us=10000, wifi_endpoint_byte=None):
     out.mkdir(parents=True, exist_ok=True)
     if usb and (qemu or stage):
         sys.exit("pixel-9: --usb currently supports only the on-handset probe")
@@ -336,6 +336,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
             flags.append(f"-DTOKAY_WIFI_PERST_DELAY_US={wifi_perst_delay_us}ull")
         if wifi_regon_delay_us != 10000:
             flags.append(f"-DTOKAY_WIFI_REGON_DELAY_US={wifi_regon_delay_us}ull")
+        if wifi_endpoint_byte is not None:
+            flags += ["-DTOKAY_WIFI_ENDPOINT", f"-DTOKAY_WIFI_ENDPOINT_BYTE={wifi_endpoint_byte}"]
         if wifi_force_clocks:
             flags.append("-DTOKAY_WIFI_FORCE_CLOCKS")
     if display_probe:
@@ -527,6 +529,10 @@ def main():
     p.add_argument("--bt-field", choices=("chip", "version", "address"), help="with --bt-bringup, report a nibble of this field instead of the outcome code")
     p.add_argument("--bt-nibble", type=int, default=0, help="which nibble of --bt-field to report (0 is the low nibble of its first byte)")
     p.add_argument("--wifi-bringup", action="store_true", help="with --radio-probe, power the Wi-Fi endpoint and, from stage 2, try to bring its PCIe link up; the outcome is reported through the hold")
+    p.add_argument("--wifi-endpoint-byte", type=int,
+                   help="with --wifi-bringup --wifi-stage 2 --wifi-link-once, program the outbound configuration "
+                        "window once the link is up and report this byte (0-3) of the endpoint's first "
+                        "configuration word: byte 0 is the vendor's low byte, byte 2 the device's")
     p.add_argument("--wifi-regon-delay-us", type=int, default=10000,
                    help="how long to wait after WLAN_EN goes high before PERST (default 10000, which is what "
                         "bcmdhd asks for; a chip whose own core has to start first may want longer)")
@@ -602,7 +608,7 @@ def main():
           args.bt_line, args.bt_pulse_sweep, args.bt_dbo_old,
           args.wifi_bringup, args.wifi_stage, wifi_field, args.wifi_clocks, args.wifi_force_clocks,
           args.wifi_rc, args.wifi_stop_after, args.wifi_link_once, args.wifi_link_delay_us,
-          args.wifi_perst_delay_us, args.wifi_regon_delay_us)
+          args.wifi_perst_delay_us, args.wifi_regon_delay_us, args.wifi_endpoint_byte)
 
 
 if __name__ == "__main__":
