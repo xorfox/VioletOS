@@ -496,6 +496,13 @@ does reach the Mac and a zero is a real zero.
   next step, and the phone has no `strace`, so they have to come from the HAL
   itself or from the unpublished `acd` driver.
 
+- **The live DRAM is not readable either.** Creating `/dev/mem` and reading the
+  AoC region returns `No such device or address`, so this kernel refuses that
+  address and the ring cannot be read back that way. Capturing the two control
+  messages therefore means running the HAL by hand with an `LD_PRELOAD` shim on
+  `write()`, or finding the `acd` driver source; the channel device's own read
+  only returns what the coprocessor sent, not what the host wrote.
+
 ## What remains outside this milestone
 
 - Secondary CPU startup is not implemented; the Pixel image runs on one core. Storage, Wi-Fi, cellular, audio, camera, fingerprint, power management and USB diagnostics remain drivers to port, not claims of a complete daily-phone feature set.
