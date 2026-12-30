@@ -425,7 +425,12 @@ does reach the Mac and a zero is a real zero.
   live in `aoc_ipc_core.h` and `aoc_ipc_core_internal.h`, which the driver
   includes but which are not in the module's published file list, and the
   `aoc.bin` image is not in the extracted vendor firmware either. Those two are
-  what the next session needs first.
+  what the next session needs first. Neither is reachable from a public mirror:
+  the module's published tree has no `aoc_ipc_core.h`, and the extracted vendor
+  firmware holds only the `bcmdhd` files. Both are on the handset - `aoc.bin`
+  under `/vendor/firmware`, and the ring structures in the loaded driver, which
+  prints each service's ring sizes through its own debug view - so they need a
+  root shell on the phone to read.
 - **The host driver's flow control is not the answer either.** `bcm_open`
   refuses to open the port without flow control, and the serial driver then sets
   UMCON's auto-flow-control bit (`0x10`) and clears the FIFO trigger field, so
