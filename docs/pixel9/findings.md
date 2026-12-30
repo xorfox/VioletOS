@@ -246,9 +246,24 @@ does reach the Mac and a zero is a real zero.
   drive on PERST and the clock request and a pull on the clock request, and with
   only the functions set the link stopped in DETECT ACT. **With all of it, the
   link state machine reaches L0 (state `0x11`) — the PCIe link to the Broadcom
-  endpoint is up, in two consecutive trials.** What is left is the endpoint's own
-  configuration space: the root complex's ATU and BAR programming, which is what
-  `dw_pcie_setup_rc` does after the link is up.
+  endpoint is up, in two consecutive trials.**
+- **The probe reads the endpoint's identity over that link.** With the link in
+  L0 it programs the outbound configuration window the driver programs after
+  `establish_link` (viewport 0, CFG0, bus 1 device 0 function 0, mapped at the
+  device tree's config window `0x60ffe000`, limit `0x2000`, and the
+  transfer-pending bit dropped) and reads the endpoint's first configuration
+  word, one byte per trial:
+
+  | byte | value | |
+  |---|---|---|
+  | 0 | 228 = `0xe4` | vendor, low |
+  | 1 | 20 = `0x14` | vendor, high |
+  | 2 | 56 = `0x38` | device, low |
+  | 3 | 68 = `0x44` | device, high |
+
+  **Vendor `0x14e4`, device `0x4438`** — a Broadcom endpoint, which is the
+  `bcm4390` the stock tree's `android,bcmdhd_wlan` node names. What is left is
+  the endpoint's memory windows and its own driver.
 - **Two traps in reading a trial.** A report whose own running time exceeds its
   hold budget clamps to a one-second hold, so every value reads the same; and a
   trial that comes back as Android is about thirty seconds longer than one that
