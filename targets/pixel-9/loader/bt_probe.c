@@ -1098,23 +1098,20 @@ int tokay_bt_pulse_sweep(void) {
 #endif
 
 #ifdef TOKAY_BT_PINS
-// What the Bluetooth pins read, before and after a power-on: one bit each, so
-// a trial says whether the probe's own writes took and whether the controller
-// drives anything back.
+// What the Bluetooth pins read, and whether they stay the probe's: one bit
+// each, so a trial says whether the power sequence took, whether the controller
+// drives anything back, and whether something else reclaims the pads.
 //   bit 0  REG_ON reads high after the power-on
 //   bit 1  DEV_WAKE reads high after it
 //   bit 2  the DBO flip-flop reads high after it
 //   bit 3  host wake reads high after it (read as a GPIO input)
-//   bit 4  REG_ON read high at handoff
-//   bit 5  host wake read high at handoff
+//   bit 4  REG_ON still reads high after the exchange
+//   bit 5  DEV_WAKE still reads high after the exchange
 //   bit 6  the receive FIFO held a byte after the power-on
 //   bit 7  the controller answered HCI Reset
 int tokay_bt_pins(void) {
     bt_ticks();
     unsigned bits = 0;
-    if (bt_pin_input(BT_HOST_WAKE, BT_HOST_WAKE_PIN) && bt_pin_level(BT_HOST_WAKE, BT_HOST_WAKE_PIN) > 0)
-        bits |= 1u << 5;
-    if (bt_pin_level(BT_REG_ON, 0) > 0) bits |= 1u << 4;
     if (!bt_clocks_enable()) return BT_CLOCK_FAILED;
     if (!bt_bus_setup()) return 0;
     if (!bt_power_on()) return 0;
@@ -1127,6 +1124,11 @@ int tokay_bt_pins(void) {
     uint32_t status = 0;
     if (!bt_read(BT_UART + BT_UFSTAT, &status) && (status & BT_UFSTAT_RX_MASK)) bits |= 1u << 6;
     if (bt_hci_reset(200000u) == 0) bits |= 1u << 7;
+    // A pad the coprocessor owns reads back here and still does not move, so the
+    // second read says whether the probe's writes are still in force once the
+    // exchange has run.
+    if (bt_pin_level(BT_REG_ON, 0) > 0) bits |= 1u << 4;
+    if (bt_pin_level(BT_DEV_WAKE, 0) > 0) bits |= 1u << 5;
     out_str("bt: pins "); out_hex(bits); out_char('\n');
     return (int)bits;
 }

@@ -623,6 +623,24 @@ does reach the Mac and a zero is a real zero.
   state where the coprocessor has no firmware cannot be produced that way; it is
   the fourth time a kernel-side action has done that.
 
+- **A cold handoff does not bring the controller back either.** With the handset
+  fully powered off and then started into the bootloader, the known-good 40 MHz
+  image reports 0 - and so does the same image from a fresh Android boot in which
+  Bluetooth was never touched by hand (Android turns it on itself, and the
+  coprocessor's offload ring reads `Tx:11 Rx:11` / `Tx:2 Rx:2`).
+- **The AP's own driver never powers the controller while Bluetooth works.**
+  `rfkill0` is `nitrous_bluetooth` and its state reads 0 both with Bluetooth on
+  and with it off, and nitrous's log buffer shows it powering the chip *down* at
+  boot (`rfkill: blocked=off`, `Power down BT chip`) after it had already seen the
+  chip alive (`init: IRQ: 501 active: High`, `Timesync: 33631895`). So the chip is
+  powered at boot by something that is not the AP driver, and the AP's driver
+  leaves it off even while the adapter is up.
+- **The power pads stay the probe's.** `--bt-pins` now reads REG_ON and DEV_WAKE
+  again after the exchange: the trial reports 51, which is REG_ON and DEV_WAKE
+  high after the power-on *and* still high afterwards, with host wake low, the
+  receive FIFO empty and HCI Reset unanswered. Nothing reclaims those pads, so the
+  silence is not a pad the coprocessor takes back.
+
 ## What remains outside this milestone
 
 - Secondary CPU startup is not implemented; the Pixel image runs on one core. Storage, Wi-Fi, cellular, audio, camera, fingerprint, power management and USB diagnostics remain drivers to port, not claims of a complete daily-phone feature set.

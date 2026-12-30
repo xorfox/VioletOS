@@ -396,6 +396,7 @@ static void test_pins(void) {
     reset_device();
     int bits = tokay_bt_pins();
     CHECK((bits & 0x3) == 0x3);                     // REG_ON and DEV_WAKE read high after the power-on
+    CHECK((bits & 0x30) == 0x30);                   // and they are still high after the exchange
     CHECK((bits & (1 << 7)) == 0);                  // and HCI Reset answered nothing
     CHECK(has("bt: pins"));
 }
