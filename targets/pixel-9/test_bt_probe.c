@@ -182,7 +182,7 @@ static void reply(uint16_t opcode, int status, const uint8_t *params, size_t cou
 
 static int has(const char *needle) { return strstr(text, needle) != NULL; }
 
-#ifndef TOKAY_BT_PATCH
+#if !defined(TOKAY_BT_PATCH) && !defined(TOKAY_BT_NO_POWER_CYCLE)
 // The plain bring-up's outcome codes. With a patch linked in the bring-up takes
 // the download path instead, and test_patch covers the same ground.
 static void test_power_sequence_and_reset_bytes(void) {
@@ -428,7 +428,7 @@ static void test_patch(void) {
 #endif
 
 int main(void) {
-#ifndef TOKAY_BT_PATCH
+#if !defined(TOKAY_BT_PATCH) && !defined(TOKAY_BT_NO_POWER_CYCLE)
     test_power_sequence_and_reset_bytes();
     test_reset_answered();
     test_reset_rejected();

@@ -306,6 +306,19 @@ does reach the Mac and a zero is a real zero.
   pull, which the probe had left as GPIO inputs), the known-good divider, eight
   counts of the flip-flop's pulses and the twelve-rate sweep have all been tried
   as well.
+- **What the bootloader actually leaves, measured.** The APM divider ratio reads
+  1, so the clock behind UART18 is 400 MHz over two, 200 MHz; UBRDIV and UFRACVAL
+  both read 0, so the host UART is at 200 MHz over sixteen, **12.5 Mbit/s**; and
+  the receive FIFO is empty, so the controller is not sending. Fourteen speeds
+  from 115200 to 12.5 Mbit/s at that clock, with and without a power cycle, all
+  answer nothing — including the handoff speed itself.
+- **Reading the live state needs root, and the RAM-only route does not give it.**
+  `adb root` is refused on this production build and there is no `su` or Magisk.
+  The repository has a rooted `init_boot_root.img` and a `dumpmem` diagnostic
+  boot image, but that image boots into Android Recovery as the unprivileged
+  shell user with no `/dev/mem`, so the reader never runs — the same result the
+  December 24 notes record. Booting the rooted init_boot on its own is refused
+  by the bootloader and it falls back to Fastboot, so nothing was written.
 
 ## What remains outside this milestone
 

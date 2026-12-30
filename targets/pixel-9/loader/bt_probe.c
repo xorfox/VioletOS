@@ -574,6 +574,19 @@ static int bt_patch_download(void) {
 // Returns the Reset status, -1 when nothing answered at all, or
 // BT_ATTEMPT_HARD when a pin or the UART would not take a write.
 static int bt_power_and_reset(unsigned attempt) {
+#ifdef TOKAY_BT_NO_POWER_CYCLE
+    // The controller exactly as the bootloader left it: the pins are not
+    // touched at all, so whatever speed the bootloader and the chip already
+    // agree on is the one the trial speaks.
+    (void)attempt;
+    out_str("bt: the controller as the bootloader left it\n");
+    if (!bt_uart_configure(TOKAY_BT_BAUD_RATE, 0)) { out_str("bt: UART18 setup failed\n"); return BT_ATTEMPT_HARD; }
+    bt_uart_flush();
+    bt_uart_drain(200000);
+    bt_saw_bytes = 0;
+    bt_delay_us(1000);
+    return bt_hci_reset(500000u);
+#endif
 #ifdef TOKAY_BT_POWER_CYCLE
     // The sweep power-cycles before every attempt, and its winning attempt had
     // one in front of it; a single power-on after the bootloader left REG_ON
@@ -885,7 +898,7 @@ int tokay_bt_power_sweep(void) {
 // of the speed that answered, or 0.
 static const uint32_t bt_baud_list[] = {
     115200u, 230400u, 460800u, 921600u, 1000000u, 1500000u, 2000000u, 2500000u,
-    3000000u, 4000000u,
+    3000000u, 4000000u, 6000000u, 8000000u, 10000000u, 12500000u,
 };
 #define BT_BAUD_COUNT (sizeof bt_baud_list / sizeof bt_baud_list[0])
 
