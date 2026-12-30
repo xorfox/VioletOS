@@ -105,6 +105,7 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           bt_clocks=False, bt_patch=None, bt_patch_baud=2000000, bt_init_baud=115200,
           bt_baud_sweep=False, bt_divider=None, bt_no_power_cycle=False, bt_power_sweep=False,
           bt_sweep_minidriver=False, bt_line=False, bt_pulse_sweep=False, bt_dbo_old=False, bt_afc=False,
+          bt_resets=4, bt_attempts=3, bt_attempt_gap_us=0,
           wifi_bringup=False, wifi_stage=1, wifi_field=None,
           wifi_clocks=False, wifi_force_clocks=False, wifi_rc=False, wifi_stop_after=0,
           wifi_link_once=False, wifi_link_delay_us=50000, wifi_perst_delay_us=15000,
@@ -299,6 +300,12 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
             flags.append("-DTOKAY_BT_DBO_OLD")
         if bt_afc:
             flags.append("-DTOKAY_BT_AFC")
+        if bt_resets != 4:
+            flags.append(f"-DTOKAY_BT_RESETS={bt_resets}")
+        if bt_attempts != 3:
+            flags.append(f"-DTOKAY_BT_ATTEMPTS={bt_attempts}")
+        if bt_attempt_gap_us:
+            flags.append(f"-DTOKAY_BT_ATTEMPT_GAP_US={bt_attempt_gap_us}ull")
         if bt_no_power_cycle:
             flags.append("-DTOKAY_BT_NO_POWER_CYCLE")
         if bt_divider is not None:
@@ -493,6 +500,15 @@ def main():
     p.add_argument("--bt-patch-baud", type=int, default=2000000,
                    help="the speed to switch to before the patch (default 2000000; the controller clock here is "
                         "about 40 MHz, so 3 Mbit/s is out of reach)")
+    p.add_argument("--bt-attempts", type=int, default=3,
+                   help="with --bt-bringup, how many power cycles to try before giving up (default 3; the stock "
+                        "stack retries about ten)")
+    p.add_argument("--bt-attempt-gap-us", type=int, default=0,
+                   help="with --bt-bringup, how long to wait between power cycles (default 0; the stock stack "
+                        "retries seconds apart)")
+    p.add_argument("--bt-resets", type=int, default=4,
+                   help="with --bt-bringup, how many HCI Resets to send inside one power cycle (default 4): a "
+                        "controller can lose the first command after it powers on")
     p.add_argument("--bt-afc", action="store_true",
                    help="with --bt-bringup, set the UART's auto-flow-control bit: the stock host driver refuses to "
                         "open this port without flow control, and without it the host never raises RTS in hardware")
@@ -610,7 +626,8 @@ def main():
           args.bt_power_cycle, args.bt_sweep_const, args.bt_diag, args.bt_sweep_pair, args.bt_raw,
           args.bt_clocks, args.bt_patch, args.bt_patch_baud, args.bt_init_baud, args.bt_baud_sweep,
           args.bt_divider, args.bt_no_power_cycle, args.bt_power_sweep, args.bt_sweep_minidriver,
-          args.bt_line, args.bt_pulse_sweep, args.bt_dbo_old, args.bt_afc,
+          args.bt_line, args.bt_pulse_sweep, args.bt_dbo_old, args.bt_afc, args.bt_resets,
+          args.bt_attempts, args.bt_attempt_gap_us,
           args.wifi_bringup, args.wifi_stage, wifi_field, args.wifi_clocks, args.wifi_force_clocks,
           args.wifi_rc, args.wifi_stop_after, args.wifi_link_once, args.wifi_link_delay_us,
           args.wifi_perst_delay_us, args.wifi_regon_delay_us, args.wifi_endpoint_byte)

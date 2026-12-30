@@ -357,6 +357,16 @@ does reach the Mac and a zero is a real zero.
   `nitrous_wake_controller` asserts DEV_WAKE high before every transmission
   (`wake-polarity` defaults to 1 in the device tree, which does not set it), and
   the probe already leaves it high, so that step is covered as well.
+- **The published notes for this controller family do not close it either.**
+  The Pixel 6 Pro and Pixel 7 Pro bring-up notes (omamobile's BLUETOOTH-PLAN)
+  and a Switch bare-metal probe record the same controller family and three
+  concrete behaviours, all of which the probe now does: the first command after
+  a power-on can be lost, so several HCI Resets go out inside one power cycle;
+  the stock stack retries the whole power cycle about ten times, seconds apart,
+  because one boot in five stays silent; and the host port needs flow control.
+  The clock they measure on a cold boot is 196.608 MHz, which is what the
+  divider ratio 1 over PLL_ALV_DIV2 gives here. Ten power cycles two seconds
+  apart with four Resets each still read 0.
 - **Neither flip-flop pulse shape is the answer.** The eight pulse counts were
   swept with nitrous's shape (ending low) and again with the shape the probe
   used when the controller first answered (ending high), at 40 MHz with the

@@ -220,10 +220,11 @@ static void test_power_sequence_and_reset_bytes(void) {
     // The first thing on the wire is HCI Reset: type 1, opcode 0x0c03, no
     // parameters. A controller that answers nothing is retried, so the same
     // command goes out once per attempt.
-    CHECK(tx_len == 4u * TOKAY_BT_ATTEMPTS);
-    for (unsigned attempt = 0; attempt < TOKAY_BT_ATTEMPTS; attempt++) {
-        CHECK(tx[4 * attempt] == 0x01 && tx[4 * attempt + 1] == 0x03 &&
-              tx[4 * attempt + 2] == 0x0c && tx[4 * attempt + 3] == 0x00);
+    // One power cycle per attempt, and several Resets inside each.
+    CHECK(tx_len == 4u * TOKAY_BT_ATTEMPTS * TOKAY_BT_RESETS);
+    for (unsigned i = 0; i < TOKAY_BT_ATTEMPTS * TOKAY_BT_RESETS; i++) {
+        CHECK(tx[4 * i] == 0x01 && tx[4 * i + 1] == 0x03 &&
+              tx[4 * i + 2] == 0x0c && tx[4 * i + 3] == 0x00);
     }
     CHECK(has("bt: attempt 3 HCI Reset status 999"));
     // 8N1, transmit and receive in polling mode, FIFOs on, no RTS by default,
@@ -291,9 +292,10 @@ static void test_retry_after_silence(void) {
     reset_device();
     fake_skip_commands = 1;                                 // the first Reset goes unanswered
     reply(HCI_OP_RESET, 0, 0, 0);
-    CHECK(tokay_bt_bringup() == 2);                         // answered on the second attempt
-    CHECK(has("bt: attempt 1 HCI Reset status 999"));
-    CHECK(has("bt: attempt 2 HCI Reset status 0"));
+    // Several Resets go out inside one power cycle, so the second one answers
+    // and the attempt succeeds without a second power cycle.
+    CHECK(tokay_bt_bringup() == 2);
+    CHECK(has("bt: attempt 1 HCI Reset status 0"));
     CHECK(fake_commands == 3);                              // Reset twice, then Read Local Version
 }
 

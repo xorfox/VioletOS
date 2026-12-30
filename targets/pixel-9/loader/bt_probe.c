@@ -577,6 +577,9 @@ static int bt_patch_download(void) {
 // The clock path would not take the writes the trial asked for. Without a code
 // of its own a sweep reports it as "no speed answered", which is a different
 // thing: the controller was never given a clock.
+#ifndef TOKAY_BT_RESETS
+#define TOKAY_BT_RESETS 4
+#endif
 #define BT_CLOCK_FAILED 9
 // The bus setup or a power pin would not take a write. Without codes of their
 // own these read as a silent controller, which is a different thing.
@@ -589,6 +592,12 @@ static int bt_patch_download(void) {
 
 #ifndef TOKAY_BT_ATTEMPTS
 #define TOKAY_BT_ATTEMPTS 3
+#endif
+// The stock stack retries the whole power cycle several times, seconds apart:
+// the Pixel 6 Pro notes record one boot in five where the controller stays
+// silent, and a boot-time retry that power-cycles up to about ten times.
+#ifndef TOKAY_BT_ATTEMPT_GAP_US
+#define TOKAY_BT_ATTEMPT_GAP_US 0
 #endif
 #define BT_ATTEMPT_HARD (-2)
 
@@ -637,7 +646,18 @@ static int bt_power_and_reset(unsigned attempt) {
     bt_uart_drain(200000);
     bt_saw_bytes = 0;
     bt_delay_us(1000);
-    return bt_hci_reset(500000u);
+    // A Broadcom controller can lose the first command after it powers on: the
+    // Pixel 6 Pro notes record exactly that, with hci_bcm only retrying after
+    // the patch. So Reset goes out several times inside one power cycle before
+    // the attempt is given up, and each attempt still power-cycles behind it.
+    int status = -1;
+    for (unsigned i = 0; i < TOKAY_BT_RESETS; i++) {
+        status = bt_hci_reset(200000u);
+        if (status >= 0) break;
+        bt_uart_drain(20000);
+        bt_delay_us(10000);
+    }
+    return status;
 }
 
 int tokay_bt_bringup(void) {
@@ -655,6 +675,7 @@ int tokay_bt_bringup(void) {
     // download left the chip silent for the rest of the session.
     int status = -1;
     for (unsigned attempt = 0; attempt < TOKAY_BT_ATTEMPTS; attempt++) {
+        if (attempt) bt_delay_us(TOKAY_BT_ATTEMPT_GAP_US);
         status = bt_power_and_reset(attempt);
         if (status == BT_ATTEMPT_HARD) { out_str("bt: a power pin or the UART failed\n"); return BT_PIN_FAILED; }
         out_str("bt: attempt "); out_dec(attempt + 1);
