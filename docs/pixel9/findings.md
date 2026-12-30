@@ -312,13 +312,24 @@ does reach the Mac and a zero is a real zero.
   the receive FIFO is empty, so the controller is not sending. Fourteen speeds
   from 115200 to 12.5 Mbit/s at that clock, with and without a power cycle, all
   answer nothing — including the handoff speed itself.
-- **Reading the live state needs root, and the RAM-only route does not give it.**
-  `adb root` is refused on this production build and there is no `su` or Magisk.
-  The repository has a rooted `init_boot_root.img` and a `dumpmem` diagnostic
-  boot image, but that image boots into Android Recovery as the unprivileged
-  shell user with no `/dev/mem`, so the reader never runs — the same result the
-  December 24 notes record. Booting the rooted init_boot on its own is refused
-  by the bootloader and it falls back to Fastboot, so nothing was written.
+- **The handoff state is not the same on every boot.** After a cold power-off
+  the divider read 1 (200 MHz, so 12.5 Mbit/s); after a warm reboot with Android
+  running it read 0 (400 MHz, so 25 Mbit/s). `REG_ON`'s data bit reads 0 both
+  times, so the controller is powered down at handoff and the probe's power
+  sequence is what brings it up. A trial that assumes a rate is therefore
+  guessing; forcing the divider is the only way to make one mean anything.
+- **Reading the live state through `/dev/mem` hangs the handset.** Rooting by
+  flashing works mechanically (`fastboot flash init_boot_b` succeeds and Android
+  boots from the patched ramdisk), and a first-stage `init` wrapper runs and can
+  write to `/dev/kmsg`, which `logcat -b kernel` reads. But every build that
+  read the MMIO registers from a running kernel took the phone off the USB bus
+  and it needed a power hold to come back. The probe reads the same registers
+  safely from its own EL1 mapping; the kernel's `/dev/mem` path does not. The
+  stock `init_boot` was restored afterwards.
+- **Neither flip-flop pulse shape is the answer.** The eight pulse counts were
+  swept with nitrous's shape (ending low) and again with the shape the probe
+  used when the controller first answered (ending high), at 40 MHz with the
+  divider forced to 9. Nothing answers.
 
 ## What remains outside this milestone
 

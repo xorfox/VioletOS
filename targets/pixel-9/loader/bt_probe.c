@@ -195,6 +195,12 @@ static int bt_dbo_pulse(void) {
     if (bt_write(BT_DBO + 4, dat & ~(1u << BT_DBO_PIN))) return 0;
     bt_delay_us(1);
     if (bt_write(BT_DBO + 4, dat | (1u << BT_DBO_PIN))) return 0;
+#ifdef TOKAY_BT_DBO_OLD
+    // The shape the probe used when the controller first answered: a low pulse
+    // that ends high. nitrous leaves the pin low, and the two differ in the
+    // state the flip-flop ends in, so both are worth a trial.
+    return 1;
+#endif
     bt_delay_us(1);
     return !bt_write(BT_DBO + 4, dat & ~(1u << BT_DBO_PIN));
 }

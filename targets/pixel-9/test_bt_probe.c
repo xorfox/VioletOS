@@ -197,8 +197,13 @@ static void test_power_sequence_and_reset_bytes(void) {
     CHECK((reg(BT_DEV_WAKE) & 0xf) == 1);
     CHECK((reg(BT_DEV_WAKE + 4) & 1) == 1);
     CHECK(((reg(BT_DBO) >> 12) & 0xf) == 1);
-    // nitrous's flip-flop pulse leaves the pin low.
+    // nitrous's flip-flop pulse leaves the pin low; the older shape the probe
+    // used when the controller first answered leaves it high.
+#ifdef TOKAY_BT_DBO_OLD
+    CHECK(((reg(BT_DBO + 4) >> BT_DBO_PIN) & 1) == 1);
+#else
     CHECK(((reg(BT_DBO + 4) >> BT_DBO_PIN) & 1) == 0);
+#endif
     // The host-wake line is the stock tree's external interrupt (function 0xf),
     // not a plain GPIO input.
     CHECK(((reg(BT_HOST_WAKE) >> 24) & 0xf) == 0xf);
