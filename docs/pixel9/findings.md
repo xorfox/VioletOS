@@ -419,6 +419,13 @@ does reach the Mac and a zero is a real zero.
   `regions[]` carry `slots`, `size`, `tx` and `rx`. So a probe needs the AoC
   firmware image, the reserved DRAM base, the ring structures and the Bluetooth
   service's index before it can send anything.
+- **What is pinned and what is still missing for that probe.** The reserved DRAM
+  is `aoc@94000000`, `reg = <0x00 0x94000000 0x3000000>` (48 MB, `no-map`), so
+  the IPC base is that base plus the firmware's `image_size`. The ring structures
+  live in `aoc_ipc_core.h` and `aoc_ipc_core_internal.h`, which the driver
+  includes but which are not in the module's published file list, and the
+  `aoc.bin` image is not in the extracted vendor firmware either. Those two are
+  what the next session needs first.
 - **The host driver's flow control is not the answer either.** `bcm_open`
   refuses to open the port without flow control, and the serial driver then sets
   UMCON's auto-flow-control bit (`0x10`) and clears the FIFO trigger field, so
