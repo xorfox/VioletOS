@@ -393,13 +393,16 @@ const uint8_t bt_patch_start[] = {
 };
 const unsigned bt_patch_size = sizeof bt_patch_start;
 
-static void patch_replies(int with_launch, int with_baud_switch) {
+static void patch_replies(int with_launch, int with_fast_download) {
     static const uint8_t version[] = {0x00, 0x0c, 0x00, 0x0b, 0x00, 0x00, 0x00, 0x00};
     static const uint8_t chip[] = {0xbc, 0x00};
     reply(HCI_OP_RESET, 0, 0, 0);
     reply(HCI_OP_READ_LOCAL_VERSION, 0, version, sizeof version);
     reply(HCI_OP_BCM_CHIP_ID, 0, chip, sizeof chip);
-    if (with_baud_switch) reply(0xfc18, 0, 0, 0);   // Update Baudrate
+    // The baud switch is deliberately not answered: the controller changes
+    // speed as soon as it has the command, so its completion goes out at the
+    // new speed and the host is already listening there.
+    if (with_fast_download) reply(0xfe72, 0, 0, 0);  // Set fast download
     reply(0xfc2e, 0, 0, 0);                          // Download Minidriver
     reply(0xfc4c, 0, 0, 0);                          // Write RAM
     if (with_launch) reply(0xfc4e, 0, 0, 0);         // Launch RAM
@@ -415,24 +418,25 @@ static void test_patch(void) {
     reply(HCI_OP_READ_BD_ADDR, 0, (const uint8_t[]){0x11, 0x22, 0x33, 0x44, 0x55, 0x66}, 6);
     CHECK(tokay_bt_bringup() == 7);                  // patched, and the address answered
     CHECK(has("bt: sent 3 patch records"));
-    CHECK(has("bt: controller switched to 2000000"));
+    CHECK(has("bt: asked for 2000000"));
     CHECK(has("bt: address 0x11 0x22 0x33 0x44 0x55 0x66"));
     // The host's divisors follow the switch: the clock rate over the new speed.
     uint32_t div = (uint32_t)(TOKAY_BT_BAUD_RATE / TOKAY_BT_PATCH_BAUD);
     CHECK(reg(FAKE_UART + BT_UBRDIV) == div / 16 - 1);
     CHECK(reg(FAKE_UART + BT_UFRACVAL) == (div & 15));
 
-    // A record that never answers stops the download and says which one.
+    // A record that never answers stops the download and says which one; the
+    // code is 8 plus the record's block of 256.
     reset_device();
     patch_replies(0, 1);
-    CHECK(tokay_bt_bringup() == 5);
+    CHECK(tokay_bt_bringup() == 8);
     CHECK(has("bt: patch record 2 opcode 0xfc4e failed"));
 
-    // A refused baud switch has its own code.
+    // The fast-download command has to answer before anything goes down.
     reset_device();
     patch_replies(1, 0);
-    CHECK(tokay_bt_bringup() == 4);
-    CHECK(has("bt: baud switch failed"));
+    CHECK(tokay_bt_bringup() == 8);
+    CHECK(has("bt: fast download command failed"));
 
     // Every record down, and the address still silent.
     reset_device();

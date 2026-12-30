@@ -503,6 +503,59 @@ does reach the Mac and a zero is a real zero.
   `write()`, or finding the `acd` driver source; the channel device's own read
   only returns what the coprocessor sent, not what the host wrote.
 
+- **The stock HAL's own bring-up order is in `/vendor/etc/bluetooth/firmware_config.json`.**
+  Two configurations, both `BCM_200.hcd` for chip id 123, differing only in how
+  the firmware data is framed (transport 100 accumulates it, 101 sends it packet
+  by packet) and in the low-power-mode parameters. The setup commands, verbatim:
+
+  ```
+  hci_reset                 01 03 0c 00
+  hci_read_chip_id          01 79 fc 00
+  hci_update_chip_baud_rate 01 18 fc 06 00 00 00 09 3d 00   (4,000,000)
+  hci_set_fast_download     01 72 fe 02 00 01
+  hci_download_minidrv      01 2e fc 00
+  hci_vsc_launch_ram        01 4e fc 04 ff ff ff ff
+  hci_read_fw_version       01 14 0c 00
+  hci_setup_low_power_mode  01 27 fc 0c 01 01 01 01 01 01 01 00 00 00 00 00
+  hci_write_bd_address      01 01 fc 06 1e 4d 13 2b d5 e8
+  ```
+
+  with `load_mini_drv_delay_ms = 50` and `launch_ram_delay_ms = 250`.
+- **`BCM_200.hcd` is 818,034 bytes of 3,174 HCI records**: 3,173 of opcode
+  `0xfc4c` (the largest carrying 255 bytes of parameters) and a final `0xfc4e`
+  launch, which is exactly the file the probe's parser walks. The file itself is
+  a vendor blob and stays out of the tree; it is at
+  `/vendor/firmware/brcm/BCM_200.hcd` on the handset.
+- **Three gaps in the probe's download path, now closed.** It never sent
+  `0xfe72` (fast download) before the minidriver; it waited for a Command
+  Complete to `0xfc18` at the *old* speed, which is what stopped the one patch
+  trial that reached the download (the controller changes speed as soon as it has
+  the command, so its completion goes out at the new speed); and its default
+  patch speed was 2 Mbit/s where the stock configuration asks for 4 Mbit/s. The
+  download now reports how far it got: 8 for a stop before the first record,
+  9..20 for the block of 256 records that failed.
+- **The handoff clock path, measured today.** The divider ratio reads 1 (400 MHz
+  over two, 200 MHz), `MUX_CLKCMU_APM_FUNC` reads select 1 and
+  `MUX_CLKCMU_APM_FUNCSRC` reads select 0 - so the muxes the probe forces are the
+  ones the bootloader already leaves, and the only difference from the trials
+  that answered is the divider (9, 40 MHz).
+- **The known-good configuration still reads 0.** It was tried from a warm
+  Android handoff with Bluetooth off and the HAL stopped, from a Fastboot
+  handoff, with the coprocessor's power domain cleared, and with the bootloader's
+  own 200 MHz divider instead of a forced 40 MHz - all four report outcome 0,
+  which is no byte at all on the wire rather than a parse failure.
+- **On the running handset the controller answers only through the coprocessor.**
+  With the HAL stopped, `/dev/ttySAC18` answers nothing at 9600, 115200 and 1, 2,
+  3 and 4 Mbit/s, with and without flow control, and a passive read for two
+  seconds returns nothing. Android's own stack brings the adapter up after a
+  reboot (`State: ON`, address ending `D9:83`), so the controller and the offload
+  are healthy.
+- **A third kernel-side MMIO read took the phone off the bus.** Dumping
+  `clk_summary`, every controller's `pinmux-pins` and `gpio` through debugfs hung
+  the handset, as reading MMIO through `/dev/mem` did twice before, and it needs
+  a power hold to come back. `stty`, a single `pinmux-pins` and the coprocessor's
+  sysfs attributes stay safe to read.
+
 ## What remains outside this milestone
 
 - Secondary CPU startup is not implemented; the Pixel image runs on one core. Storage, Wi-Fi, cellular, audio, camera, fingerprint, power management and USB diagnostics remain drivers to port, not claims of a complete daily-phone feature set.

@@ -503,9 +503,9 @@ def main():
                         "trial keeps the speed it was switched to")
     p.add_argument("--bt-patch", type=Path,
                    help="with --bt-bringup, a Broadcom .hcd patch to download after the chip id, at --bt-patch-baud")
-    p.add_argument("--bt-patch-baud", type=int, default=2000000,
-                   help="the speed to switch to before the patch (default 2000000; the controller clock here is "
-                        "about 40 MHz, so 3 Mbit/s is out of reach)")
+    p.add_argument("--bt-patch-baud", type=int, default=4000000,
+                   help="the speed to switch to before the patch (default 4000000, which is the speed "
+                        "/vendor/etc/bluetooth/firmware_config.json asks the controller for)")
     p.add_argument("--bt-aoc-off", action="store_true",
                    help="with --bt-bringup, clear the always-on coprocessor's power domain (pd-aoc at 0x15462280) "
                         "before the bring-up, so the controller's own UART is not behind the offload")

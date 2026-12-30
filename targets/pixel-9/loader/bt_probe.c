@@ -557,38 +557,58 @@ extern const unsigned bt_patch_size;
 static int bt_set_baudrate(uint32_t speed) {
     uint8_t param[6] = {0, 0, (uint8_t)speed, (uint8_t)(speed >> 8),
                         (uint8_t)(speed >> 16), (uint8_t)(speed >> 24)};
-    uint8_t reply[16];
-    uint8_t length = 0;
-    if (bt_hci_call_ex(0xfc18, param, sizeof param, reply, sizeof reply, &length, 200000u) < 0) {
-        out_str("bt: baud switch failed\n");
+    // The controller switches as soon as it has the command, so its Command
+    // Complete goes out at the new speed and a host still listening at the old
+    // one sees nothing. The stock HAL's setup command sends 0xfc18 and moves
+    // on; waiting for a reply here is what stopped the one patch trial that
+    // reached the download.
+    if (!bt_hci_command(0xfc18, param, sizeof param)) {
+        out_str("bt: baud switch did not go out\n");
         return 0;
     }
-    out_str("bt: controller switched to "); out_dec(speed); out_char('\n');
     if (!bt_uart_configure_baud(TOKAY_BT_BAUD_RATE, speed, 0)) return 0;
     bt_uart_flush();
+    bt_delay_us(10000);
+    out_str("bt: asked for "); out_dec(speed); out_char('\n');
     return 1;
 }
 
 // The .hcd patch: a sequence of HCI commands, each a two-byte opcode, a length
-// and that many bytes. The driver sends the minidriver command, waits 50 ms,
-// sends every record and waits for its completion, then waits 250 ms.
-static int bt_patch_download(void) {
+// and that many bytes. The stock HAL's order, from
+// /vendor/etc/bluetooth/firmware_config.json, is 0xfe72 with {0, 1} (fast
+// download), 0xfc2e (the minidriver) and a 50 ms wait, every record as its own
+// command, and a 250 ms wait for the launch the last record asks for.
+// `records_out` says how many records went down, so a trial that stops can say
+// where.
+static int bt_patch_download(unsigned *records_out) {
     const uint8_t *p = bt_patch_start, *end = bt_patch_start + bt_patch_size;
     uint8_t reply[64]; // an H4 event carries at most 60 bytes after its header
     uint8_t length = 0;
+    unsigned records = 0;
+    static const uint8_t fast_download[2] = {0x00, 0x01};
+    if (records_out) *records_out = 0;
+    if (bt_hci_call_ex(0xfe72, fast_download, sizeof fast_download, reply, sizeof reply,
+                       &length, 200000u) < 0) {
+        out_str("bt: fast download command failed\n");
+        return 0;
+    }
     if (bt_hci_call(0xfc2e, reply, sizeof reply, &length, 200000u) < 0) {
         out_str("bt: minidriver command failed\n");
         return 0;
     }
     bt_delay_us(50000);
-    unsigned records = 0;
     while (p + 3 <= end) {
         uint16_t opcode = (uint16_t)p[0] | ((uint16_t)p[1] << 8);
         uint8_t plen = p[2];
-        if (p + 3 + plen > end) { out_str("bt: patch is truncated\n"); return 0; }
+        if (p + 3 + plen > end) {
+            out_str("bt: patch is truncated\n");
+            if (records_out) *records_out = records;
+            return 0;
+        }
         if (bt_hci_call_ex(opcode, p + 3, plen, reply, sizeof reply, &length, 200000u) < 0) {
             out_str("bt: patch record "); out_dec(records);
             out_str(" opcode "); out_hex(opcode); out_str(" failed\n");
+            if (records_out) *records_out = records;
             return 0;
         }
         records++;
@@ -596,6 +616,7 @@ static int bt_patch_download(void) {
     }
     out_str("bt: sent "); out_dec(records); out_str(" patch records\n");
     bt_delay_us(250000);
+    if (records_out) *records_out = records;
     return 1;
 }
 #endif
@@ -774,12 +795,18 @@ int tokay_bt_bringup(void) {
     // The controller answers the address only after its patch: switch the
     // baud, download, then ask again. The codes continue the ones above, so a
     // single trial at one second per unit says where the download stopped:
-    //   4  the baud switch was refused or the host could not follow it
-    //   5  the minidriver command or a patch record did not answer
+    //   4  the host could not follow the baud switch
     //   6  every record went down, and the address still did not answer
     //   7  the patch went down and the controller read back its address
+    //   8  the fast-download or minidriver command did not answer
+    //   9..20  a patch record did not answer: 8 plus its block of 256 records
+    unsigned records = 0;
     if (!bt_set_baudrate(TOKAY_BT_PATCH_BAUD)) return 4;
-    if (!bt_patch_download()) return 5;
+    if (!bt_patch_download(&records)) {
+        unsigned blocks = records / 256u;
+        if (blocks > 12u) blocks = 12u;
+        return (int)(8u + blocks);
+    }
     status = bt_hci_call(HCI_OP_READ_BD_ADDR, params, sizeof params, &length, 500000u);
     out_str("bt: Read BD_ADDR after the patch "); out_dec(status < 0 ? 999 : (uint64_t)status);
     out_str(" bytes "); out_dec(length); out_char('\n');
