@@ -407,6 +407,18 @@ does reach the Mac and a zero is a real zero.
   the device tree's `memory-region` names, bind a ring, frame messages and then
   speak CHRE Bluetooth on top. That is a project, not a bring-up step, and it
   is where this investigation stops.
+- **The first concrete step of that project.** The IPC offset is the firmware's
+  own `image_size`: `_aoc_fw_ipc_offset()` returns
+  `le32_to_cpu(header->image_size)` from `struct aoc_superbin_header` (magic,
+  release_type, reserved, **image_size** at offset 12, then the bootloader,
+  uuid-table and section-table fields), and the header sits at
+  `fw->data + aoc_img_header_size(fw)` in the `aoc.bin` the driver requests. The
+  IPC base is that offset translated into the DRAM region the device tree's
+  `memory-region` names (`aoc_dram_translate`), and each service's ring is found
+  inside it with the ring header read as `struct aoc_ipc_service_header`, whose
+  `regions[]` carry `slots`, `size`, `tx` and `rx`. So a probe needs the AoC
+  firmware image, the reserved DRAM base, the ring structures and the Bluetooth
+  service's index before it can send anything.
 - **The host driver's flow control is not the answer either.** `bcm_open`
   refuses to open the port without flow control, and the serial driver then sets
   UMCON's auto-flow-control bit (`0x10`) and clears the FIFO trigger field, so
