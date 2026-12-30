@@ -397,6 +397,16 @@ does reach the Mac and a zero is a real zero.
   Confirming Bluetooth from the probe therefore means implementing the ring
   binding, the message framing and the CHRE Bluetooth offload on top of them -
   a subsystem of its own, not a UART bring-up.
+- **How deep that goes.** The driver takes the IPC base from the coprocessor's
+  own firmware image (`ipc_offset = _aoc_fw_ipc_offset(fw)`), translates it into
+  the shared DRAM (`prvdata->ipc_base = aoc_dram_translate(prvdata,
+  ipc_offset)`) and finds each service's ring inside it
+  (`aoc_service_ring_base(service, prvdata->ipc_base, dir)`), with the ring
+  header read as `struct aoc_ipc_service_header`. So a probe that speaks the
+  offload has to parse the AoC firmware for the IPC offset, map the DRAM region
+  the device tree's `memory-region` names, bind a ring, frame messages and then
+  speak CHRE Bluetooth on top. That is a project, not a bring-up step, and it
+  is where this investigation stops.
 - **The host driver's flow control is not the answer either.** `bcm_open`
   refuses to open the port without flow control, and the serial driver then sets
   UMCON's auto-flow-control bit (`0x10`) and clears the FIFO trigger field, so
