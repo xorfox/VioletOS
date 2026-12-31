@@ -262,7 +262,7 @@ static int has(const char *needle) { return strstr(log_buf, needle) != 0; }
 int main(void) {
     build_model(0);
     log_len = 0;
-    CHECK(tokay_aoc_efw() == 2);          // no control block in the region
+    CHECK(tokay_aoc_efw() == 1);          // no control block in the region
     CHECK(has("no control block"));
 
     build_model(1);

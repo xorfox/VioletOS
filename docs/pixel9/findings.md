@@ -722,6 +722,21 @@ does reach the Mac and a zero is a real zero.
   CHRE running. Loading and starting that nanoapp over the CHRE host channels
   that are present at handoff is what would create `chre_bt_offload_ctl`,
   `_data_tx` and `_data_rx`.
+- **The loader now loads the nanoapp, and the coprocessor does not answer.**
+  The CHRE host protocol is FlatBuffers (`platform/shared/idl/host_messages.fbs`):
+  the root is a `MessageContainer` whose `message` field is a union, and the
+  union value 6 is `LoadNanoappRequest` with `transaction_id`, `app_id`,
+  `app_version`, `target_api_version`, `app_binary`, `fragment_id`,
+  `total_app_size`, `app_binary_file_name`, `app_flags` and
+  `respond_before_start`. The loader builds that message by hand, embeds
+  `blue.so` with `--aoc-nanoapp`, sends it in 800-byte fragments over
+  `com.google.chre` and then reads the same channel: the trial reports 3, which
+  is "the fragments went out and nothing came back". So the message is either
+  not the one the coprocessor expects, or the answer arrives on another channel.
+- **The table the loader finds varies between trials.** The name bits read 3
+  (control and com.google.chre) in one trial and 2 (com.google.chre alone) in
+  the next, so more than one control block is left in the region and which one
+  the scan keeps is not stable.
 - **Every earlier reading of these stages was wrong.** `--aoc-efw` and
   `--aoc-scan` did not define the report path, so the loader fell back to the
   plain radio probe and the client never ran; the "the read faulted" readings

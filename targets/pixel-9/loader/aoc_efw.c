@@ -278,6 +278,163 @@ static uint32_t aoc_ring_read(uint64_t svc, uint8_t *out, uint32_t max) {
     return n;
 }
 
+// ---- the CHRE host protocol: load a nanoapp --------------------------------
+// The coprocessor's Bluetooth side is a CHRE nanoapp the application processor
+// loads: /vendor/etc/chre/blue.so, whose forty-byte header carries the NANO
+// magic, the application id, the version and the flags. The host protocol is
+// FlatBuffers (platform/shared/idl/host_messages.fbs): the root is a
+// MessageContainer table whose message field is a union, and the union value 6
+// is LoadNanoappRequest. A binary is sent in fragments, each with its
+// fragment_id and the total size.
+#ifdef TOKAY_AOC_NANOAPP
+extern const uint8_t aoc_nanoapp_start[];
+extern const unsigned aoc_nanoapp_size;
+#endif
+
+#define CHRE_UNION_LOAD_NANOAPP 6u
+#define CHRE_FRAGMENT_MAX 800u
+
+struct fb_buf {
+    uint8_t data[1024];
+    unsigned len;
+};
+
+static void fb_u8(struct fb_buf *b, uint8_t v) { b->data[b->len++] = v; }
+static void fb_align(struct fb_buf *b, unsigned n) { while (b->len % n) b->data[b->len++] = 0; }
+static void fb_u16(struct fb_buf *b, uint16_t v) {
+    fb_align(b, 2);
+    b->data[b->len++] = (uint8_t)v;
+    b->data[b->len++] = (uint8_t)(v >> 8);
+}
+static void fb_u32(struct fb_buf *b, uint32_t v) {
+    fb_align(b, 4);
+    for (unsigned i = 0; i < 4; i++) b->data[b->len++] = (uint8_t)(v >> (8 * i));
+}
+static void fb_u64(struct fb_buf *b, uint64_t v) {
+    fb_align(b, 8);
+    for (unsigned i = 0; i < 8; i++) b->data[b->len++] = (uint8_t)(v >> (8 * i));
+}
+static void fb_bytes(struct fb_buf *b, const uint8_t *p, unsigned n) {
+    for (unsigned i = 0; i < n; i++) b->data[b->len++] = p[i];
+}
+
+// Build one MessageContainer carrying a LoadNanoappRequest for one fragment.
+// The layout is fixed: the root offset, the binary vector, then each table's
+// vtable immediately before its table.
+__attribute__((unused)) static unsigned chre_build_load(struct fb_buf *b, const uint8_t *chunk, uint32_t chunk_len,
+                                uint32_t fragment_id, uint32_t total_size, uint64_t app_id,
+                                uint32_t app_version, uint32_t target_api, uint32_t flags,
+                                uint16_t client_id) {
+    b->len = 0;
+    fb_u32(b, 0);                                    // the root offset, patched last
+    fb_align(b, 4);
+    unsigned vector = b->len;
+    fb_u32(b, chunk_len);
+    fb_bytes(b, chunk, chunk_len);
+    fb_align(b, 4);
+
+    // LoadNanoappRequest: ten fields, so a vtable of 4 + 20 bytes.
+    fb_align(b, 2);
+    unsigned req_vtable = b->len;
+    fb_u16(b, 4 + 2 * 10);
+    fb_u16(b, 44);                                   // the table's inline size
+    static const uint16_t req_slots[10] = { 4, 8, 16, 20, 24, 28, 32, 0, 36, 40 };
+    for (unsigned i = 0; i < 10; i++) fb_u16(b, req_slots[i]);
+
+    fb_align(b, 4);
+    unsigned req = b->len;
+    fb_u32(b, (uint32_t)(req - req_vtable));         // soffset to the vtable
+    fb_u32(b, 1);                                    // transaction_id
+    fb_u64(b, app_id);
+    fb_u32(b, app_version);
+    fb_u32(b, target_api);
+    fb_u32(b, (uint32_t)(vector - (req + 24)));      // app_binary
+    fb_u32(b, fragment_id);
+    fb_u32(b, total_size);
+    fb_u32(b, flags);
+    fb_u8(b, 0);                                     // respond_before_start
+    fb_align(b, 4);
+
+    // MessageContainer: the union type, the union offset and the host address.
+    fb_align(b, 2);
+    unsigned box_vtable = b->len;
+    fb_u16(b, 4 + 2 * 3);
+    fb_u16(b, 16);
+    fb_u16(b, 4);                                    // message type
+    fb_u16(b, 8);                                    // message
+    fb_u16(b, 12);                                   // host address
+
+    fb_align(b, 4);
+    unsigned box = b->len;
+    fb_u32(b, (uint32_t)(box - box_vtable));
+    fb_u8(b, CHRE_UNION_LOAD_NANOAPP);
+    fb_align(b, 4);
+    fb_u32(b, (uint32_t)(req - (box + 8)));
+    fb_u16(b, client_id);
+    fb_align(b, 4);
+
+    b->data[0] = (uint8_t)box;
+    b->data[1] = (uint8_t)(box >> 8);
+    b->data[2] = (uint8_t)(box >> 16);
+    b->data[3] = (uint8_t)(box >> 24);
+    return b->len;
+}
+
+// Load the nanoapp over the CHRE host channel and say what appeared.
+//   0  the address is not mapped
+//   1  no control block
+//   2  no com.google.chre service
+//   3  the fragments went out and no offload service appeared
+//   4  chre_bt_offload_ctl appeared
+//   5  chre_bt_offload_ctl and _data_tx appeared
+//   6  all three appeared
+__attribute__((unused)) static int chre_load_nanoapp(uint64_t app_id, uint32_t app_version, uint32_t target_api,
+                             uint32_t flags) {
+#ifdef TOKAY_AOC_NANOAPP
+    uint64_t host = aoc_find_service("com.google.chre");
+    if (!host) { out_str("aoc: no com.google.chre service\n"); return 2; }
+    static struct fb_buf buf;
+    uint32_t total = aoc_nanoapp_size;
+    uint32_t fragment = 0;
+    for (uint32_t off = 0; off < total; off += CHRE_FRAGMENT_MAX) {
+        uint32_t n = total - off < CHRE_FRAGMENT_MAX ? total - off : CHRE_FRAGMENT_MAX;
+        unsigned len = chre_build_load(&buf, aoc_nanoapp_start + off, n, ++fragment, total,
+                                       app_id, app_version, target_api, flags, 0);
+        if (!aoc_queue_write(host, buf.data, len)) {
+            out_str("aoc: a fragment did not go out\n");
+            return 3;
+        }
+        aoc_delay_us(2000);
+    }
+    out_str("aoc: sent "); out_dec(fragment); out_str(" fragments\n");
+    // The coprocessor answers on the same channel: a LoadNanoappResponse per
+    // fragment. Reading one says whether the load was accepted at all.
+    int answered = 0;
+    for (int i = 0; i < 8 && !answered; i++) {
+        uint8_t reply[512];
+        uint32_t len = 0;
+        if (!aoc_queue_read(host, reply, sizeof reply, &len)) { aoc_delay_us(5000); continue; }
+        answered = 1;
+        out_str("aoc: a reply of "); out_dec(len); out_str(" bytes:");
+        for (uint32_t k = 0; k < len && k < 24; k++) { out_char(' '); out_hex(reply[k]); }
+        out_char('\n');
+    }
+    // The table is rebuilt when the nanoapp starts, so look again.
+    aoc_find_control();
+    unsigned bits = 0;
+    if (aoc_find_service("chre_bt_offload_ctl")) bits |= 1u;
+    if (aoc_find_service("chre_bt_offload_data_tx")) bits |= 2u;
+    if (aoc_find_service("chre_bt_offload_data_rx")) bits |= 4u;
+    out_str("aoc: offload bits "); out_dec(bits); out_char('\n');
+    if (bits == 7) return 6;
+    if (bits & 1u) return 5;
+    return answered ? 4 : 3;
+#else
+    (void)app_id; (void)app_version; (void)target_api; (void)flags;
+    return 2;
+#endif
+}
+
 // ---- EFW ------------------------------------------------------------------
 static int efw_ctl_send(uint8_t type, const uint8_t *params, unsigned count) {
     uint8_t msg[EFW_CTL_MSG];
@@ -464,7 +621,7 @@ int tokay_aoc_efw(void) {
     if (TOKAY_AOC_EFW_STAGE < 2) return 4;
 
     int found = aoc_find_control();
-    if (found != 2) { out_str("aoc: no control block\n"); return 2; }
+    if (found != 2) { out_str("aoc: no control block\n"); return found; }
 #if TOKAY_AOC_EFW_STAGE == 6
     uint32_t count = 0;
     rd32(aoc_ctrl + AOC_CTRL_SERVICES, &count);
@@ -494,6 +651,9 @@ int tokay_aoc_efw(void) {
         out_str("aoc: chre bits "); out_dec(bits); out_char('\n');
         return (int)bits;
     }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 11
+    return chre_load_nanoapp(0x476f6f676c001013ull, 0x0007000eu, 0x00070d01u, 1u);
 #endif
 #if TOKAY_AOC_EFW_STAGE == 10
     // How many services the block lists, coarsely: 9 means ninety or more, which
