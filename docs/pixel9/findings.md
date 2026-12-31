@@ -798,6 +798,13 @@ does reach the Mac and a zero is a real zero.
   `SM_ERR_INTERNAL_FAILURE`, as is the "nop" form with the same arguments; with
   the queue's index - 0 for the receive ring, 1 for the transmit ring - it is
   accepted.
+- **Trusty does write into both rings - somewhere this side does not read.**
+  With sixteen kilobytes a ring, a sum over the whole of both rings changes
+  after the kick, and the first change in each is in the last kilobyte, beyond
+  where the split-virtqueue layout puts the used ring for the queue size and
+  alignment the descriptor names. That queue size is under sixty-four, which
+  puts this side's used ring at 4096. In one trial of the same build nothing
+  changed at all, so the write is not deterministic either.
 - **The ring is accepted, and Trusty still writes nothing into it.** With the
   accepted kick, a sum over both pages of both rings is unchanged across the
   wait, and the used index stays zero. The ring Trusty asked for has a queue

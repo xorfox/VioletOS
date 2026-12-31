@@ -263,7 +263,8 @@ __attribute__((unused)) static int trusty_share_code(uint64_t r0, uint64_t r2) {
 #define TIPC_TX_BUFFERS 2u
 #define TIPC_BUF_BYTES   4096u
 
-static uint8_t tipc_vring_mem[2][8192] __attribute__((aligned(4096)));
+#define TIPC_RING_BYTES 16384u
+static uint8_t tipc_vring_mem[2][TIPC_RING_BYTES] __attribute__((aligned(4096)));
 static uint8_t tipc_rx_buf[TIPC_RX_BUFFERS][TIPC_BUF_BYTES] __attribute__((aligned(4096)));
 static uint8_t tipc_tx_buf[TIPC_TX_BUFFERS][TIPC_BUF_BYTES] __attribute__((aligned(4096)));
 static uint64_t tipc_rx_id[TIPC_RX_BUFFERS], tipc_tx_id[TIPC_TX_BUFFERS];
@@ -275,12 +276,29 @@ typedef struct {
 
 static tipc_vring tipc_rings[2];
 static uint32_t tipc_vdev_notifyid;
+static uint32_t tipc_change[2];      // the kilobyte of each ring that changed
+static int tipc_descr_changed;
+static uint32_t tipc_change_at[2];   // the first changed word's offset, in bytes
 static uint32_t tipc_ring_num, tipc_ring_align, tipc_ring_size;
 static int tipc_share_uncached;   // share the rings and the buffers uncached
 static int tipc_start_first;      // start the framework's device before the handshake
+static int tipc_id_kind;          // 0 the framework handle, 1 an old-style id, 2 the address
+static int tipc_all_features;     // negotiate every feature Trusty offers
+
+// The ring's layout. Trusty writes beyond the place the plain split-virtqueue
+// layout puts the used ring, which is what a layout that aligns the available
+// ring to the descriptor's alignment as well would do: with a page of
+// alignment and a queue of sixteen, the available ring sits at 4096 and the
+// used ring at 8192.
+static int vring_align_avail;
+
+static uint32_t vring_avail_offset(uint32_t num, uint32_t align) {
+    if (!vring_align_avail) return 16u * num;
+    return (16u * num + align - 1u) & ~(align - 1u);
+}
 
 static uint32_t vring_used_offset(uint32_t num, uint32_t align) {
-    uint32_t avail_end = 16u * num + 6u + 2u * num;
+    uint32_t avail_end = vring_avail_offset(num, align) + 6u + 2u * num;
     return (avail_end + align - 1u) & ~(align - 1u);
 }
 
@@ -297,7 +315,7 @@ static void vring_add(tipc_vring *vr, uint32_t index, uint64_t addr, uint32_t le
     *(uint32_t *)(desc + 8) = len;
     *(uint16_t *)(desc + 12) = flags;
     *(uint16_t *)(desc + 14) = 0;
-    uint8_t *avail = vr->base + 16u * vr->num;
+    uint8_t *avail = vr->base + vring_avail_offset(vr->num, vr->align);
     uint16_t idx = *(uint16_t *)(avail + 2);
     *(uint16_t *)(avail + 4 + 2 * (idx % vr->num)) = (uint16_t)index;
     *(uint16_t *)(avail + 2) = (uint16_t)(idx + 1u);
@@ -359,13 +377,23 @@ static uint64_t vring_kick(tipc_vring *vr, uint32_t queue) {
 // all - the used ring can sit in the second page.
 static uint32_t tipc_ring_sum(const uint8_t *base) {
     uint32_t sum = 0;
-    for (uint32_t i = 0; i < 8192; i += 4) sum = sum * 31u + *(const uint32_t *)(base + i);
+    for (uint32_t i = 0; i < TIPC_RING_BYTES; i += 4) sum = sum * 31u + *(const uint32_t *)(base + i);
     return sum;
+}
+
+// What a ring and a buffer advertise as their address: the framework's object
+// handle, the old-style id the driver passes below the memory-object API - the
+// physical address with the page attributes and the MAIR byte - or the bare
+// address.
+static uint64_t tipc_id_for(uint64_t phys, uint64_t handle) {
+    if (tipc_id_kind == 1) return (phys | 0x703ul) | (0xfful << 48);
+    if (tipc_id_kind == 2) return phys;
+    return handle;
 }
 
 // The first word of a ring that differs from what it was, in units of 64 bytes.
 static uint32_t tipc_first_change(const uint8_t *base, const uint8_t *was) {
-    for (uint32_t i = 0; i < 8192; i += 4)
+    for (uint32_t i = 0; i < TIPC_RING_BYTES; i += 4)
         if (*(const uint32_t *)(base + i) != *(const uint32_t *)(was + i)) return i / 64;
     return 0xffffffffu;
 }
@@ -460,7 +488,7 @@ __attribute__((unused)) static int trusty_tipc_connect(uint32_t *remote_out) {
     *(uint8_t *)(vdev + 20) = 0;
     *(uint8_t *)(vdev + 20) = VIRTIO_CONFIG_S_ACKNOWLEDGE;
     *(uint8_t *)(vdev + 20) |= VIRTIO_CONFIG_S_DRIVER;
-    *(uint32_t *)(vdev + 12) = dfeatures & ~(1u << 29);   // gfeatures, no EVENT_IDX
+    *(uint32_t *)(vdev + 12) = tipc_all_features ? dfeatures : (dfeatures & ~(1u << 29));
     *(uint8_t *)(vdev + 20) |= VIRTIO_CONFIG_S_FEATURES_OK;
     cache_flush((uint64_t)(uintptr_t)trusty_descr, 4096);
 
@@ -477,8 +505,9 @@ __attribute__((unused)) static int trusty_tipc_connect(uint32_t *remote_out) {
                                               tipc_share_uncached ? FFA_MEM_ATTR_NORMAL_UNCACHED : 0x2cu,
                                               ffa_local_id);
         if (!ring_id) return 4;
-        *(uint32_t *)(vr + 0) = (uint32_t)ring_id;             // da
-        *(uint32_t *)(vr + 16) = (uint32_t)(ring_id >> 32);    // pa
+        uint64_t ring_addr = tipc_id_for((uint64_t)(uintptr_t)mem, ring_id);
+        *(uint32_t *)(vr + 0) = (uint32_t)ring_addr;           // da
+        *(uint32_t *)(vr + 16) = (uint32_t)(ring_addr >> 32);  // pa
         tipc_rings[r].base = mem;
         tipc_rings[r].num = vnum;
         tipc_rings[r].align = valign;
@@ -514,13 +543,18 @@ __attribute__((unused)) static int trusty_tipc_connect(uint32_t *remote_out) {
                                            tipc_share_uncached ? FFA_MEM_ATTR_NORMAL_UNCACHED : 0x2cu,
                                            ffa_local_id);
         if (!tipc_rx_id[i]) return 4;
-        vring_add(&tipc_rings[0], i, tipc_rx_id[i], TIPC_BUF_BYTES, VRING_DESC_F_WRITE);
+        vring_add(&tipc_rings[0], i,
+                  tipc_id_for((uint64_t)(uintptr_t)tipc_rx_buf[i], tipc_rx_id[i]),
+                  TIPC_BUF_BYTES, VRING_DESC_F_WRITE);
     }
 
-    static uint8_t snapshot[2][8192];
+    static uint8_t snapshot[2][TIPC_RING_BYTES];
+    static uint8_t descr_snapshot[4096];
     for (unsigned r = 0; r < 2; r++)
-        for (uint32_t i = 0; i < 8192; i += 4)
+        for (uint32_t i = 0; i < TIPC_RING_BYTES; i += 4)
             *(uint32_t *)(snapshot[r] + i) = *(const uint32_t *)(tipc_rings[r].base + i);
+    for (uint32_t i = 0; i < 4096; i += 4)
+        *(uint32_t *)(descr_snapshot + i) = *(const uint32_t *)(trusty_descr + i);
     uint32_t before[2];
     before[0] = tipc_ring_sum(tipc_rings[0].base);
     before[1] = tipc_ring_sum(tipc_rings[1].base);
@@ -542,8 +576,13 @@ __attribute__((unused)) static int trusty_tipc_connect(uint32_t *remote_out) {
         uint8_t *used = tipc_rings[0].base + vring_used_offset(tipc_rings[0].num,
                                                                tipc_rings[0].align);
         uint16_t used_idx = *(uint16_t *)(used + 2);
-        int changed = tipc_ring_sum(tipc_rings[0].base) != before[0] ||
-                      tipc_ring_sum(tipc_rings[1].base) != before[1];
+        tipc_change_at[0] = tipc_first_change(tipc_rings[0].base, snapshot[0]) * 64u;
+        tipc_change_at[1] = tipc_first_change(tipc_rings[1].base, snapshot[1]) * 64u;
+        tipc_change[0] = tipc_change_at[0] / 1024u;
+        tipc_change[1] = tipc_change_at[1] / 1024u;
+        tipc_descr_changed = tipc_first_change(trusty_descr, descr_snapshot) != 0xffffffffu;
+        int changed = tipc_change[0] != 0xffffffffu || tipc_change[1] != 0xffffffffu ||
+                      tipc_descr_changed;
         out_str("tipc: nothing came back; the used index is "); out_dec(used_idx);
         out_str(", the rings "); out_str(changed ? "changed" : "did not change");
         if (changed) {
@@ -574,7 +613,8 @@ __attribute__((unused)) static int trusty_tipc_connect(uint32_t *remote_out) {
     const char *name = "com.android.trusty.gsa.hwmgr.aoc";
     for (uint32_t i = 0; name[i]; i++) tx[24 + i] = (uint8_t)name[i];
     cache_flush((uint64_t)(uintptr_t)tx, TIPC_BUF_BYTES);
-    vring_add(&tipc_rings[1], 0, tipc_tx_id[0], 16 + 8 + 256, 0);
+    vring_add(&tipc_rings[1], 0,
+              tipc_id_for((uint64_t)(uintptr_t)tipc_tx_buf[0], tipc_tx_id[0]), 16 + 8 + 256, 0);
     vring_kick(&tipc_rings[1], 1);
 
     msg = tipc_wait_rx(&len);
@@ -597,7 +637,8 @@ __attribute__((unused)) static int trusty_tipc_aoc_cmd(uint32_t remote, uint32_t
     *(uint32_t *)(tx + 16) = HWMGR_CMD_STATE_CMD;
     *(uint32_t *)(tx + 20) = command;
     cache_flush((uint64_t)(uintptr_t)tx, TIPC_BUF_BYTES);
-    vring_add(&tipc_rings[1], 1, tipc_tx_id[1], 24, 0);
+    vring_add(&tipc_rings[1], 1,
+              tipc_id_for((uint64_t)(uintptr_t)tipc_tx_buf[1], tipc_tx_id[1]), 24, 0);
     vring_kick(&tipc_rings[1], 1);
     uint32_t len = 0;
     uint8_t *msg = tipc_wait_rx(&len);
@@ -2456,6 +2497,94 @@ int tokay_aoc_efw(void) {
         uint32_t remote = 0;
         tipc_start_first = 1;
         return trusty_tipc_connect(&remote);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 165 || TOKAY_AOC_EFW_STAGE == 166
+    {
+        // The same ladder with the rings and the buffers advertising an
+        // old-style id (stage 165) or their bare address (stage 166) instead of
+        // the framework's handle: the descriptor page loads through a handle,
+        // and the rings are not read through theirs.
+        uint32_t remote = 0;
+        tipc_id_kind = (TOKAY_AOC_EFW_STAGE == 165) ? 1 : 2;
+        return trusty_tipc_connect(&remote);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 167 || TOKAY_AOC_EFW_STAGE == 168
+    {
+        // Two things the ring's silence could still hide: that Trusty writes
+        // beyond the two pages this side sums (stage 167 sums sixteen kilobytes
+        // per ring and the descriptor page as well), and that Trusty refuses
+        // the features this side negotiated (stage 168 accepts every feature it
+        // offers).
+        uint32_t remote = 0;
+        if (TOKAY_AOC_EFW_STAGE == 168) tipc_all_features = 1;
+        return trusty_tipc_connect(&remote);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 169
+    {
+        // The layout that aligns the available ring as well as the used one:
+        // Trusty wrote beyond the place the plain layout puts the used ring, and
+        // this is where a page-aligned queue of sixteen would put it.
+        uint32_t remote = 0;
+        vring_align_avail = 1;
+        return trusty_tipc_connect(&remote);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 170
+    {
+        // Where Trusty wrote, when it wrote anything at all.
+        //   0   nothing changed anywhere
+        //   1   only the descriptor page changed
+        //   2-5 ring 0 changed in its first, second, third or fourth 4 KiB
+        //   6-9 ring 1 changed in the same four
+        //   10  both rings changed
+        //   11  the descriptor and a ring changed
+        uint32_t remote = 0;
+        int step = trusty_tipc_connect(&remote);
+        if (step != 8 && step != 9 && step != 10) return step;
+        int r0 = tipc_change[0] != 0xffffffffu, r1 = tipc_change[1] != 0xffffffffu;
+        if (!r0 && !r1 && !tipc_descr_changed) return 0;
+        if (!r0 && !r1) return 1;
+        if (r0 && r1) return 10;
+        if (tipc_descr_changed) return 11;
+        uint32_t kb = r0 ? tipc_change[0] : tipc_change[1];
+        uint32_t quarter = kb / 4u;
+        return (int)((r0 ? 2 : 6) + (quarter > 3 ? 3 : quarter));
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 171 || TOKAY_AOC_EFW_STAGE == 172
+    {
+        // The kilobyte of the ring where Trusty's first write landed: stage 171
+        // for the receive ring, stage 172 for the transmit ring.
+        //   0-15 the kilobyte
+        //   16   that ring did not change
+        uint32_t remote = 0;
+        int step = trusty_tipc_connect(&remote);
+        if (step != 8 && step != 9 && step != 10) return step;
+        uint32_t kb = tipc_change[TOKAY_AOC_EFW_STAGE == 171 ? 0 : 1];
+        if (kb == 0xffffffffu) return 16;
+        return (int)(kb > 15 ? 15 : kb);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 173 || TOKAY_AOC_EFW_STAGE == 174
+    {
+        // The two numbers that decide where the used ring is: the queue size
+        // this side read from the descriptor (stage 173, in units of 64, capped)
+        // and the offset Trusty's first write landed at, in 64-byte units beyond
+        // fifteen kilobytes (stage 174, capped).
+        uint32_t remote = 0;
+        int step = trusty_tipc_connect(&remote);
+        if (step != 8 && step != 9 && step != 10) return step;
+#if TOKAY_AOC_EFW_STAGE == 173
+        return (int)((tipc_ring_num / 64u) > 15 ? 15 : (tipc_ring_num / 64u));
+#else
+        uint32_t at = tipc_change_at[0];
+        if (at == 0xffffffffu * 64u || at < 15360u) return 0;
+        uint32_t units = (at - 15360u) / 64u;
+        return (int)(units > 15 ? 15 : units);
+#endif
     }
 #endif
 #if TOKAY_AOC_EFW_STAGE == 131
