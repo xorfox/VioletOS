@@ -60,6 +60,15 @@ uint64_t stage_translate(uint64_t va);
 #define AOC_UP   0u
 #define AOC_DOWN 1u
 
+// A service's flags say what its regions are: bits 16-18 are its type - 0 a
+// queue of fixed slots, 1 a ring of bytes, 2 a buffer - and bit 24 says a
+// ring's sender rings the doorbell. The kernel driver (google-modules/aoc)
+// refuses a ring whose regions have more than one slot, so the data services,
+// which report one slot and a size in bytes, are rings.
+#define AOC_TYPE_MASK  0x00070000u
+#define AOC_TYPE_QUEUE 0u
+#define AOC_TYPE_RING  1u
+
 // ---- the mailbox the coprocessor's driver rings ---------------------------
 #define AOC_MBOX_BASE   0x15200000ul
 #define AOC_MBOX_STRIDE 0x20000ul
@@ -1565,6 +1574,13 @@ static void aoc_doorbell(uint64_t svc) {
     wr32(base + AOC_MBOX_INTGR0, 1u << (irq % 16));
 }
 
+static uint32_t aoc_service_type(uint64_t svc) {
+    uint32_t flags = 0;
+    cache_sync(svc + AOC_SVC_FLAGS, 64);
+    if (rd32(svc + AOC_SVC_FLAGS, &flags)) return AOC_TYPE_QUEUE;
+    return (flags & AOC_TYPE_MASK) >> 16;
+}
+
 // A queue message: an eight-byte header (the length in the first halfword) and
 // the payload, in the slot the write index names.
 static int aoc_queue_write(uint64_t svc, const uint8_t *payload, uint32_t len) {
@@ -1624,7 +1640,8 @@ __attribute__((unused)) static int aoc_ring_write(uint64_t svc, const uint8_t *d
         region_read(svc, AOC_DOWN, AOC_REG_WP, &wp) ||
         region_read(svc, AOC_DOWN, AOC_REG_TX, &tx) ||
         region_read(svc, AOC_DOWN, AOC_REG_OFFSET, &offset)) return 0;
-    if (!size || len > size) return 0;
+    if (!size) return 0;
+    if (len > size) len = size;          // the driver commits only the beginning
     uint64_t ring = aoc_ctrl + offset;
     uint32_t first = size - wp < len ? size - wp : len;
     for (uint32_t i = 0; i < len; i += 4) {
@@ -1641,7 +1658,10 @@ __attribute__((unused)) static int aoc_ring_write(uint64_t svc, const uint8_t *d
     return 1;
 }
 
-__attribute__((unused)) static uint32_t aoc_ring_read(uint64_t svc, uint8_t *out, uint32_t max) {
+// A ring read that leaves the read pointer alone: what the ring holds from
+// there, wrapped at the region's size. A message is only whole once all of it
+// has arrived, so the pointer moves after the parse and not before it.
+static uint32_t aoc_ring_peek(uint64_t svc, uint8_t *out, uint32_t max) {
     uint32_t size = 0, tx = 0, rx = 0, wp = 0, rp = 0, offset = 0;
     if (region_read(svc, AOC_UP, AOC_REG_SIZE, &size) ||
         region_read(svc, AOC_UP, AOC_REG_TX, &tx) ||
@@ -1664,9 +1684,45 @@ __attribute__((unused)) static uint32_t aoc_ring_read(uint64_t svc, uint8_t *out
         if (rd32(ring + ((rp + i) % size), &word)) break;
         for (unsigned b = 0; b < 4 && i + b < n; b++) out[i + b] = (uint8_t)(word >> (8 * b));
     }
+    return n;
+}
+
+static void aoc_ring_consume(uint64_t svc, uint32_t n) {
+    uint32_t size = 0, rx = 0, rp = 0;
+    if (region_read(svc, AOC_UP, AOC_REG_SIZE, &size) ||
+        region_read(svc, AOC_UP, AOC_REG_RX, &rx) ||
+        region_read(svc, AOC_UP, AOC_REG_RP, &rp) || !size) return;
     region_write(svc, AOC_UP, AOC_REG_RX, rx + n);
     region_write(svc, AOC_UP, AOC_REG_RP, (rp + n) % size);
-    return n;
+}
+
+// One whole message from a service, whatever kind it is: a queue gives the
+// body of its next slot, a ring gives its next message - the coprocessor's
+// header and its payload - once all of it has arrived.
+static int aoc_svc_read(uint64_t svc, uint8_t *out, uint32_t max, uint32_t *len) {
+    if (aoc_service_type(svc) != AOC_TYPE_RING) return aoc_queue_read(svc, out, max, len);
+    uint32_t header = efw_aoc_hdr ? efw_aoc_hdr : 30u;
+    uint32_t have = aoc_ring_peek(svc, out, max);
+    if (have < header) return 0;
+    uint32_t size = (uint32_t)out[16] | ((uint32_t)out[17] << 8) |
+                    ((uint32_t)out[18] << 16) | ((uint32_t)out[19] << 24);
+    if (!size) return 0;
+    uint32_t total = (header + size + 31u) & ~31u;
+    if (total > have) return 0;
+    aoc_ring_consume(svc, total);
+    *len = total < max ? total : max;
+    return 1;
+}
+
+static int aoc_svc_write(uint64_t svc, const uint8_t *data, uint32_t len) {
+    return aoc_service_type(svc) == AOC_TYPE_RING ? aoc_ring_write(svc, data, len)
+                                                  : aoc_queue_write(svc, data, len);
+}
+
+__attribute__((unused)) static void aoc_svc_drain(uint64_t svc) {
+    uint8_t drain[512];
+    uint32_t len = 0;
+    for (int i = 0; i < 32 && aoc_svc_read(svc, drain, sizeof drain, &len); i++) { }
 }
 
 // ---- the channel services ---------------------------------------------------
@@ -2033,7 +2089,6 @@ __attribute__((unused)) static int efw_handshake(void) {
     // sends: a message that does not fit must still be consumed, or the queue
     // never moves on.
     uint8_t msg[512];
-    uint8_t drain[512];
     uint32_t len = 0;
     int paused = 0, answered = 0;
     // The coprocessor answers in its own time: wait for it in real time, not in
@@ -2049,8 +2104,7 @@ __attribute__((unused)) static int efw_handshake(void) {
             paused = 1;
             // The drain is bounded: a queue that keeps answering would take the
             // whole window with it.
-            uint32_t dlen = 0;
-            for (int d = 0; d < 32 && aoc_queue_read(aoc_svc_rx, drain, sizeof drain, &dlen); d++) { }
+            aoc_svc_drain(aoc_svc_rx);
             // The coprocessor stops at the pause and says nothing more until
             // this side answers with type 2; the synced message follows it. It
             // is sent once: the pause can arrive again, and a second answer
@@ -2079,6 +2133,24 @@ __attribute__((unused)) static int efw_handshake(void) {
 
 // One HCI command: the 17-byte header and a selector-8 payload, padded to a
 // multiple of 32 bytes in the ring.
+// The type byte at offset 16 of the transmit header: 0 is the HAL's queued
+// path, 1 its direct one, and the HAL sends HCI down the direct path whenever
+// the transport is ready.
+static uint32_t efw_ap_type = 1;
+
+// What the HAL puts in the header's first eight bytes: elapsed nanoseconds.
+static uint64_t efw_now_ns(void) {
+    uint64_t cpu[10];
+    read_cpu_state(cpu);
+    uint64_t hz = cpu[3] ? cpu[3] : 24576000ul;
+    uint64_t now = read_counter();
+    return (now / hz) * 1000000000ull + ((now % hz) * 1000000000ull) / hz;
+}
+
+// One HCI command, exactly as the HAL's SendHci builds it: a 17-byte header -
+// a timestamp, the payload size, the sequence and the type byte - then a
+// six-byte payload head - the selector 8, a flag and the H4 type - then the
+// packet. The whole message is rounded up to a multiple of 32 bytes.
 __attribute__((unused)) static int efw_send_hci(uint8_t h4, const uint8_t *hci, uint32_t len) {
     uint8_t msg[512];
     uint32_t payload = 4 + 2 + len;
@@ -2086,22 +2158,19 @@ __attribute__((unused)) static int efw_send_hci(uint8_t h4, const uint8_t *hci, 
     uint32_t padded = (total + 31u) & ~31u;
     if (padded > sizeof msg) return 0;
     for (uint32_t i = 0; i < padded; i++) msg[i] = 0;
-    // ApTxHdr: a timestamp, the payload size, the sequence and the ring type.
-    for (unsigned i = 0; i < 8; i++) msg[i] = 0;
+    uint64_t now = efw_now_ns();
+    for (unsigned i = 0; i < 8; i++) msg[i] = (uint8_t)(now >> (8 * i));
     msg[8] = (uint8_t)payload; msg[9] = (uint8_t)(payload >> 8);
     msg[10] = (uint8_t)(payload >> 16); msg[11] = (uint8_t)(payload >> 24);
     msg[12] = (uint8_t)efw_ap_seq; msg[13] = (uint8_t)(efw_ap_seq >> 8);
     msg[14] = (uint8_t)(efw_ap_seq >> 16); msg[15] = (uint8_t)(efw_ap_seq >> 24);
-    msg[16] = 0;
-    // The payload: the selector, a flag and the H4 type, then the packet.
+    msg[16] = (uint8_t)efw_ap_type;
     msg[17] = EFW_SELECTOR_HCI; msg[18] = 0; msg[19] = 0; msg[20] = 0;
     msg[21] = 0;
     msg[22] = h4;
     for (uint32_t i = 0; i < len; i++) msg[23 + i] = hci[i];
     efw_ap_seq++;
-    // The data services are queues like the control one: each message has an
-    // eight-byte header and its own slot.
-    return aoc_queue_write(aoc_svc_tx, msg, padded);
+    return aoc_svc_write(aoc_svc_tx, msg, padded);
 }
 
 // Read whatever the coprocessor has queued and pull the HCI event out of it.
@@ -2110,15 +2179,17 @@ __attribute__((unused)) static int efw_send_hci(uint8_t h4, const uint8_t *hci, 
 static int efw_recv_hci(uint8_t *out, uint32_t max, uint32_t *len) {
     // The coprocessor's header is thirty bytes for versions one to six and
     // twenty-four for version none: its payload size is at offset 16, its
-    // sequence at 20 and its kind at 28, and the payload starts at the header's
-    // size. The data service is a queue, so each message arrives whole.
+    // sequence at 20, its message id at 24 and its kind at 28, and the payload
+    // starts at the header's size.
     static uint8_t buf[2048];
     uint32_t got = 0;
-    if (!aoc_queue_read(aoc_svc_rx, buf, sizeof buf, &got)) return 0;
+    if (!aoc_svc_read(aoc_svc_rx, buf, sizeof buf, &got)) return 0;
     uint32_t header = efw_aoc_hdr ? efw_aoc_hdr : 30u;
     if (got < header) { out_str("aoc: a short data message\n"); return 0; }
     uint32_t size = (uint32_t)buf[16] | ((uint32_t)buf[17] << 8) |
                     ((uint32_t)buf[18] << 16) | ((uint32_t)buf[19] << 24);
+    uint32_t id = (uint32_t)buf[24] | ((uint32_t)buf[25] << 8) |
+                  ((uint32_t)buf[26] << 16) | ((uint32_t)buf[27] << 24);
     if (!size || header + size > got) {
         out_str("aoc: a data message of "); out_dec(got);
         out_str(" bytes with a size of "); out_dec(size); out_char('\n');
@@ -2126,11 +2197,15 @@ static int efw_recv_hci(uint8_t *out, uint32_t max, uint32_t *len) {
     }
     const uint8_t *payload = buf + header;
     uint32_t take = size;
-    // Some builds put a selector and a flag in front of the packet.
-    if (take >= 6) {
-        uint32_t selector = (uint32_t)payload[0] | ((uint32_t)payload[1] << 8) |
-                            ((uint32_t)payload[2] << 16) | ((uint32_t)payload[3] << 24);
-        if (selector == EFW_SELECTOR_HCI) { payload += 6; take -= 6; }
+    // The selector travels in the payload on some builds and in the header's
+    // id on others; either way it is followed by a flag and the H4 type.
+    uint32_t selector = take >= 4 ? ((uint32_t)payload[0] | ((uint32_t)payload[1] << 8) |
+                                    ((uint32_t)payload[2] << 16) | ((uint32_t)payload[3] << 24)) : 0;
+    if (selector == EFW_SELECTOR_HCI) { payload += 6; take -= 6; }
+    else if (id == EFW_SELECTOR_HCI) { payload += 2; take -= 2; }
+    else {
+        out_str("aoc: a data message that is not HCI, id "); out_dec(id); out_char('\n');
+        return 0;
     }
     if (take > max) take = max;
     for (uint32_t i = 0; i < take; i++) out[i] = payload[i];
@@ -4193,9 +4268,7 @@ int tokay_aoc_efw(void) {
             if (msg[0] < 4) bits |= 1u << msg[0];
             else bits |= 16u;
             if (msg[0] == 1) {
-                uint8_t drain[512];
-                uint32_t dlen = 0;
-                while (aoc_queue_read(aoc_svc_rx, drain, sizeof drain, &dlen)) { }
+                aoc_svc_drain(aoc_svc_rx);
             }
         }
         if (!seen) return 18;
@@ -4263,9 +4336,7 @@ int tokay_aoc_efw(void) {
             if (msg[0] < 4) bits |= 1u << msg[0];
             else bits |= 16u;
             if (msg[0] == 1) {
-                uint8_t drain[512];
-                uint32_t dlen = 0;
-                while (aoc_queue_read(aoc_svc_rx, drain, sizeof drain, &dlen)) { }
+                aoc_svc_drain(aoc_svc_rx);
                 if (!sent2) { efw_ctl_send(2, 0, 0); sent2 = 1; }
             }
         }
@@ -4413,9 +4484,7 @@ int tokay_aoc_efw(void) {
             if (msg[0] < 4) bits |= 1u << msg[0];
             else bits |= 16u;
             if (msg[0] == 1) {
-                uint8_t drain[512];
-                uint32_t dlen = 0;
-                while (aoc_queue_read(aoc_svc_rx, drain, sizeof drain, &dlen)) { }
+                aoc_svc_drain(aoc_svc_rx);
                 if (!sent2) { efw_ctl_send(2, 0, 0); sent2 = 1; }
             }
         }
@@ -4490,9 +4559,7 @@ int tokay_aoc_efw(void) {
             out_str(" and "); out_dec(len); out_str(" bytes\n");
             if (msg[0] == 1) {
                 paused = 1;
-                uint8_t drain[512];
-                uint32_t dlen = 0;
-                while (aoc_queue_read(aoc_svc_rx, drain, sizeof drain, &dlen)) { }
+                aoc_svc_drain(aoc_svc_rx);
                 if (!sent2) {
                     static uint8_t answer[EFW_CTL_MSG];
                     for (unsigned i = 0; i < EFW_CTL_MSG; i++) answer[i] = 0;
@@ -4577,9 +4644,7 @@ int tokay_aoc_efw(void) {
             out_str(" and "); out_dec(len); out_str(" bytes\n");
             if (msg[0] == 1) {
                 paused = 1;
-                uint8_t drain[512];
-                uint32_t dlen = 0;
-                while (aoc_queue_read(aoc_svc_rx, drain, sizeof drain, &dlen)) { }
+                aoc_svc_drain(aoc_svc_rx);
                 if (!sent2) {
                     static uint8_t request[EFW_CTL_MSG];
                     for (unsigned i = 0; i < EFW_CTL_MSG; i++) request[i] = 0;
@@ -4665,9 +4730,7 @@ int tokay_aoc_efw(void) {
             if (!aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &len)) continue;
             if (msg[0] == 1) {
                 paused = 1;
-                uint8_t drain[512];
-                uint32_t dlen = 0;
-                while (aoc_queue_read(aoc_svc_rx, drain, sizeof drain, &dlen)) { }
+                aoc_svc_drain(aoc_svc_rx);
                 if (!sent2) {
                     static uint8_t request[EFW_CTL_MSG];
                     for (unsigned i = 0; i < EFW_CTL_MSG; i++) request[i] = 0;
@@ -4764,9 +4827,7 @@ int tokay_aoc_efw(void) {
             if (!aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &len)) continue;
             if (msg[0] == 1) {
                 paused = 1;
-                uint8_t drain[512];
-                uint32_t dlen = 0;
-                while (aoc_queue_read(aoc_svc_rx, drain, sizeof drain, &dlen)) { }
+                aoc_svc_drain(aoc_svc_rx);
                 if (!sent2) {
                     static uint8_t request[EFW_CTL_MSG];
                     for (unsigned i = 0; i < EFW_CTL_MSG; i++) request[i] = 0;
@@ -4860,9 +4921,7 @@ int tokay_aoc_efw(void) {
             if (!aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &len)) continue;
             if (msg[0] == 1) {
                 paused = 1;
-                uint8_t drain[512];
-                uint32_t dlen = 0;
-                while (aoc_queue_read(aoc_svc_rx, drain, sizeof drain, &dlen)) { }
+                aoc_svc_drain(aoc_svc_rx);
                 if (!sent2) {
                     static uint8_t request[EFW_CTL_MSG];
                     for (unsigned i = 0; i < EFW_CTL_MSG; i++) request[i] = 0;
@@ -4960,9 +5019,7 @@ int tokay_aoc_efw(void) {
             if (!aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &len)) continue;
             if (msg[0] == 1) {
                 paused = 1;
-                uint8_t drain[512];
-                uint32_t dlen = 0;
-                while (aoc_queue_read(aoc_svc_rx, drain, sizeof drain, &dlen)) { }
+                aoc_svc_drain(aoc_svc_rx);
                 if (!sent2) {
                     static uint8_t request[EFW_CTL_MSG];
                     for (unsigned i = 0; i < EFW_CTL_MSG; i++) request[i] = 0;
@@ -4983,7 +5040,7 @@ int tokay_aoc_efw(void) {
         uint32_t got = 0;
         deadline = read_counter() + 3 * hz;
         while (read_counter() < deadline) {
-            if (aoc_queue_read(aoc_svc_rx, buf, sizeof buf, &got)) break;
+            if (aoc_svc_read(aoc_svc_rx, buf, sizeof buf, &got)) break;
         }
         if (!got) return 20;
         out_str("aoc: a data message of "); out_dec(got); out_str(" bytes\n");
@@ -5052,9 +5109,7 @@ int tokay_aoc_efw(void) {
             if (!aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &len)) continue;
             if (msg[0] == 1) {
                 paused = 1;
-                uint8_t drain[512];
-                uint32_t dlen = 0;
-                while (aoc_queue_read(aoc_svc_rx, drain, sizeof drain, &dlen)) { }
+                aoc_svc_drain(aoc_svc_rx);
                 if (!sent2) {
                     static uint8_t request[EFW_CTL_MSG];
                     for (unsigned i = 0; i < EFW_CTL_MSG; i++) request[i] = 0;
@@ -5076,7 +5131,7 @@ int tokay_aoc_efw(void) {
         int have_data = 0, have_ctl = 0;
         deadline = read_counter() + 3 * hz;
         while (read_counter() < deadline && !(have_data && have_ctl)) {
-            if (!have_data && aoc_queue_read(aoc_svc_rx, buf, sizeof buf, &got)) have_data = 1;
+            if (!have_data && aoc_svc_read(aoc_svc_rx, buf, sizeof buf, &got)) have_data = 1;
             if (!have_ctl && aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &ctl_len)) have_ctl = 1;
         }
         out_str("aoc: the receive queue gave "); out_dec(have_data ? got : 0);
@@ -5148,9 +5203,7 @@ int tokay_aoc_efw(void) {
             if (!aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &len)) continue;
             if (msg[0] == 1) {
                 paused = 1;
-                uint8_t drain[512];
-                uint32_t dlen = 0;
-                while (aoc_queue_read(aoc_svc_rx, drain, sizeof drain, &dlen)) { }
+                aoc_svc_drain(aoc_svc_rx);
                 if (!sent2) {
                     static uint8_t request[EFW_CTL_MSG];
                     for (unsigned i = 0; i < EFW_CTL_MSG; i++) request[i] = 0;
@@ -5235,9 +5288,7 @@ int tokay_aoc_efw(void) {
             if (!aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &len)) continue;
             if (msg[0] == 1) {
                 paused = 1;
-                uint8_t drain[512];
-                uint32_t dlen = 0;
-                while (aoc_queue_read(aoc_svc_rx, drain, sizeof drain, &dlen)) { }
+                aoc_svc_drain(aoc_svc_rx);
                 if (!sent2) {
                     static uint8_t request[EFW_CTL_MSG];
                     for (unsigned i = 0; i < EFW_CTL_MSG; i++) request[i] = 0;
@@ -5265,6 +5316,634 @@ int tokay_aoc_efw(void) {
         out_str("aoc: the coprocessor reports a fatal error "); out_dec(msg[1]);
         out_str(" in a message of "); out_dec(ctl_len); out_str(" bytes\n");
         return (int)(23 + (msg[1] > 14 ? 14 : msg[1]));
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 234
+    {
+        // The same HCI Reset with the payload carrying no selector: the H4 type
+        // and the packet, which is what the coprocessor's own receive header
+        // seems to say its kind byte stands for.
+        //   0-19 the ladder of stage 226
+        //   20   nothing came back on either queue
+        //   21   a fatal error again
+        //   22   a control message of another type
+        //   23   something on the data queue: the answer
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        int step = trusty_link_open(&remote);
+        if (step != 12) return step;
+        aoc_load_only = 1;
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded != 8) return 13;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 14;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 14;
+        if (trusty_box_len < 12) return 14;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        if (err || state != 2) return 14;
+        uint64_t cpu[10];
+        read_cpu_state(cpu);
+        uint64_t hz = cpu[3] ? cpu[3] : 24576000ul;
+        uint64_t deadline = read_counter() + 6 * hz;
+        uint32_t magic = 0;
+        aoc_ctrl = AOC_DRAM_BASE + aoc_ipc_offset;
+        int found = 0;
+        while (read_counter() < deadline) {
+            cache_sync(aoc_ctrl, 64);
+            if (!rd32(aoc_ctrl, &magic) && magic == AOC_MAGIC) { found = 1; break; }
+        }
+        if (!found) return 15;
+        cache_sync(aoc_ctrl, 4096);
+        if (!aoc_find_service("com.google.chre")) return 16;
+        chre_load_nanoapp(0x4761726d, 1, 0x10000, 0);
+        cache_sync(aoc_ctrl, 4096);
+        aoc_svc_ctl = aoc_find_service("chre_bt_offload_ctl");
+        aoc_svc_tx = aoc_find_service("chre_bt_offload_data_tx");
+        aoc_svc_rx = aoc_find_service("chre_bt_offload_data_rx");
+        if (!aoc_svc_ctl || !aoc_svc_tx || !aoc_svc_rx) return 17;
+        efw_ctl_send(0, 0, 0);
+        static uint8_t msg[512];
+        uint32_t len = 0;
+        int paused = 0, synced = 0, sent2 = 0;
+        deadline = read_counter() + 8 * hz;
+        while (read_counter() < deadline && !synced) {
+            if (!aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &len)) continue;
+            if (msg[0] == 1) {
+                paused = 1;
+                aoc_svc_drain(aoc_svc_rx);
+                if (!sent2) {
+                    static uint8_t request[EFW_CTL_MSG];
+                    for (unsigned i = 0; i < EFW_CTL_MSG; i++) request[i] = 0;
+                    request[0] = 2;
+                    request[1] = EFW_AP_HDR; request[2] = 0; request[3] = 0; request[4] = 0;
+                    request[5] = 1; request[6] = 3; request[7] = 0;
+                    aoc_queue_write(aoc_svc_ctl, request, EFW_CTL_MSG);
+                    sent2 = 1;
+                }
+            }
+            if (msg[0] == 3) synced = 1;
+        }
+        if (!paused) return 18;
+        if (!synced) return 19;
+        // The Reset with no selector: the header's size covers the H4 type and
+        // the packet, and the payload is exactly that.
+        static uint8_t out[256];
+        for (unsigned i = 0; i < sizeof out; i++) out[i] = 0;
+        uint32_t payload = 1 + 3;
+        out[8] = (uint8_t)payload; out[9] = (uint8_t)(payload >> 8);
+        out[10] = (uint8_t)(payload >> 16); out[11] = (uint8_t)(payload >> 24);
+        out[12] = (uint8_t)efw_ap_seq; out[13] = (uint8_t)(efw_ap_seq >> 8);
+        out[14] = (uint8_t)(efw_ap_seq >> 16); out[15] = (uint8_t)(efw_ap_seq >> 24);
+        out[16] = 0;
+        out[17] = 0x01;                     // the H4 command type
+        out[18] = 0x03; out[19] = 0x0c; out[20] = 0x00;
+        efw_ap_seq++;
+        uint32_t total = EFW_AP_HDR + payload;
+        uint32_t padded = (total + 31u) & ~31u;
+        aoc_queue_write(aoc_svc_tx, out, padded);
+        static uint8_t buf[2048];
+        uint32_t got = 0, ctl_len = 0;
+        int have_data = 0, have_ctl = 0;
+        deadline = read_counter() + 3 * hz;
+        while (read_counter() < deadline && !have_data && !have_ctl) {
+            if (aoc_svc_read(aoc_svc_rx, buf, sizeof buf, &got)) have_data = 1;
+            if (aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &ctl_len)) have_ctl = 1;
+        }
+        if (have_data) return 23;
+        if (!have_ctl) return 20;
+        return (msg[0] == 5) ? 21 : 22;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 235
+    {
+        // HCI Reset over the data service written the way its own flags say it
+        // must be - a ring of bytes or a queue of slots - with the 17-byte
+        // header the HAL's SendHci builds and its type byte.
+        //   0-19 the ladder of stage 226
+        //   20   nothing came back, and the transmit service is a queue
+        //   21   nothing came back, and the transmit service is a ring
+        //   22   a fatal error came back on the control queue
+        //   23   a data message came back that is not the Command Complete
+        //   24   HCI Reset was answered
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        int step = trusty_link_open(&remote);
+        if (step != 12) return step;
+        aoc_load_only = 1;
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded != 8) return 13;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 14;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 14;
+        if (trusty_box_len < 12) return 14;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        if (err || state != 2) return 14;
+        uint64_t cpu[10];
+        read_cpu_state(cpu);
+        uint64_t hz = cpu[3] ? cpu[3] : 24576000ul;
+        uint64_t deadline = read_counter() + 6 * hz;
+        uint32_t magic = 0;
+        aoc_ctrl = AOC_DRAM_BASE + aoc_ipc_offset;
+        int found = 0;
+        while (read_counter() < deadline) {
+            cache_sync(aoc_ctrl, 64);
+            if (!rd32(aoc_ctrl, &magic) && magic == AOC_MAGIC) { found = 1; break; }
+        }
+        if (!found) return 15;
+        cache_sync(aoc_ctrl, 4096);
+        if (!aoc_find_service("com.google.chre")) return 16;
+        chre_load_nanoapp(0x4761726d, 1, 0x10000, 0);
+        cache_sync(aoc_ctrl, 4096);
+        aoc_svc_ctl = aoc_find_service("chre_bt_offload_ctl");
+        aoc_svc_tx = aoc_find_service("chre_bt_offload_data_tx");
+        aoc_svc_rx = aoc_find_service("chre_bt_offload_data_rx");
+        if (!aoc_svc_ctl || !aoc_svc_tx || !aoc_svc_rx) return 17;
+        out_str("aoc: ctl type "); out_dec(aoc_service_type(aoc_svc_ctl));
+        out_str(", tx type "); out_dec(aoc_service_type(aoc_svc_tx));
+        out_str(", rx type "); out_dec(aoc_service_type(aoc_svc_rx)); out_char('\n');
+        efw_ctl_send(0, 0, 0);
+        static uint8_t msg[512];
+        uint32_t len = 0;
+        int paused = 0, synced = 0, sent2 = 0;
+        deadline = read_counter() + 8 * hz;
+        while (read_counter() < deadline && !synced) {
+            if (!aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &len)) continue;
+            if (msg[0] == 1) {
+                paused = 1;
+                aoc_svc_drain(aoc_svc_rx);
+                if (!sent2) {
+                    static uint8_t request[EFW_CTL_MSG];
+                    for (unsigned i = 0; i < EFW_CTL_MSG; i++) request[i] = 0;
+                    request[0] = 2;
+                    request[1] = EFW_AP_HDR; request[2] = 0; request[3] = 0; request[4] = 0;
+                    request[5] = 1; request[6] = 3; request[7] = 0;
+                    aoc_queue_write(aoc_svc_ctl, request, EFW_CTL_MSG);
+                    sent2 = 1;
+                }
+            }
+            if (msg[0] == 3) synced = 1;
+        }
+        if (!paused) return 18;
+        if (!synced) return 19;
+        efw_ap_type = 1;
+        static const uint8_t reset[] = { 0x03, 0x0c, 0x00 };
+        if (!efw_send_hci(0x01, reset, sizeof reset)) return 20;
+        static uint8_t event[256];
+        uint32_t got = 0, ctl_len = 0;
+        int have_data = 0, have_ctl = 0;
+        deadline = read_counter() + 3 * hz;
+        while (read_counter() < deadline && !have_data && !have_ctl) {
+            if (aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &ctl_len) && msg[0] == 5) have_ctl = 1;
+            if (efw_recv_hci(event, sizeof event, &got)) have_data = 1;
+        }
+        if (have_ctl) {
+            out_str("aoc: the coprocessor reports a fatal error ");
+            out_dec(ctl_len > 1 ? msg[1] : 0); out_char('\n');
+            return 22;
+        }
+        if (have_data) {
+            out_str("aoc: a data message of "); out_dec(got); out_str(" bytes\n");
+            if (got >= 5 && event[0] == 0x0e && event[3] == 0x03 && event[4] == 0x0c) {
+                out_str("aoc: HCI Reset answered with status "); out_dec(event[5]);
+                out_char('\n');
+                return 24;
+            }
+            return 23;
+        }
+        return aoc_service_type(aoc_svc_tx) == AOC_TYPE_RING ? 21 : 20;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 236
+    {
+        // Whether the coprocessor takes the HCI Reset off the transmit ring now
+        // that it is written as a ring, and what comes back if it does.
+        //   0-19 the ladder of stage 226
+        //   20-27 a bit field: 1 the coprocessor consumed the message, 2 the
+        //        receive ring holds something, 4 the control queue holds
+        //        something, 8 the transmit ring's write index moved
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        int step = trusty_link_open(&remote);
+        if (step != 12) return step;
+        aoc_load_only = 1;
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded != 8) return 13;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 14;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 14;
+        if (trusty_box_len < 12) return 14;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        if (err || state != 2) return 14;
+        uint64_t cpu[10];
+        read_cpu_state(cpu);
+        uint64_t hz = cpu[3] ? cpu[3] : 24576000ul;
+        uint64_t deadline = read_counter() + 6 * hz;
+        uint32_t magic = 0;
+        aoc_ctrl = AOC_DRAM_BASE + aoc_ipc_offset;
+        int found = 0;
+        while (read_counter() < deadline) {
+            cache_sync(aoc_ctrl, 64);
+            if (!rd32(aoc_ctrl, &magic) && magic == AOC_MAGIC) { found = 1; break; }
+        }
+        if (!found) return 15;
+        cache_sync(aoc_ctrl, 4096);
+        if (!aoc_find_service("com.google.chre")) return 16;
+        chre_load_nanoapp(0x4761726d, 1, 0x10000, 0);
+        cache_sync(aoc_ctrl, 4096);
+        aoc_svc_ctl = aoc_find_service("chre_bt_offload_ctl");
+        aoc_svc_tx = aoc_find_service("chre_bt_offload_data_tx");
+        aoc_svc_rx = aoc_find_service("chre_bt_offload_data_rx");
+        if (!aoc_svc_ctl || !aoc_svc_tx || !aoc_svc_rx) return 17;
+        uint32_t size = 0, slots = 0, flags = 0;
+        region_read(aoc_svc_tx, AOC_DOWN, AOC_REG_SIZE, &size);
+        region_read(aoc_svc_tx, AOC_DOWN, AOC_REG_SLOTS, &slots);
+        cache_sync(aoc_svc_tx + AOC_SVC_FLAGS, 64);
+        rd32(aoc_svc_tx + AOC_SVC_FLAGS, &flags);
+        out_str("aoc: the transmit ring is "); out_dec(size);
+        out_str(" bytes with "); out_dec(slots); out_str(" slot and flags ");
+        out_hex(flags); out_char('\n');
+        efw_ctl_send(0, 0, 0);
+        static uint8_t msg[512];
+        uint32_t len = 0;
+        int paused = 0, synced = 0, sent2 = 0;
+        deadline = read_counter() + 8 * hz;
+        while (read_counter() < deadline && !synced) {
+            if (!aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &len)) continue;
+            if (msg[0] == 1) {
+                paused = 1;
+                aoc_svc_drain(aoc_svc_rx);
+                if (!sent2) {
+                    static uint8_t request[EFW_CTL_MSG];
+                    for (unsigned i = 0; i < EFW_CTL_MSG; i++) request[i] = 0;
+                    request[0] = 2;
+                    request[1] = EFW_AP_HDR; request[2] = 0; request[3] = 0; request[4] = 0;
+                    request[5] = 1; request[6] = 3; request[7] = 0;
+                    aoc_queue_write(aoc_svc_ctl, request, EFW_CTL_MSG);
+                    sent2 = 1;
+                }
+            }
+            if (msg[0] == 3) synced = 1;
+        }
+        if (!paused) return 18;
+        if (!synced) return 19;
+        uint32_t rx_before = 0, rp_before = 0, wp_before = 0;
+        region_read(aoc_svc_tx, AOC_DOWN, AOC_REG_RX, &rx_before);
+        region_read(aoc_svc_tx, AOC_DOWN, AOC_REG_RP, &rp_before);
+        region_read(aoc_svc_tx, AOC_DOWN, AOC_REG_WP, &wp_before);
+        efw_ap_type = 1;
+        static const uint8_t reset[] = { 0x03, 0x0c, 0x00 };
+        efw_send_hci(0x01, reset, sizeof reset);
+        uint64_t until = read_counter() + 2 * hz;
+        while (read_counter() < until) { }
+        uint32_t rx_after = 0, rp_after = 0, wp_after = 0;
+        region_read(aoc_svc_tx, AOC_DOWN, AOC_REG_RX, &rx_after);
+        region_read(aoc_svc_tx, AOC_DOWN, AOC_REG_RP, &rp_after);
+        region_read(aoc_svc_tx, AOC_DOWN, AOC_REG_WP, &wp_after);
+        out_str("aoc: the transmit ring went rx "); out_dec(rx_before);
+        out_str(" to "); out_dec(rx_after); out_str(", rp "); out_dec(rp_before);
+        out_str(" to "); out_dec(rp_after); out_str(", wp "); out_dec(wp_before);
+        out_str(" to "); out_dec(wp_after); out_char('\n');
+        uint32_t up_tx = 0, up_rx = 0, ctl_tx = 0, ctl_rx = 0;
+        region_read(aoc_svc_rx, AOC_UP, AOC_REG_TX, &up_tx);
+        region_read(aoc_svc_rx, AOC_UP, AOC_REG_RX, &up_rx);
+        region_read(aoc_svc_ctl, AOC_UP, AOC_REG_TX, &ctl_tx);
+        region_read(aoc_svc_ctl, AOC_UP, AOC_REG_RX, &ctl_rx);
+        out_str("aoc: the receive ring holds "); out_dec(up_tx - up_rx);
+        out_str(" bytes and the control queue "); out_dec(ctl_tx - ctl_rx);
+        out_str(" messages\n");
+        unsigned bits = 0;
+        if (rx_after != rx_before || rp_after != rp_before) bits |= 1u;
+        if (up_tx != up_rx) bits |= 2u;
+        if (ctl_tx != ctl_rx) bits |= 4u;
+        if (wp_after != wp_before) bits |= 8u;
+        return (int)(20 + (bits > 7 ? 7 : bits));
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 237
+    {
+        // What the coprocessor puts on the receive ring after the HCI Reset:
+        // stage 236 showed the ring holds something and this side's parse reads
+        // nothing out of it.
+        //   0-19 the ladder of stage 226
+        //   20   nothing on the ring
+        //   21   fewer bytes than the header is long
+        //   22   the header's payload size is zero
+        //   23   the message is not all there yet
+        //   24   a whole message whose kind is 1 and whose id is not 8
+        //   25   a whole message whose kind is 1 and whose id is 8
+        //   26   a whole message of another kind
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        int step = trusty_link_open(&remote);
+        if (step != 12) return step;
+        aoc_load_only = 1;
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded != 8) return 13;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 14;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 14;
+        if (trusty_box_len < 12) return 14;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        if (err || state != 2) return 14;
+        uint64_t cpu[10];
+        read_cpu_state(cpu);
+        uint64_t hz = cpu[3] ? cpu[3] : 24576000ul;
+        uint64_t deadline = read_counter() + 6 * hz;
+        uint32_t magic = 0;
+        aoc_ctrl = AOC_DRAM_BASE + aoc_ipc_offset;
+        int found = 0;
+        while (read_counter() < deadline) {
+            cache_sync(aoc_ctrl, 64);
+            if (!rd32(aoc_ctrl, &magic) && magic == AOC_MAGIC) { found = 1; break; }
+        }
+        if (!found) return 15;
+        cache_sync(aoc_ctrl, 4096);
+        if (!aoc_find_service("com.google.chre")) return 16;
+        chre_load_nanoapp(0x4761726d, 1, 0x10000, 0);
+        cache_sync(aoc_ctrl, 4096);
+        aoc_svc_ctl = aoc_find_service("chre_bt_offload_ctl");
+        aoc_svc_tx = aoc_find_service("chre_bt_offload_data_tx");
+        aoc_svc_rx = aoc_find_service("chre_bt_offload_data_rx");
+        if (!aoc_svc_ctl || !aoc_svc_tx || !aoc_svc_rx) return 17;
+        efw_ctl_send(0, 0, 0);
+        static uint8_t msg[512];
+        uint32_t len = 0;
+        int paused = 0, synced = 0, sent2 = 0;
+        deadline = read_counter() + 8 * hz;
+        while (read_counter() < deadline && !synced) {
+            if (!aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &len)) continue;
+            if (msg[0] == 1) {
+                paused = 1;
+                aoc_svc_drain(aoc_svc_rx);
+                if (!sent2) {
+                    static uint8_t request[EFW_CTL_MSG];
+                    for (unsigned i = 0; i < EFW_CTL_MSG; i++) request[i] = 0;
+                    request[0] = 2;
+                    request[1] = EFW_AP_HDR; request[2] = 0; request[3] = 0; request[4] = 0;
+                    request[5] = 1; request[6] = 3; request[7] = 0;
+                    aoc_queue_write(aoc_svc_ctl, request, EFW_CTL_MSG);
+                    sent2 = 1;
+                }
+            }
+            if (msg[0] == 3) synced = 1;
+        }
+        if (!paused) return 18;
+        if (!synced) return 19;
+        efw_ap_type = 1;
+        static const uint8_t reset[] = { 0x03, 0x0c, 0x00 };
+        efw_send_hci(0x01, reset, sizeof reset);
+        static uint8_t buf[2048];
+        uint32_t have = 0;
+        deadline = read_counter() + 3 * hz;
+        while (read_counter() < deadline) {
+            have = aoc_ring_peek(aoc_svc_rx, buf, sizeof buf);
+            if (have) break;
+        }
+        if (!have) return 20;
+        uint32_t header = efw_aoc_hdr ? efw_aoc_hdr : 30u;
+        if (have < header) return 21;
+        uint32_t size = (uint32_t)buf[16] | ((uint32_t)buf[17] << 8) |
+                        ((uint32_t)buf[18] << 16) | ((uint32_t)buf[19] << 24);
+        uint32_t seq = (uint32_t)buf[20] | ((uint32_t)buf[21] << 8) |
+                       ((uint32_t)buf[22] << 16) | ((uint32_t)buf[23] << 24);
+        uint32_t id = (uint32_t)buf[24] | ((uint32_t)buf[25] << 8) |
+                      ((uint32_t)buf[26] << 16) | ((uint32_t)buf[27] << 24);
+        uint32_t kind = buf[28];
+        out_str("aoc: the receive ring holds "); out_dec(have);
+        out_str(" bytes: size "); out_dec(size); out_str(" seq "); out_dec(seq);
+        out_str(" id "); out_dec(id); out_str(" kind "); out_dec(kind);
+        out_str(" header "); out_dec(header); out_char('\n');
+        if (!size) return 22;
+        uint32_t total = (header + size + 31u) & ~31u;
+        if (total > have) return 23;
+        if (kind != 1) return 26;
+        return (id == EFW_SELECTOR_HCI) ? 25 : 24;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 238
+    {
+        // The message on the receive ring after the HCI Reset, and whether it
+        // arrived because of the Reset: stage 237 found its size field at
+        // offset 16 empty, which is what a four-byte channel index in front of
+        // the header would look like.
+        //   0-19 the ladder of stage 226
+        //   20   nothing on the ring
+        //   21-27 a bit field: 1 the ring was empty before the Reset, 2 the
+        //        size at offset 16 is not zero, 4 the size at offset 20 is
+        //        not zero
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        int step = trusty_link_open(&remote);
+        if (step != 12) return step;
+        aoc_load_only = 1;
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded != 8) return 13;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 14;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 14;
+        if (trusty_box_len < 12) return 14;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        if (err || state != 2) return 14;
+        uint64_t cpu[10];
+        read_cpu_state(cpu);
+        uint64_t hz = cpu[3] ? cpu[3] : 24576000ul;
+        uint64_t deadline = read_counter() + 6 * hz;
+        uint32_t magic = 0;
+        aoc_ctrl = AOC_DRAM_BASE + aoc_ipc_offset;
+        int found = 0;
+        while (read_counter() < deadline) {
+            cache_sync(aoc_ctrl, 64);
+            if (!rd32(aoc_ctrl, &magic) && magic == AOC_MAGIC) { found = 1; break; }
+        }
+        if (!found) return 15;
+        cache_sync(aoc_ctrl, 4096);
+        if (!aoc_find_service("com.google.chre")) return 16;
+        chre_load_nanoapp(0x4761726d, 1, 0x10000, 0);
+        cache_sync(aoc_ctrl, 4096);
+        aoc_svc_ctl = aoc_find_service("chre_bt_offload_ctl");
+        aoc_svc_tx = aoc_find_service("chre_bt_offload_data_tx");
+        aoc_svc_rx = aoc_find_service("chre_bt_offload_data_rx");
+        if (!aoc_svc_ctl || !aoc_svc_tx || !aoc_svc_rx) return 17;
+        efw_ctl_send(0, 0, 0);
+        static uint8_t msg[512];
+        uint32_t len = 0;
+        int paused = 0, synced = 0, sent2 = 0;
+        deadline = read_counter() + 8 * hz;
+        while (read_counter() < deadline && !synced) {
+            if (!aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &len)) continue;
+            if (msg[0] == 1) {
+                paused = 1;
+                aoc_svc_drain(aoc_svc_rx);
+                if (!sent2) {
+                    static uint8_t request[EFW_CTL_MSG];
+                    for (unsigned i = 0; i < EFW_CTL_MSG; i++) request[i] = 0;
+                    request[0] = 2;
+                    request[1] = EFW_AP_HDR; request[2] = 0; request[3] = 0; request[4] = 0;
+                    request[5] = 1; request[6] = 3; request[7] = 0;
+                    aoc_queue_write(aoc_svc_ctl, request, EFW_CTL_MSG);
+                    sent2 = 1;
+                }
+            }
+            if (msg[0] == 3) synced = 1;
+        }
+        if (!paused) return 18;
+        if (!synced) return 19;
+        static uint8_t buf[2048];
+        uint32_t before = aoc_ring_peek(aoc_svc_rx, buf, sizeof buf);
+        efw_ap_type = 1;
+        static const uint8_t reset[] = { 0x03, 0x0c, 0x00 };
+        efw_send_hci(0x01, reset, sizeof reset);
+        uint32_t have = 0;
+        deadline = read_counter() + 3 * hz;
+        while (read_counter() < deadline) {
+            have = aoc_ring_peek(aoc_svc_rx, buf, sizeof buf);
+            if (have) break;
+        }
+        if (!have) return 20;
+        uint32_t size16 = (uint32_t)buf[16] | ((uint32_t)buf[17] << 8) |
+                          ((uint32_t)buf[18] << 16) | ((uint32_t)buf[19] << 24);
+        uint32_t size20 = (uint32_t)buf[20] | ((uint32_t)buf[21] << 8) |
+                          ((uint32_t)buf[22] << 16) | ((uint32_t)buf[23] << 24);
+        out_str("aoc: the ring held "); out_dec(before); out_str(" bytes before and ");
+        out_dec(have); out_str(" after; size at 16 is "); out_dec(size16);
+        out_str(" and at 20 "); out_dec(size20); out_char('\n');
+        unsigned bits = 0;
+        if (!before) bits |= 1u;
+        if (size16) bits |= 2u;
+        if (size20) bits |= 4u;
+        return (int)(20 + (bits > 7 ? 7 : bits));
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 239
+    {
+        // Where the Command Complete for HCI Reset sits in what the coprocessor
+        // put on the receive ring: the ring holds a message whose size fields
+        // this side reads as zero, so the event is looked for in the bytes.
+        //   0-19 the ladder of stage 226
+        //   20   nothing on the ring
+        //   21   the Command Complete is not in the ring
+        //   22   it starts at offset 30
+        //   23   at 34
+        //   24   at 36
+        //   25   at 40
+        //   26   at another offset up to 48
+        //   27   at an offset beyond 48
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        int step = trusty_link_open(&remote);
+        if (step != 12) return step;
+        aoc_load_only = 1;
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded != 8) return 13;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 14;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 14;
+        if (trusty_box_len < 12) return 14;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        if (err || state != 2) return 14;
+        uint64_t cpu[10];
+        read_cpu_state(cpu);
+        uint64_t hz = cpu[3] ? cpu[3] : 24576000ul;
+        uint64_t deadline = read_counter() + 6 * hz;
+        uint32_t magic = 0;
+        aoc_ctrl = AOC_DRAM_BASE + aoc_ipc_offset;
+        int found = 0;
+        while (read_counter() < deadline) {
+            cache_sync(aoc_ctrl, 64);
+            if (!rd32(aoc_ctrl, &magic) && magic == AOC_MAGIC) { found = 1; break; }
+        }
+        if (!found) return 15;
+        cache_sync(aoc_ctrl, 4096);
+        if (!aoc_find_service("com.google.chre")) return 16;
+        chre_load_nanoapp(0x4761726d, 1, 0x10000, 0);
+        cache_sync(aoc_ctrl, 4096);
+        aoc_svc_ctl = aoc_find_service("chre_bt_offload_ctl");
+        aoc_svc_tx = aoc_find_service("chre_bt_offload_data_tx");
+        aoc_svc_rx = aoc_find_service("chre_bt_offload_data_rx");
+        if (!aoc_svc_ctl || !aoc_svc_tx || !aoc_svc_rx) return 17;
+        out_str("aoc: the receive service is type "); out_dec(aoc_service_type(aoc_svc_rx));
+        out_char('\n');
+        efw_ctl_send(0, 0, 0);
+        static uint8_t msg[512];
+        uint32_t len = 0;
+        int paused = 0, synced = 0, sent2 = 0;
+        deadline = read_counter() + 8 * hz;
+        while (read_counter() < deadline && !synced) {
+            if (!aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &len)) continue;
+            if (msg[0] == 1) {
+                paused = 1;
+                aoc_svc_drain(aoc_svc_rx);
+                if (!sent2) {
+                    static uint8_t request[EFW_CTL_MSG];
+                    for (unsigned i = 0; i < EFW_CTL_MSG; i++) request[i] = 0;
+                    request[0] = 2;
+                    request[1] = EFW_AP_HDR; request[2] = 0; request[3] = 0; request[4] = 0;
+                    request[5] = 1; request[6] = 3; request[7] = 0;
+                    aoc_queue_write(aoc_svc_ctl, request, EFW_CTL_MSG);
+                    sent2 = 1;
+                }
+            }
+            if (msg[0] == 3) synced = 1;
+        }
+        if (!paused) return 18;
+        if (!synced) return 19;
+        efw_ap_type = 1;
+        static const uint8_t reset[] = { 0x03, 0x0c, 0x00 };
+        efw_send_hci(0x01, reset, sizeof reset);
+        static uint8_t buf[2048];
+        uint32_t have = 0;
+        deadline = read_counter() + 3 * hz;
+        while (read_counter() < deadline) {
+            have = aoc_ring_peek(aoc_svc_rx, buf, sizeof buf);
+            if (have) break;
+        }
+        if (!have) return 20;
+        out_str("aoc: the receive ring holds "); out_dec(have); out_str(" bytes\n");
+        // The Command Complete for HCI Reset: 0e 04 01 03 0c.
+        static const uint8_t want[5] = { 0x0e, 0x04, 0x01, 0x03, 0x0c };
+        for (uint32_t i = 0; i + 5 <= have && i < 512; i++) {
+            unsigned k = 0;
+            while (k < 5 && buf[i + k] == want[k]) k++;
+            if (k != 5) continue;
+            out_str("aoc: the Command Complete starts at offset "); out_dec(i);
+            out_char('\n');
+            if (i == 30) return 22;
+            if (i == 34) return 23;
+            if (i == 36) return 24;
+            if (i == 40) return 25;
+            return (i <= 48) ? 26 : 27;
+        }
+        return 21;
     }
 #endif
 #if TOKAY_AOC_EFW_STAGE == 131

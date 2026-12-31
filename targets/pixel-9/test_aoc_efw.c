@@ -42,9 +42,7 @@ static void out_dec(uint64_t v) {
 #define RX_DOWN_OFF  0x18000u
 #define QUEUE_SIZE 64u
 #define QUEUE_SLOTS 16u
-#define RING_SIZE 1024u
-#define DATA_QUEUE_SIZE 2048u
-#define DATA_QUEUE_SLOTS 8u
+#define RING_SIZE 2048u
 
 #define MBOX_BASE 0x15200000ul
 
@@ -83,10 +81,10 @@ static void queue_append(uint64_t svc, uint32_t region_off, const uint8_t *msg, 
     set32(region + 0x14, (get32(region + 0x14) + 1) % size);   // wp
 }
 
-__attribute__((unused)) static void ring_append(uint64_t svc, uint32_t region_off, const uint8_t *data, uint32_t len) {
+static void ring_append(uint64_t svc, uint32_t region_off, const uint8_t *data, uint32_t len) {
     uint64_t region = svc + 0x24 + region_off;
     uint32_t offset = get32(region + 0x00), size = get32(region + 0x04);
-    uint32_t wp = get32(region + 0x14);
+    uint32_t tx = get32(region + 0x0c), wp = get32(region + 0x14);
     for (uint32_t i = 0; i < len; i++) {
         uint64_t at = ctrl + offset + ((wp + i) % size);
         uint32_t w = get32(at);
@@ -94,8 +92,7 @@ __attribute__((unused)) static void ring_append(uint64_t svc, uint32_t region_of
         w = (w & ~(0xffu << shift)) | ((uint32_t)data[i] << shift);
         set32(at, w);
     }
-    rx_up_tx += len;
-    set32(region + 0x0c, rx_up_tx);
+    set32(region + 0x0c, tx + len);                  // a ring counts bytes
     set32(region + 0x14, (wp + len) % size);
 }
 
@@ -135,30 +132,27 @@ static void coprocessor_ctl(void) {
 }
 
 static void coprocessor_data(void) {
-    uint64_t region = svc_tx + 0x24 + REGION;             // the down queue the loader writes
-    uint32_t offset = get32(region + 0x00), size = get32(region + 0x04), slots = get32(region + 0x08);
-    uint32_t tx = get32(region + 0x0c);
+    uint64_t region = svc_tx + 0x24 + REGION;             // the down ring the loader writes
+    uint32_t offset = get32(region + 0x00), size = get32(region + 0x04);
+    uint32_t tx = get32(region + 0x0c), rx = get32(region + 0x10);
+    uint32_t wp = get32(region + 0x14), rp = get32(region + 0x18);
+    uint32_t available = (wp > rp) ? wp - rp : (wp < rp ? wp + size - rp : ((tx == rx) ? 0 : size));
+    if (!available) return;
     uint8_t buf[512];
-    uint32_t n = 0;
-    int took = 0;
-    while (tx_down_rx != tx && !took) {
-        uint64_t slot = ctrl + offset + (uint64_t)size * (tx_down_rx % slots);
-        n = get32(slot) & 0xffffu;
-        if (n > sizeof buf) n = (uint32_t)sizeof buf;
-        for (uint32_t i = 0; i < n; i += 4) {
-            uint32_t w = get32(slot + 8 + i);
-            for (unsigned b = 0; b < 4 && i + b < n; b++) buf[i + b] = (uint8_t)(w >> (8 * b));
-        }
-        tx_down_rx++;
-        set32(region + 0x10, tx_down_rx);
-        set32(region + 0x18, (get32(region + 0x18) + 1) % size);
-        took = 1;
+    uint32_t n = available < sizeof buf ? available : (uint32_t)sizeof buf;
+    for (uint32_t i = 0; i < n; i++) {
+        uint64_t at = ctrl + offset + ((rp + i) % size);
+        buf[i] = (uint8_t)(get32(at) >> (8 * ((rp + i) % 4)));
     }
-    if (!took) return;
-    if (!coprocessor_replies_hci || n < 23) return;
-    // ApTxHdr, then the selector-8 payload: the flag, the H4 type, the command.
+    if (n < 23) return;
+    // The 17-byte header, then the selector-8 payload: the flag, the H4 type,
+    // the command. The whole message is rounded up to a multiple of 32.
     uint32_t payload = (uint32_t)buf[8] | ((uint32_t)buf[9] << 8) | ((uint32_t)buf[10] << 16) | ((uint32_t)buf[11] << 24);
     if (payload < 6 || 17 + payload > n) return;
+    uint32_t total = (17 + payload + 31u) & ~31u;
+    set32(region + 0x10, rx + total);
+    set32(region + 0x18, (rp + total) % size);
+    if (!coprocessor_replies_hci) return;
     uint32_t selector = (uint32_t)buf[17] | ((uint32_t)buf[18] << 8) | ((uint32_t)buf[19] << 16) | ((uint32_t)buf[20] << 24);
     if (selector != 8) return;
     uint16_t opcode = (uint16_t)buf[23] | ((uint16_t)buf[24] << 8);
@@ -189,7 +183,7 @@ static void coprocessor_data(void) {
     out[o++] = 0;                                          // flag
     out[o++] = 0x04;                                       // H4 event
     memcpy(out + o, event, e); o += e;
-    queue_append(svc_rx, 0, out, (o + 31u) & ~31u);
+    ring_append(svc_rx, 0, out, (o + 31u) & ~31u);
 }
 
 // ---- the loader's edges ----------------------------------------------------
@@ -259,10 +253,12 @@ static void build_model(int with_control_block) {
     svc_rx = service(2, "chre_bt_offload_data_rx", (1u << 16) | (2u << 19));
     region(svc_ctl, 0, CTL_UP_OFF, QUEUE_SIZE, QUEUE_SLOTS);
     region(svc_ctl, 1, CTL_DOWN_OFF, QUEUE_SIZE, QUEUE_SLOTS);
-    region(svc_tx, 0, TX_UP_OFF, DATA_QUEUE_SIZE, DATA_QUEUE_SLOTS);
-    region(svc_tx, 1, TX_DOWN_OFF, DATA_QUEUE_SIZE, DATA_QUEUE_SLOTS);
-    region(svc_rx, 0, RX_UP_OFF, DATA_QUEUE_SIZE, DATA_QUEUE_SLOTS);
-    region(svc_rx, 1, RX_DOWN_OFF, DATA_QUEUE_SIZE, DATA_QUEUE_SLOTS);
+    // A ring reports one slot and a size in bytes; a queue reports a slot size
+    // and a slot count.
+    region(svc_tx, 0, TX_UP_OFF, RING_SIZE, 1);
+    region(svc_tx, 1, TX_DOWN_OFF, RING_SIZE, 1);
+    region(svc_rx, 0, RX_UP_OFF, RING_SIZE, 1);
+    region(svc_rx, 1, RX_DOWN_OFF, RING_SIZE, 1);
 }
 
 static int has(const char *needle) { return strstr(log_buf, needle) != 0; }

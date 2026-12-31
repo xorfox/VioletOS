@@ -830,6 +830,31 @@ does reach the Mac and a zero is a real zero.
   unit at `0x190c0000` reads zero in its control register, as it did before the
   start. The kernel's IOMMU driver is what writes the domain's page-table base
   into `+0x8404` and sets the enable bit; nothing here has done that.
+- **The data services are rings, and writing them as queues is what the fatal
+  error was about.** A service's flags carry its type in bits 16-18: 0 a queue
+  of fixed slots, 1 a ring of bytes, 2 a buffer. On the handset the control
+  service is a queue and both data services are rings, each with one slot and a
+  size in bytes - and the kernel driver (`google-modules/aoc`, `aoc_ipc_core.c`)
+  refuses a ring whose regions have more than one slot. A queue write put an
+  eight-byte slot header in front of every message, which the coprocessor read
+  as a header with no payload and answered with fatal error 5. Written as a ring
+  - the message at the write pointer, `tx` advanced by its length, `wp` wrapped
+  at the region's size, no slot header - the coprocessor takes the HCI Reset and
+  no longer reports an error. The loader now reads the type out of the flags and
+  writes each service as what it is.
+- **The HAL's own transmit header, read out of `SendHci`.** Seventeen bytes: a
+  nanosecond timestamp at 0, the payload size at 8, the sequence at 12 and a
+  type byte at 16 - 1 on its direct path, 0 on its queued one. Then the payload,
+  which is two pieces: a six-byte head - the selector 8, a flag and the H4 type
+  - and the packet. The whole message is rounded up to a multiple of 32 bytes,
+  which is `(payload + 48) & ~31`. That is the framing the loader already
+  carried; the timestamp was the one field it left zero.
+- **The Reset is acknowledged by the coprocessor and not carried to the
+  controller.** After the Reset the receive ring, which was empty before it,
+  holds a message whose payload size is zero and which carries no Command
+  Complete for `0x0c03`. So the command reaches the coprocessor's EFW layer and
+  is acknowledged there; what is missing is whatever the HAL does to open the
+  path to the controller.
 - **The coprocessor answers the HCI Reset with a fatal error.** The answer does
   not come on the data queue at all: it comes on the control queue as a type 5
   message, which the HAL logs as "fatal error (%hhu) notification from AOC side",
