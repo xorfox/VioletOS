@@ -3789,6 +3789,114 @@ int tokay_aoc_efw(void) {
         return (int)bits;
     }
 #endif
+#if TOKAY_AOC_EFW_STAGE == 216
+    {
+        // The same wait for the control block, but with the cache line dropped
+        // before every read: this side now reads the coprocessor's memory
+        // through a cacheable mapping, and a line read before the coprocessor
+        // wrote would hide its write for good.
+        //   0-14 the ladder of stages 202 and 203
+        //   15   no control block within six seconds
+        //   16   a control block, but no CHRE host service
+        //   17   the CHRE host service is in the table
+        //   18   and so are the three Bluetooth offload services
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        int step = trusty_link_open(&remote);
+        if (step != 12) return step;
+        aoc_load_only = 1;
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded != 8) return 13;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 14;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 14;
+        if (trusty_box_len < 12) return 14;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        if (err || state != 2) return 14;
+        uint64_t cpu[10];
+        read_cpu_state(cpu);
+        uint64_t hz = cpu[3] ? cpu[3] : 24576000ul;
+        uint64_t deadline = read_counter() + 6 * hz;
+        uint32_t magic = 0;
+        aoc_ctrl = AOC_DRAM_BASE + aoc_ipc_offset;
+        int found = 0;
+        while (read_counter() < deadline) {
+            cache_sync(aoc_ctrl, 64);
+            if (!rd32(aoc_ctrl, &magic) && magic == AOC_MAGIC) { found = 1; break; }
+        }
+        if (!found) return 15;
+        cache_sync(aoc_ctrl, 4096);
+        unsigned bits = 0;
+        if (aoc_find_service("com.google.chre")) bits |= 1u;
+        if (aoc_find_service("chre_bt_offload_ctl")) bits |= 2u;
+        if (aoc_find_service("chre_bt_offload_data_tx")) bits |= 4u;
+        if (aoc_find_service("chre_bt_offload_data_rx")) bits |= 8u;
+        out_str("aoc: the services after the start are "); out_dec(bits); out_char('\n');
+        if (!(bits & 1u)) return 16;
+        return (bits == 15u) ? 18 : 17;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 217
+    {
+        // The whole way and then the Bluetooth nanoapp loaded over the CHRE
+        // host channel, which is what makes the three offload services appear.
+        //   0-14 the ladder of stages 202 and 203
+        //   15   no control block within six seconds
+        //   16   a control block, but no CHRE host service
+        //   17   the CHRE host service is there and the load got no answer
+        //   18   the load was answered, but no offload service appeared
+        //   19   one offload service
+        //   20   two
+        //   21   all three
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        int step = trusty_link_open(&remote);
+        if (step != 12) return step;
+        aoc_load_only = 1;
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded != 8) return 13;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 14;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 14;
+        if (trusty_box_len < 12) return 14;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        if (err || state != 2) return 14;
+        uint64_t cpu[10];
+        read_cpu_state(cpu);
+        uint64_t hz = cpu[3] ? cpu[3] : 24576000ul;
+        uint64_t deadline = read_counter() + 6 * hz;
+        uint32_t magic = 0;
+        aoc_ctrl = AOC_DRAM_BASE + aoc_ipc_offset;
+        int found = 0;
+        while (read_counter() < deadline) {
+            cache_sync(aoc_ctrl, 64);
+            if (!rd32(aoc_ctrl, &magic) && magic == AOC_MAGIC) { found = 1; break; }
+        }
+        if (!found) return 15;
+        cache_sync(aoc_ctrl, 4096);
+        if (!aoc_find_service("com.google.chre")) return 16;
+        int answered = chre_load_nanoapp(0x4761726d, 1, 0x10000, 0);
+        cache_sync(aoc_ctrl, 4096);
+        unsigned bits = 0;
+        if (aoc_find_service("chre_bt_offload_ctl")) bits |= 1u;
+        if (aoc_find_service("chre_bt_offload_data_tx")) bits |= 2u;
+        if (aoc_find_service("chre_bt_offload_data_rx")) bits |= 4u;
+        out_str("aoc: after the load the offload services are "); out_dec(bits);
+        out_str(" and the load answered "); out_dec(answered); out_char('\n');
+        if (!bits) return answered ? 18 : 17;
+        return (int)(18 + (bits > 3 ? 3 : bits));
+    }
+#endif
 #if TOKAY_AOC_EFW_STAGE == 131
     {
         // The same call asking for version 4 instead: with a version below

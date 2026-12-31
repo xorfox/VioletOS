@@ -830,6 +830,16 @@ does reach the Mac and a zero is a real zero.
   unit at `0x190c0000` reads zero in its control register, as it did before the
   start. The kernel's IOMMU driver is what writes the domain's page-table base
   into `+0x8404` and sets the enable bit; nothing here has done that.
+- **The coprocessor comes up, and the Bluetooth offload services appear.** The
+  measurements that said it wrote nothing were wrong: this side reads the
+  coprocessor's memory through a cacheable mapping, and a line read before the
+  coprocessor wrote hid its write for good. With the line dropped before every
+  read, the control block is there within seconds, `com.google.chre` is in its
+  service table, and after the Bluetooth nanoapp is loaded over the CHRE host
+  channel all three offload services - `chre_bt_offload_ctl`,
+  `chre_bt_offload_data_tx` and `chre_bt_offload_data_rx` - are in it too. The
+  sensor regulators are not the blocker: both are `regulator-boot-on` in the
+  device tree.
 - **The coprocessor's own SRAM still does not read, and its protection unit is
   not this side's.** With the window open and the mapping on, the power control
   unit at `0x17000000 + 0x1400000` does not read at all. The stage-2 protection
