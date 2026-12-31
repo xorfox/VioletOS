@@ -830,6 +830,13 @@ does reach the Mac and a zero is a real zero.
   unit at `0x190c0000` reads zero in its control register, as it did before the
   start. The kernel's IOMMU driver is what writes the domain's page-table base
   into `+0x8404` and sets the enable bit; nothing here has done that.
+- **What follows the pause is not reproducible.** One trial saw a type 2 and a
+  type 3 after this side answered the pause with a type 2 of its own; four
+  later trials, including the same loop run again and a version written out in
+  the stage rather than called, saw only the pause. The type 2 this side sends
+  carries nothing, and the synced message echoes a header size and two versions
+  - so what the coprocessor waits for is probably in that message's contents,
+  not its type.
 - **The EFW transport answers.** On top of the sequence that brings the
   coprocessor up, `MsgSync` on `chre_bt_offload_ctl` is answered with
   `MsgPaused` - the first message the transport has ever sent back - and the
