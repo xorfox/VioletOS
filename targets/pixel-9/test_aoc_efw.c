@@ -209,6 +209,7 @@ int probe_write32(uint64_t addr, uint32_t value) {
 uint64_t stage_translate(uint64_t va) { (void)va; return 0; }   // mapped
 uint64_t read_counter(void) { static uint64_t c; return c += 24576; }
 void cache_flush(uint64_t addr, uint64_t bytes) { (void)addr; (void)bytes; }
+void read_cpu_state(uint64_t out[10]) { for (unsigned i = 0; i < 10; i++) out[i] = 0; out[3] = 24576000ul; }
 void cache_sync(uint64_t addr, uint64_t bytes) { (void)addr; (void)bytes; }
 
 #include "loader/aoc_efw.c"

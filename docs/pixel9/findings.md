@@ -830,6 +830,13 @@ does reach the Mac and a zero is a real zero.
   unit at `0x190c0000` reads zero in its control register, as it did before the
   start. The kernel's IOMMU driver is what writes the domain's page-table base
   into `+0x8404` and sets the enable bit; nothing here has done that.
+- **The EFW transport answers.** On top of the sequence that brings the
+  coprocessor up, `MsgSync` on `chre_bt_offload_ctl` is answered with
+  `MsgPaused` - the first message the transport has ever sent back - and the
+  coprocessor then says nothing until this side answers with a type 2 message,
+  after which it sends a type 2 and a type 3 of its own. The ladder's own
+  handshake stops at the pause and does not see the synced message within five
+  seconds, so the difference between the two paths is still to be found.
 - **The coprocessor comes up, and the Bluetooth offload services appear.** The
   measurements that said it wrote nothing were wrong: this side reads the
   coprocessor's memory through a cacheable mapping, and a line read before the
