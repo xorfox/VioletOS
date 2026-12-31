@@ -740,6 +740,14 @@ does reach the Mac and a zero is a real zero.
   (3 against 2), and the real message's version, target API and flags all read
   13 through the offsets the loader assumes - which suggests those offsets are
   not where the real message keeps them.
+- **A load-request table has not been isolated yet.** Scanning for a container
+  whose message table has eight or more slots, with the table close to the
+  container and its slots rising and inside the table, still yields slots that
+  all read the same offset - so what the scan finds is not a real request
+  table, or the vtable arithmetic is wrong for it. Finding a message by its
+  byte signature is the wrong tool: the ring's own geometry gives exact message
+  boundaries, so the next step is to read the `com.google.chre` ring directly
+  and dump a real request from it.
 - **The union value is not the AOSP one.** The table the loader found under
   union value 6 carries a vtable of two slots, so on this coprocessor 6 is not
   the load request. The first container whose message has a table of eight or

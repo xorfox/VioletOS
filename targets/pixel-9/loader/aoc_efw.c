@@ -510,6 +510,59 @@ __attribute__((unused)) static uint32_t chre_container_union(uint64_t table) {
     return type & 0xffu;
 }
 
+// The coprocessor's own load request: the first container whose message has a
+// table of eight or more fields. The AOSP schema's union value is not the one
+// this coprocessor uses, so the table is found by its size rather than by the
+// union value.
+__attribute__((unused)) static uint64_t chre_find_large_request(void) {
+    for (uint64_t off = 0; off + 64 <= AOC_DRAM_SIZE; off += 4) {
+        uint32_t head = 0, slots = 0;
+#ifdef TOKAY_AOC_EFW_FAST_SCAN
+        const volatile uint32_t *words = (const volatile uint32_t *)(uintptr_t)AOC_DRAM_BASE;
+        head = words[off / 4];
+        slots = words[off / 4 + 1];
+#else
+        if (rd32(AOC_DRAM_BASE + off, &head) || rd32(AOC_DRAM_BASE + off + 4, &slots)) continue;
+#endif
+        if ((head & 0xffffu) != 10u) continue;
+        if (((head >> 16) & 0xffffu) != 14u && ((head >> 16) & 0xffffu) != 16u) continue;
+        if (slots != 0x00080004u) continue;
+        uint64_t table = AOC_DRAM_BASE + off + 12;
+        uint32_t soffset = 0;
+        if (rd32(table, &soffset) || soffset != 12) continue;
+        uint32_t type = chre_container_union(table);
+        if (!type || type > 64) continue;
+        uint32_t delta = 0;
+        if (rd32(table + 8, &delta)) continue;
+        // A real message keeps its payload close: the union's table sits within
+        // a few hundred bytes of the container. Anything further is a byte
+        // pattern inside a nanoapp fragment that happens to look like a vtable.
+        if (delta > 512 || delta < 8) continue;
+        uint64_t request = table + 8 + delta;
+        uint32_t request_soffset = 0, request_head = 0;
+        if (rd32(request, &request_soffset)) continue;
+        uint64_t vtable = request - request_soffset;
+        if (rd32(vtable, &request_head)) continue;
+        uint32_t vtable_size = request_head & 0xffffu, table_size = (request_head >> 16) & 0xffffu;
+        if (vtable_size < 20 || vtable_size > 28 || (vtable_size & 1)) continue;
+        if (table_size < 8 || table_size > 96) continue;
+        // A real table's slots rise and stay inside the table; anything else is
+        // a byte pattern that happens to look like a vtable.
+        uint32_t count = (vtable_size - 4) / 2, previous = 0;
+        int sane = 1;
+        for (uint32_t i = 0; i < count && sane; i++) {
+            uint32_t word = 0;
+            if (rd32(vtable + 4 + (i / 2) * 4, &word)) { sane = 0; break; }
+            uint32_t slot = (i & 1) ? (word >> 16) : (word & 0xffffu);
+            if (slot >= table_size) sane = 0;
+            else if (slot && slot < previous) sane = 0;
+            else if (slot) previous = slot;
+        }
+        if (sane) return request;
+    }
+    return 0;
+}
+
 // ---- EFW ------------------------------------------------------------------
 static int efw_ctl_send(uint8_t type, const uint8_t *params, unsigned count) {
     uint8_t msg[EFW_CTL_MSG];
@@ -956,6 +1009,24 @@ int tokay_aoc_efw(void) {
             if ((vtable_size - 4) / 2 >= 8) return (int)(type > 10 ? 10 : type);
         }
         return 0;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE >= 40 && TOKAY_AOC_EFW_STAGE <= 49
+    {
+        // One vtable slot of the large request, as its offset over four less
+        // one, which keeps the value inside the hold a trial can carry.
+        uint64_t request = chre_find_large_request();
+        if (!request) return 0;
+        uint32_t soffset = 0;
+        if (rd32(request, &soffset)) return 0;
+        uint64_t vtable = request - soffset;
+        unsigned index = TOKAY_AOC_EFW_STAGE - 40;
+        uint32_t word = 0;
+        if (rd32(vtable + 4 + (index / 2) * 4, &word)) return 0;
+        uint32_t slot = (index & 1) ? (word >> 16) : (word & 0xffffu);
+        out_str("aoc: the large request's slot "); out_dec(index);
+        out_str(" is at "); out_dec(slot); out_char('\n');
+        return (int)(slot / 4 - 1);
     }
 #endif
 #if TOKAY_AOC_EFW_STAGE == 11
