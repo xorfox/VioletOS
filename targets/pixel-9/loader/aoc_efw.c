@@ -4509,6 +4509,93 @@ int tokay_aoc_efw(void) {
         return (status == 0) ? 21 : 20;
     }
 #endif
+#if TOKAY_AOC_EFW_STAGE == 226
+    {
+        // The sync request as the HAL builds it: type 2, this side's
+        // transmit-header size as a word at offset 1, two version bytes at 5 and
+        // 6 (1 and 3), a flag at 7 and the rest zero.
+        //   0-17 the ladder of stage 218
+        //   18   nothing came back
+        //   19   the pause came back and nothing followed
+        //   20   the synced message came, and HCI Reset went unanswered
+        //   21   HCI Reset was answered through the coprocessor
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        int step = trusty_link_open(&remote);
+        if (step != 12) return step;
+        aoc_load_only = 1;
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded != 8) return 13;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 14;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 14;
+        if (trusty_box_len < 12) return 14;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        if (err || state != 2) return 14;
+        uint64_t cpu[10];
+        read_cpu_state(cpu);
+        uint64_t hz = cpu[3] ? cpu[3] : 24576000ul;
+        uint64_t deadline = read_counter() + 6 * hz;
+        uint32_t magic = 0;
+        aoc_ctrl = AOC_DRAM_BASE + aoc_ipc_offset;
+        int found = 0;
+        while (read_counter() < deadline) {
+            cache_sync(aoc_ctrl, 64);
+            if (!rd32(aoc_ctrl, &magic) && magic == AOC_MAGIC) { found = 1; break; }
+        }
+        if (!found) return 15;
+        cache_sync(aoc_ctrl, 4096);
+        if (!aoc_find_service("com.google.chre")) return 16;
+        chre_load_nanoapp(0x4761726d, 1, 0x10000, 0);
+        cache_sync(aoc_ctrl, 4096);
+        aoc_svc_ctl = aoc_find_service("chre_bt_offload_ctl");
+        aoc_svc_tx = aoc_find_service("chre_bt_offload_data_tx");
+        aoc_svc_rx = aoc_find_service("chre_bt_offload_data_rx");
+        if (!aoc_svc_ctl || !aoc_svc_tx || !aoc_svc_rx) return 17;
+        efw_ctl_send(0, 0, 0);
+        static uint8_t msg[512];
+        uint32_t len = 0;
+        int paused = 0, synced = 0, sent2 = 0;
+        deadline = read_counter() + 8 * hz;
+        while (read_counter() < deadline && !synced) {
+            if (!aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &len)) continue;
+            out_str("aoc: a message of type "); out_dec(msg[0]);
+            out_str(" and "); out_dec(len); out_str(" bytes\n");
+            if (msg[0] == 1) {
+                paused = 1;
+                uint8_t drain[512];
+                while (aoc_ring_read(aoc_svc_rx, drain, sizeof drain)) { }
+                if (!sent2) {
+                    static uint8_t request[EFW_CTL_MSG];
+                    for (unsigned i = 0; i < EFW_CTL_MSG; i++) request[i] = 0;
+                    request[0] = 2;
+                    request[1] = EFW_AP_HDR; request[2] = 0; request[3] = 0; request[4] = 0;
+                    request[5] = 1;      // this side's transmit-header version
+                    request[6] = 3;      // the version it speaks to
+                    request[7] = 0;
+                    aoc_queue_write(aoc_svc_ctl, request, EFW_CTL_MSG);
+                    sent2 = 1;
+                }
+            }
+            if (msg[0] == 3) synced = 1;
+        }
+        if (!paused) return 18;
+        if (!synced) return 19;
+        static const uint8_t reset[] = { 0x03, 0x0c, 0x00 };
+        if (!efw_send_hci(0x01, reset, sizeof reset)) return 20;
+        uint8_t params[32];
+        uint32_t plen = 0;
+        int status = efw_call(0x0c03, params, sizeof params, &plen);
+        out_str("aoc: HCI Reset answered with status "); out_dec(status);
+        out_str(" and "); out_dec(plen); out_str(" bytes\n");
+        return (status == 0) ? 21 : 20;
+    }
+#endif
 #if TOKAY_AOC_EFW_STAGE == 131
     {
         // The same call asking for version 4 instead: with a version below

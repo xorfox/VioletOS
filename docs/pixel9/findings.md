@@ -830,6 +830,14 @@ does reach the Mac and a zero is a real zero.
   unit at `0x190c0000` reads zero in its control register, as it did before the
   start. The kernel's IOMMU driver is what writes the domain's page-table base
   into `+0x8404` and sets the enable bit; nothing here has done that.
+- **The EFW handshake completes.** The HAL's own code builds the sync request as
+  a forty-eight byte message: type 2, this side's transmit-header size (17) as a
+  word at offset 1, two version bytes at offsets 5 and 6 (1 and 3), a flag at 7
+  and the rest zero - and it sends it *after* the pause, having drained the
+  queues. With that message the coprocessor answers with the synced message
+  (type 3), which carries the AOC transmit-header version and size at offsets 14
+  and 9 and the transmit ring's size at offset 1. The transport is configured;
+  HCI Reset sent on the data ring has not yet been answered.
 - **The vendor HAL's own source names the transport, and it is not public.** The
   binary's strings point at
   `vendor/google/connectivity/bluetooth/bluetooth_hal/pixel/phone/transport/efw/`
