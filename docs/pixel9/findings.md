@@ -786,6 +786,21 @@ does reach the Mac and a zero is a real zero.
   start the coprocessor this way: it sends the state command over the GSA's
   **Trusty IPC channel** (`com.android.trusty.gsa.hwmgr.aoc`,
   `HWMGR_CMD_STATE_CMD`), which is a different transport from the mailbox.
+- **The release-reset command does move the GSA's state to running, and the
+  coprocessor still writes nothing.** `GSA_AOC_RELEASE_RESET` (5) after the load
+  makes the GSA report state 2 - running - where the start command alone left it
+  at 4. With the coprocessor running, a sparse checksum of the whole 48 MiB of
+  reserved DRAM, taken twice two seconds apart, shows no change anywhere; no
+  control block appears within eight seconds; and no interrupt is raised in any
+  of the three mailbox controllers. A coprocessor that cannot reach its own
+  memory looks exactly like this, and its memory protection unit is the GSA's to
+  configure.
+- **The coprocessor's own SRAM does not read even with its power on.** Asking
+  for power at `0x154b0000` is acknowledged within two seconds, and the power
+  control unit at `0x17000000 + 0x1400000` still faults, as it does cold and
+  after a load. So the application processor can neither read the coprocessor's
+  boot state nor write the reset trampoline and the reset release itself: only
+  the GSA can start this coprocessor.
 - **The coprocessor's own SRAM does not read from the application processor.**
   The power control unit at `0x17000000 + 0x1400000` faults both before and
   after a load, so the path the driver takes when `gsa-enabled` is absent -

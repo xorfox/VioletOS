@@ -113,6 +113,9 @@ void read_cpu_state(uint64_t out[10]);
 #define GSA_CMD_AOC_CMD  91u
 #define GSA_AOC_GET_STATE 0u
 #define GSA_AOC_START     1u
+#define GSA_AOC_SHUTDOWN  4u
+#define GSA_AOC_RELEASE_RESET 5u
+#define GSA_AOC_RESET     6u
 
 // The coprocessor's own blocks: blk_aoc is its SRAM, and pcu-base inside it is
 // the power control unit whose first register holds the reset release the
@@ -1116,6 +1119,46 @@ int tokay_aoc_efw(void) {
         return (reset & 1u) ? 2 : 3;
     }
 #endif
+#if TOKAY_AOC_EFW_STAGE == 126
+    {
+        // The coprocessor's own SRAM, with its power asked for first: stage 102
+        // read it cold and the access faulted, and an unpowered block would do
+        // that. The power control unit's reset control says whether the
+        // coprocessor is out of reset.
+        //   0  the power request was not acknowledged
+        //   1  the power control unit does not read
+        //   2  it reads as all ones
+        //   3  the coprocessor is out of reset
+        //   4  it is held in reset
+        if (wr32(AOC_REQ_BASE, 1u)) return 0;
+        uint64_t state[10];
+        read_cpu_state(state);
+        uint64_t hz = state[3] ? state[3] : 24576000ul;
+        uint64_t deadline = read_counter() + 2 * hz;
+        uint32_t ack = 0;
+        int acked = 0;
+        while (read_counter() < deadline) {
+            if (rd32(AOC_REQ_BASE + AOC_REQ_STATUS, &ack)) break;
+            if (ack) { acked = 1; break; }
+        }
+        if (!acked) { out_str("aoc: no acknowledgement of the power request\n"); return 0; }
+        for (unsigned n = 0; n <= 32; n++) {
+            if (n == 31) continue;
+            wr32(AOC_SSMT_BASE + 0x4000u + 4u * n, 0x80000000u);
+            wr32(AOC_SSMT_BASE + 0x4200u + 4u * n, 0x80000000u);
+        }
+        uint32_t reset = 0, revision = 0;
+        if (rd32(AOC_SRAM_BASE + AOC_PCU_BASE + AOC_PCU_RESET_CONTROL, &reset) ||
+            rd32(AOC_SRAM_BASE + AOC_PCU_BASE + AOC_PCU_REVISION, &revision)) {
+            out_str("aoc: the power control unit does not read even with power\n");
+            return 1;
+        }
+        out_str("aoc: with power the reset control is "); out_hex(reset);
+        out_str(" revision "); out_hex(revision); out_char('\n');
+        if (reset == 0xffffffffu) return 2;
+        return (reset & 1u) ? 3 : 4;
+    }
+#endif
 #ifdef TOKAY_AOC_FW
 #if TOKAY_AOC_EFW_STAGE == 110
     // The whole load, and where it stopped. See aoc_gsa_load_and_start().
@@ -1386,8 +1429,153 @@ int tokay_aoc_efw(void) {
         return (int)(1 + (pending == 1 ? 1 : pending == 2 ? 2 : 3));
     }
 #endif
+#if TOKAY_AOC_EFW_STAGE == 122 || TOKAY_AOC_EFW_STAGE == 123
+    {
+        // The load, and then a different way of asking the GSA to take the
+        // coprocessor out of reset: stage 110's start command is answered but
+        // leaves the coprocessor silent, and the driver's own command list has
+        // a separate "release reset" alongside "start". Stage 122 sends only
+        // the release; stage 123 sends the start and then the release.
+        //   0  the load failed, as in stage 110
+        //   1  no control block, and the GSA says the coprocessor is inactive
+        //   2  no control block, and it says the firmware is loaded
+        //   3  no control block, and it says the coprocessor is running
+        //   4  no control block, and it says something else
+        //   5  a control block is there
+        //   6  a control block, and the CHRE host service is in its table
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded < 7) return loaded;
+        uint32_t rsp[8] = {0}, argc = 0, err = 0;
+#if TOKAY_AOC_EFW_STAGE == 123
+        {
+            uint32_t start = GSA_AOC_START;
+            int rc = gsa_mbox_cmd(GSA_CMD_AOC_CMD, &start, 1, rsp, &argc, &err, 10);
+            out_str("gsa: a second start returned "); out_dec(rc);
+            out_str(", state "); out_dec(rsp[0]); out_char('\n');
+        }
+#endif
+        {
+            uint32_t release = GSA_AOC_RELEASE_RESET;
+            rsp[0] = 0; argc = 0; err = 0;
+            int rc = gsa_mbox_cmd(GSA_CMD_AOC_CMD, &release, 1, rsp, &argc, &err, 10);
+            out_str("gsa: the release returned "); out_dec(rc);
+            out_str(", state "); out_dec(rsp[0]); out_char('\n');
+        }
+        uint64_t state[10];
+        read_cpu_state(state);
+        uint64_t hz = state[3] ? state[3] : 24576000ul;
+        uint64_t until = read_counter() + 3 * hz;
+        while (read_counter() < until) { }
+        uint32_t arg = GSA_AOC_GET_STATE, magic = 0;
+        rsp[0] = 0; argc = 0; err = 0;
+        int rc = gsa_mbox_cmd(GSA_CMD_AOC_CMD, &arg, 1, rsp, &argc, &err, 5);
+        uint32_t now = (rc == 4 && argc) ? rsp[0] : 0xffu;
+        out_str("gsa: the state afterwards is "); out_dec(now); out_char('\n');
+        aoc_ctrl = AOC_DRAM_BASE + aoc_ipc_offset;
+        int block = !rd32(aoc_ctrl, &magic) && magic == AOC_MAGIC;
+        if (block) {
+            out_str("aoc: the control block is there\n");
+            return aoc_find_service("com.google.chre") ? 6 : 5;
+        }
+        if (now == 0) return 1;
+        if (now == 1) return 2;
+        if (now == 2) return 3;
+        return 4;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 124
+    {
+        // The load, the release, and then how long the coprocessor takes to put
+        // its control block where the image says it will be - the GSA says it is
+        // running by then, so this is the coprocessor's own boot.
+        //   0    the load failed, as in stage 110
+        //   1-8  the control block appeared in that many seconds
+        //   9    it did not appear, and the coprocessor has raised an interrupt
+        //   10   it did not appear, and nothing is pending
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded < 7) return loaded;
+        uint32_t rsp[8] = {0}, argc = 0, err = 0, release = GSA_AOC_RELEASE_RESET;
+        int rc = gsa_mbox_cmd(GSA_CMD_AOC_CMD, &release, 1, rsp, &argc, &err, 10);
+        out_str("gsa: the release returned "); out_dec(rc);
+        out_str(", state "); out_dec(rsp[0]); out_char('\n');
+        uint64_t state[10];
+        read_cpu_state(state);
+        uint64_t hz = state[3] ? state[3] : 24576000ul;
+        uint64_t began = read_counter();
+        for (unsigned second = 1; second <= 8; second++) {
+            uint64_t until = began + (uint64_t)second * hz;
+            while (read_counter() < until) { }
+            uint32_t magic = 0;
+            if (!rd32(AOC_DRAM_BASE + aoc_ipc_offset, &magic) && magic == AOC_MAGIC) {
+                out_str("aoc: the control block appeared after "); out_dec(second);
+                out_str(" s\n");
+                return (int)second;
+            }
+        }
+        unsigned pending = 0;
+        for (unsigned c = 0; c < 3; c++) {
+            uint32_t status = 0;
+            if (!rd32(AOC_MBOX_BASE + AOC_MBOX_STRIDE * c + 0x2cu, &status) &&
+                status && status != 0xffffffffu) pending++;
+        }
+        out_str("aoc: no control block within eight seconds, interrupts pending ");
+        out_dec(pending); out_char('\n');
+        return pending ? 9 : 10;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 125
+    {
+        // The load, the release, and then whether the coprocessor is executing
+        // at all: a sparse checksum of the whole reserved DRAM, twice, two
+        // seconds apart. A coprocessor that is running writes somewhere - its
+        // stacks, its heaps, its log - and one that is not writes nowhere.
+        //   0  the load failed, as in stage 110
+        //   1  nothing changed anywhere
+        //   2  something changed below 8 MiB
+        //   3  between 8 and 16 MiB
+        //   4  between 16 and 24 MiB
+        //   5  between 24 and 32 MiB, which holds the control block
+        //   6  above 32 MiB
+        //   7  more than one of those bands changed
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded < 7) return loaded;
+        uint32_t rsp[8] = {0}, argc = 0, err = 0, release = GSA_AOC_RELEASE_RESET;
+        int rc = gsa_mbox_cmd(GSA_CMD_AOC_CMD, &release, 1, rsp, &argc, &err, 10);
+        out_str("gsa: the release returned "); out_dec(rc);
+        out_str(", state "); out_dec(rsp[0]); out_char('\n');
+        uint64_t state[10];
+        read_cpu_state(state);
+        uint64_t hz = state[3] ? state[3] : 24576000ul;
+        const volatile uint32_t *words = (const volatile uint32_t *)(uintptr_t)AOC_DRAM_BASE;
+        static uint32_t sums[48];
+        uint64_t until = read_counter() + 2 * hz;
+        while (read_counter() < until) { }
+        cache_sync(AOC_DRAM_BASE, AOC_DRAM_SIZE);
+        for (unsigned m = 0; m < 48; m++) {
+            uint32_t sum = 0;
+            for (unsigned i = 0; i < (1u << 18); i += 16) sum += words[m * (1u << 18) + i];
+            sums[m] = sum;
+        }
+        until = read_counter() + 2 * hz;
+        while (read_counter() < until) { }
+        cache_sync(AOC_DRAM_BASE, AOC_DRAM_SIZE);
+        unsigned band = 0, bands = 0;
+        for (unsigned m = 0; m < 48; m++) {
+            uint32_t sum = 0;
+            for (unsigned i = 0; i < (1u << 18); i += 16) sum += words[m * (1u << 18) + i];
+            if (sum == sums[m]) continue;
+            unsigned b = m / 8;
+            if (!(band & (1u << b))) { band |= 1u << b; bands++; }
+        }
+        out_str("aoc: the bands that changed are "); out_hex(band); out_char('\n');
+        if (!band) return 1;
+        if (bands > 1) return 7;
+        for (unsigned b = 0; b < 6; b++) if (band & (1u << b)) return (int)(2 + b);
+        return 7;
+    }
+#endif
 #else
-#if TOKAY_AOC_EFW_STAGE >= 110 && TOKAY_AOC_EFW_STAGE <= 120
+#if TOKAY_AOC_EFW_STAGE >= 110 && TOKAY_AOC_EFW_STAGE <= 125
     // Built without --aoc-fw: there is no image to load.
     return 0;
 #endif
