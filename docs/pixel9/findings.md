@@ -798,6 +798,15 @@ does reach the Mac and a zero is a real zero.
   `SM_ERR_INTERNAL_FAILURE`, as is the "nop" form with the same arguments; with
   the queue's index - 0 for the receive ring, 1 for the transmit ring - it is
   accepted.
+- **This image's exception level was misread, and the mapping experiment wedged
+  the handset.** `read_cpu_state` already shifts `CurrentEL` into the level, so
+  the earlier reading of "EL1" was not a measurement at all. Turning the MMU on
+  over an identity map for the ladder - so that this side's writes to the
+  descriptor and the rings go through the cache Trusty shares instead of
+  straight to memory - left the handset off the USB bus: it did not come back
+  within 400 seconds and is not in Fastboot or Android. It needs a power hold
+  of about thirty seconds, which only the person holding it can do; no further
+  trial can run until then.
 - **The vring descriptor's own words are known now.** The ring this side binds
   has an alignment of one page, a queue size of 32 and a notify id of 1. With
   those, the split-virtqueue layout puts the used ring at 4096, and a layout that

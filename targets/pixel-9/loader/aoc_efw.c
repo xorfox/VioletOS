@@ -184,6 +184,8 @@ __attribute__((unused)) static int trusty_ffa_setup(void) {
     return 4;
 }
 
+static int tipc_no_shareable;     // share the pages non-shareable instead of inner
+
 // Share pages with Trusty and return the object handle, or 0. The memory
 // transaction descriptor goes in the TX buffer the map registered: a
 // transaction header, one endpoint descriptor, and the composite region.
@@ -191,7 +193,7 @@ __attribute__((unused)) static uint64_t trusty_share_pages(uint64_t phys, uint32
                                                            uint8_t attr, uint16_t sender) {
     uint8_t *tx = ffa_tx;
     *(uint16_t *)(tx + 0) = sender;                                         // sender id
-    tx[2] = attr | FFA_MEM_ATTR_INNER_SHAREABLE;                            // attributes
+    tx[2] = tipc_no_shareable ? attr : (attr | FFA_MEM_ATTR_INNER_SHAREABLE);  // attributes
     tx[3] = 0;
     *(uint32_t *)(tx + 4) = 0;                                             // flags
     *(uint64_t *)(tx + 8) = 0;                                             // handle
@@ -240,6 +242,67 @@ __attribute__((unused)) static int trusty_share_code(uint64_t r0, uint64_t r2) {
     return 6;
 }
 
+// ---- an identity mapping for the memory Trusty shares ----------------------
+// Trusty shares memory as cached, inner-shareable memory and keeps its own
+// cache lines for it. This side runs with the MMU off, so a write goes straight
+// to memory and a line Trusty already holds stays stale - which is what a
+// device that is started, kicked and never filled looks like. This turns the
+// MMU on over an identity map of the low four gigabytes - device memory below
+// two gigabytes, cached write-back above - so the writes go through the cache
+// Trusty shares.
+static uint64_t mmu_table[512] __attribute__((aligned(4096)));
+static int mmu_enabled;
+
+// Returns 1 when the mapping is on, 0 when this image is not at a level that
+// has one, and 2 when the table would not cover the image itself.
+__attribute__((unused)) static int mmu_identity_on(void) {
+    uint64_t state[10];
+    read_cpu_state(state);
+    unsigned level = (unsigned)state[0];   // read_cpu_state shifts CurrentEL into the level
+    if (level != 1 && level != 2) return 0;
+    uint64_t self = (uint64_t)(uintptr_t)&mmu_table;
+    uint64_t block = self >> 30;
+    if (block >= 512) return 2;
+    for (unsigned i = 0; i < 512; i++) mmu_table[i] = 0;
+    for (unsigned i = 0; i < 4; i++) {
+        // 1 GiB blocks: attr index 1 (device) below two gigabytes, index 0
+        // (normal write-back) above, both inner shareable and always valid.
+        uint64_t attr = (i < 2) ? (1ul << 2) : 0ul;
+        mmu_table[i] = ((uint64_t)i << 30) | attr | (3ul << 8) | (1ul << 10) | 1ul;
+    }
+    if (block >= 4) mmu_table[block] = (block << 30) | (3ul << 8) | (1ul << 10) | 1ul;
+    uint64_t mair = 0xfful;              // index 0 normal write-back, index 1 device
+    uint64_t tcr = (16ul << 0)           // T0SZ 16: 48 bits of address
+                 | (1ul << 8)            // IRGN0 write-back
+                 | (1ul << 10)           // ORGN0 write-back
+                 | (3ul << 12);          // SH0 inner shareable
+    if (level == 2) {
+        // The stage-2 register layout: T0SZ in bits 5:0, the granule in 15:14,
+        // the inner and outer attributes in 9:8 and 11:10, shareability in
+        // 13:12 and the physical address size in 18:16.
+        tcr = (16ul << 0) | (1ul << 8) | (1ul << 10) | (3ul << 12) | (2ul << 16);
+        __asm__ volatile("msr mair_el2, %0" :: "r"(mair) : "memory");
+        __asm__ volatile("msr tcr_el2, %0" :: "r"(tcr) : "memory");
+        __asm__ volatile("msr ttbr0_el2, %0" :: "r"(self) : "memory");
+        __asm__ volatile("dsb sy\n\tisb" ::: "memory");
+        uint64_t sctlr = 0;
+        __asm__ volatile("mrs %0, sctlr_el2" : "=r"(sctlr));
+        sctlr |= (1ul << 0) | (1ul << 2) | (1ul << 12);
+        __asm__ volatile("msr sctlr_el2, %0\n\tisb" :: "r"(sctlr) : "memory");
+    } else {
+        __asm__ volatile("msr mair_el1, %0" :: "r"(mair) : "memory");
+        __asm__ volatile("msr tcr_el1, %0" :: "r"(tcr) : "memory");
+        __asm__ volatile("msr ttbr0_el1, %0" :: "r"(self) : "memory");
+        __asm__ volatile("dsb sy\n\tisb" ::: "memory");
+        uint64_t sctlr = 0;
+        __asm__ volatile("mrs %0, sctlr_el1" : "=r"(sctlr));
+        sctlr |= (1ul << 0) | (1ul << 2) | (1ul << 12);
+        __asm__ volatile("msr sctlr_el1, %0\n\tisb" :: "r"(sctlr) : "memory");
+    }
+    mmu_enabled = 1;
+    return 1;
+}
+
 // ---- Trusty's IPC over the virtio device it offers -------------------------
 // The device descriptor names a virtio device with the IPC id and two rings.
 // Every buffer - the rings and the messages - is memory shared with Trusty
@@ -285,6 +348,7 @@ static int tipc_share_uncached;   // share the rings and the buffers uncached
 static int tipc_start_first;      // start the framework's device before the handshake
 static int tipc_id_kind;          // 0 the framework handle, 1 an old-style id, 2 the address
 static int tipc_all_features;     // negotiate every feature Trusty offers
+static uint32_t tipc_ring_pages;  // 0 the computed size, else a fixed page count
 
 // The ring's layout. Trusty writes beyond the place the plain split-virtqueue
 // layout puts the used ring, which is what a layout that aligns the available
@@ -416,7 +480,7 @@ static uint8_t *tipc_wait_rx(uint32_t *len_out) {
     read_cpu_state(state);
     uint64_t hz = state[3] ? state[3] : 24576000ul;
     uint64_t deadline = read_counter() + 5 * hz;
-    uint64_t next_kick = read_counter() + hz;
+    uint64_t next_kick = read_counter() + hz / 5;
     while (read_counter() < deadline) {
         uint32_t id = 0, len = 0;
         if (vring_take(&tipc_rings[0], &id, &len)) {
@@ -424,10 +488,10 @@ static uint8_t *tipc_wait_rx(uint32_t *len_out) {
             *len_out = len;
             return tipc_rx_buf[id];
         }
-        // Trusty does not always answer the first kick, so kick again each second.
+        // Trusty does not always answer a kick, so kick five times a second.
         if (read_counter() >= next_kick) {
             vring_kick(&tipc_rings[0], 0);
-            next_kick += hz;
+            next_kick += hz / 5;
         }
     }
     return 0;
@@ -507,8 +571,8 @@ __attribute__((unused)) static int trusty_tipc_connect(uint32_t *remote_out) {
         if (!vnum || !valign || size > sizeof tipc_vring_mem[0]) return 4;
         uint8_t *mem = tipc_vring_mem[r];
         for (uint32_t i = 0; i < size; i += 4) *(uint32_t *)(mem + i) = 0;
-        uint64_t ring_id = trusty_share_pages((uint64_t)(uintptr_t)mem,
-                                              (size + 4095u) / 4096u,
+        uint32_t pages = tipc_ring_pages ? tipc_ring_pages : (size + 4095u) / 4096u;
+        uint64_t ring_id = trusty_share_pages((uint64_t)(uintptr_t)mem, pages,
                                               tipc_share_uncached ? FFA_MEM_ATTR_NORMAL_UNCACHED : 0x2cu,
                                               ffa_local_id);
         if (!ring_id) return 4;
@@ -2369,14 +2433,14 @@ int tokay_aoc_efw(void) {
         read_cpu_state(state);
         uint32_t ctrl0 = 0, clear = 0;
         int reads = !rd32(AOC_S2MPU_BASE + 0x0u, &ctrl0);
-        out_str("aoc: this image runs at EL"); out_dec((state[0] >> 2) & 3u);
+        out_str("aoc: this image runs at EL"); out_dec(state[0]);
         out_str(" and the protection unit's control is "); out_hex(ctrl0);
         out_char('\n');
         if (!reads) return 8;
         wr32(AOC_S2MPU_BASE + 0x54u, 0xffu);
         if (rd32(AOC_S2MPU_BASE + 0x54u, &clear)) return 8;
         out_str("aoc: the per-VID clear register reads "); out_hex(clear); out_char('\n');
-        int el2 = (((state[0] >> 2) & 3u) == 2);
+        int el2 = (state[0] == 2);
         return (el2 ? 2 : 0) + (ctrl0 ? 1 : 0);
     }
 #endif
@@ -2645,6 +2709,56 @@ int tokay_aoc_efw(void) {
         if (tipc_change_at[0] == 0xffffffc0u && tipc_change_at[1] == 0xffffffc0u) return 13;
         return (int)((tipc_ring_num / 16u) > 11 ? 11 : (tipc_ring_num / 16u));
 #endif
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 180 || TOKAY_AOC_EFW_STAGE == 181
+    {
+        // The same ladder with the ring's shared object covering four pages
+        // (stage 180) or the two the computed size needs (stage 181), kicking
+        // five times a second, and reporting where the first change landed.
+        //   0-7  the ladder's own early steps
+        //   8    nothing in either ring changed
+        //   9-13 the first change was in kilobyte 0-3, 4-7, 8-11, 12-15 or
+        //        beyond, of the receive ring
+        //   14   the device came online, or something later
+        uint32_t remote = 0;
+        tipc_ring_pages = (TOKAY_AOC_EFW_STAGE == 180) ? 4u : 2u;
+        int step = trusty_tipc_connect(&remote);
+        if (step < 8) return step;
+        if (step >= 11) return 14;
+        if (tipc_change_at[0] == 0xffffffc0u) return 8;
+        uint32_t kb = tipc_change_at[0] / 1024u;
+        if (kb < 4) return 9;
+        if (kb < 8) return 10;
+        if (kb < 12) return 11;
+        if (kb < 16) return 12;
+        return 13;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 182
+    {
+        // The same ladder with every page shared as cached, write-back memory
+        // that is *not* shareable: this side runs with the MMU off and writes
+        // straight to memory, and a page Trusty caches as inner-shareable would
+        // hide those writes from it. A page that is not shareable, Trusty has to
+        // invalidate before it reads.
+        uint32_t remote = 0;
+        tipc_no_shareable = 1;
+        return trusty_tipc_connect(&remote);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 183
+    {
+        // The same ladder with an identity mapping on, so this side's writes to
+        // the descriptor and the rings go through the cache Trusty shares
+        // instead of straight to memory.
+        //   0-14 the ladder's own steps
+        //   15   this image is not at the level the mapping needs
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        int step = trusty_tipc_connect(&remote);
+        return step;
     }
 #endif
 #if TOKAY_AOC_EFW_STAGE == 131
