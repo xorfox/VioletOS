@@ -275,6 +275,9 @@ typedef struct {
 
 static tipc_vring tipc_rings[2];
 static uint32_t tipc_vdev_notifyid;
+static uint32_t tipc_ring_num, tipc_ring_align, tipc_ring_size;
+static int tipc_share_uncached;   // share the rings and the buffers uncached
+static int tipc_start_first;      // start the framework's device before the handshake
 
 static uint32_t vring_used_offset(uint32_t num, uint32_t align) {
     uint32_t avail_end = 16u * num + 6u + 2u * num;
@@ -313,14 +316,58 @@ static int vring_take(tipc_vring *vr, uint32_t *id, uint32_t *len) {
     return 1;
 }
 
-static void vring_kick(tipc_vring *vr) {
-    // The driver's own kick for an older API: a plain standard call with the
-    // device's notify id and the ring's. The "nop" form is only issued from the
-    // driver's deferred queue.
-    trusty_std_call(SMC_SC_VDEV_KICK_VQ, tipc_vdev_notifyid, vr->notifyid, 0);
-    // The driver hands its kicks to Trusty through the nop queue at this API
-    // version, and a nop is a call that enters Trusty to run pending work.
+static uint64_t tipc_kick_sc, tipc_kick_nc;
+static int tipc_kick_form;   // which argument form Trusty accepted, 0 for none
+
+// The kick, in the argument forms the driver's own code and a plain reading of
+// the descriptor allow: the device's notify id with the ring's, the two swapped,
+// the device's with the queue's index, and the ring's alone. Whichever Trusty
+// accepts is remembered.
+static uint64_t vring_kick(tipc_vring *vr, uint32_t queue) {
+    // The queue's index is what the kick wants as its second argument: the
+    // device's notify id and the index are the form Trusty accepted.
+    const uint64_t forms[][2] = {
+        { tipc_vdev_notifyid, queue },
+        { tipc_vdev_notifyid, vr->notifyid },
+        { vr->notifyid, tipc_vdev_notifyid },
+        { tipc_vdev_notifyid, 0 },
+        { tipc_vdev_notifyid, 1 },
+        { 0, 0 },
+    };
+    tipc_kick_form = 0;
+    tipc_kick_sc = SMC_TRAPPED;
+    tipc_kick_nc = SMC_TRAPPED;
+    for (unsigned i = 0; i < sizeof forms / sizeof forms[0]; i++) {
+        uint64_t sc = trusty_std_call(SMC_SC_VDEV_KICK_VQ, forms[i][0], forms[i][1], 0);
+        uint64_t nc = trusty_std_call(SMC_NC_VDEV_KICK_VQ, forms[i][0], forms[i][1], 0);
+        int sc_ok = (sc != SMC_TRAPPED && (int64_t)sc >= 0);
+        int nc_ok = (nc != SMC_TRAPPED && (int64_t)nc >= 0);
+        out_str("tipc: kick form "); out_dec(i); out_str(" answered ");
+        out_hex(sc); out_str(" and "); out_hex(nc); out_char('\n');
+        if (i == 0) { tipc_kick_sc = sc; tipc_kick_nc = nc; }
+        if (sc_ok || nc_ok) {
+            tipc_kick_form = (int)i + 1;
+            trusty_std_call(SMC_SC_NOP, 0, 0, 0);
+            return sc_ok ? sc : nc;
+        }
+    }
     trusty_std_call(SMC_SC_NOP, 0, 0, 0);
+    return tipc_kick_sc;
+}
+
+// A sum over a ring's whole memory, to tell whether Trusty wrote anything at
+// all - the used ring can sit in the second page.
+static uint32_t tipc_ring_sum(const uint8_t *base) {
+    uint32_t sum = 0;
+    for (uint32_t i = 0; i < 8192; i += 4) sum = sum * 31u + *(const uint32_t *)(base + i);
+    return sum;
+}
+
+// The first word of a ring that differs from what it was, in units of 64 bytes.
+static uint32_t tipc_first_change(const uint8_t *base, const uint8_t *was) {
+    for (uint32_t i = 0; i < 8192; i += 4)
+        if (*(const uint32_t *)(base + i) != *(const uint32_t *)(was + i)) return i / 64;
+    return 0xffffffffu;
 }
 
 static void tipc_fill_hdr(uint8_t *buf, uint32_t src, uint32_t dst, uint16_t len) {
@@ -358,10 +405,16 @@ static uint8_t *tipc_wait_rx(uint32_t *len_out) {
 //   3  no virtio device with the IPC id
 //   4  a ring could not be shared, or is larger than this image's memory
 //   5  the device did not start
-//   6  the device never came online
-//   7  the connect request got no answer
-//   8  the connect answer refused
-//   9  connected; *remote_out is the service's address
+//   6  this side's writes into the descriptor area did not read back
+//   7  the kick was refused
+//   8  the device never came online and nothing in either ring changed
+//   9  something in a ring changed, but not the used index where this side
+//      expects it
+//   10 the used index moved, but the message was not the device coming online
+//   11 the device came online
+//   12 the connect request got no answer
+//   13 the connect answer refused
+//   14 connected; *remote_out is the service's address
 __attribute__((unused)) static int trusty_tipc_connect(uint32_t *remote_out) {
     if (trusty_ffa_setup() != 4) return 0;
     uint64_t descr_id = trusty_share_pages((uint64_t)(uintptr_t)trusty_descr, 1,
@@ -392,6 +445,13 @@ __attribute__((unused)) static int trusty_tipc_connect(uint32_t *remote_out) {
     out_str("tipc: the device has "); out_dec(nrings); out_str(" rings, config ");
     out_dec(config_len); out_char('\n');
 
+    // The framework's own driver starts the device after it has registered it,
+    // and a registration can be probed late; this variant starts first.
+    if (tipc_start_first) {
+        ret = trusty_std_call(SMC_SC_VIRTIO_START, (uint32_t)descr_id, descr_id >> 32, descr_size);
+        if (ret == SMC_TRAPPED || (int64_t)ret < 0) return 5;
+    }
+
     // The status handshake, in the order the virtio core does it: a reset
     // first, then acknowledge and driver, then the negotiated features - without
     // the event-index feature, which this side does not maintain - then the
@@ -413,13 +473,16 @@ __attribute__((unused)) static int trusty_tipc_connect(uint32_t *remote_out) {
         uint8_t *mem = tipc_vring_mem[r];
         for (uint32_t i = 0; i < size; i += 4) *(uint32_t *)(mem + i) = 0;
         uint64_t ring_id = trusty_share_pages((uint64_t)(uintptr_t)mem,
-                                              (size + 4095u) / 4096u, 0x2cu, ffa_local_id);
+                                              (size + 4095u) / 4096u,
+                                              tipc_share_uncached ? FFA_MEM_ATTR_NORMAL_UNCACHED : 0x2cu,
+                                              ffa_local_id);
         if (!ring_id) return 4;
         *(uint32_t *)(vr + 0) = (uint32_t)ring_id;             // da
         *(uint32_t *)(vr + 16) = (uint32_t)(ring_id >> 32);    // pa
         tipc_rings[r].base = mem;
         tipc_rings[r].num = vnum;
         tipc_rings[r].align = valign;
+        if (r == 0) { tipc_ring_num = vnum; tipc_ring_align = valign; tipc_ring_size = size; }
         tipc_rings[r].notifyid = *(uint32_t *)(vr + 12);
         tipc_rings[r].last_used = 0;
         cache_flush((uint64_t)(uintptr_t)trusty_descr, 4096);
@@ -427,41 +490,80 @@ __attribute__((unused)) static int trusty_tipc_connect(uint32_t *remote_out) {
     *(uint8_t *)(vdev + 20) |= VIRTIO_CONFIG_S_DRIVER_OK;
     cache_flush((uint64_t)(uintptr_t)trusty_descr, 4096);
 
+    // Do this side's writes into the descriptor area survive? Trusty wrote the
+    // table into the same page, so a write that does not read back means the
+    // two are not looking at the same memory.
+    for (unsigned r = 0; r < 2; r++) {
+        uint8_t *vr = vring_descr + r * 20;
+        uint32_t da = *(uint32_t *)(vr + 0);
+        uint32_t pa = *(uint32_t *)(vr + 16);
+        out_str("tipc: ring "); out_dec(r); out_str(" da "); out_hex(da);
+        out_str(" pa "); out_hex(pa); out_str(" notify "); out_hex(*(uint32_t *)(vr + 12));
+        out_char('\n');
+        if (!da || (da == 0xffffffffu && pa == 0xffffffffu)) return 6;
+    }
+    if (*(uint8_t *)(vdev + 20) != (VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER |
+                                     VIRTIO_CONFIG_S_FEATURES_OK | VIRTIO_CONFIG_S_DRIVER_OK))
+        return 6;
+
     // The receive buffers go in before the device starts, as the driver's probe
     // puts them in before the framework is told to start the device.
     uint32_t rx_count = tipc_rings[0].num < TIPC_RX_BUFFERS ? tipc_rings[0].num : TIPC_RX_BUFFERS;
     for (uint32_t i = 0; i < rx_count; i++) {
         tipc_rx_id[i] = trusty_share_pages((uint64_t)(uintptr_t)tipc_rx_buf[i], 1,
-                                           0x2cu, ffa_local_id);
+                                           tipc_share_uncached ? FFA_MEM_ATTR_NORMAL_UNCACHED : 0x2cu,
+                                           ffa_local_id);
         if (!tipc_rx_id[i]) return 4;
         vring_add(&tipc_rings[0], i, tipc_rx_id[i], TIPC_BUF_BYTES, VRING_DESC_F_WRITE);
     }
 
-    ret = trusty_std_call(SMC_SC_VIRTIO_START, (uint32_t)descr_id, descr_id >> 32, descr_size);
-    if (ret == SMC_TRAPPED || (int64_t)ret < 0) return 5;
-    vring_kick(&tipc_rings[0]);
+    static uint8_t snapshot[2][8192];
+    for (unsigned r = 0; r < 2; r++)
+        for (uint32_t i = 0; i < 8192; i += 4)
+            *(uint32_t *)(snapshot[r] + i) = *(const uint32_t *)(tipc_rings[r].base + i);
+    uint32_t before[2];
+    before[0] = tipc_ring_sum(tipc_rings[0].base);
+    before[1] = tipc_ring_sum(tipc_rings[1].base);
+
+    if (!tipc_start_first) {
+        ret = trusty_std_call(SMC_SC_VIRTIO_START, (uint32_t)descr_id, descr_id >> 32, descr_size);
+        if (ret == SMC_TRAPPED || (int64_t)ret < 0) return 5;
+    }
+    uint64_t kicked = vring_kick(&tipc_rings[0], 0);
+    if (kicked == SMC_TRAPPED || (int64_t)kicked < 0) {
+        out_str("tipc: the kick was refused with "); out_hex(kicked); out_char('\n');
+        return 7;
+    }
 
     // Trusty says when the device is online.
     uint32_t len = 0;
     uint8_t *msg = tipc_wait_rx(&len);
     if (!msg) {
-        // Nothing came back at all: did Trusty look at the ring?
         uint8_t *used = tipc_rings[0].base + vring_used_offset(tipc_rings[0].num,
                                                                tipc_rings[0].align);
-        out_str("tipc: the receive ring's used index is ");
-        out_dec(*(uint16_t *)(used + 2)); out_char('\n');
-        return 6;
+        uint16_t used_idx = *(uint16_t *)(used + 2);
+        int changed = tipc_ring_sum(tipc_rings[0].base) != before[0] ||
+                      tipc_ring_sum(tipc_rings[1].base) != before[1];
+        out_str("tipc: nothing came back; the used index is "); out_dec(used_idx);
+        out_str(", the rings "); out_str(changed ? "changed" : "did not change");
+        if (changed) {
+            out_str(", first change at "); out_dec(tipc_first_change(tipc_rings[0].base, snapshot[0]));
+            out_str(" and "); out_dec(tipc_first_change(tipc_rings[1].base, snapshot[1]));
+        }
+        out_char('\n');
+        return changed ? 9 : 8;
     }
     if (len < 24 || *(uint32_t *)(msg + 16) != TIPC_CTRL_MSGTYPE_GO_ONLINE) {
         out_str("tipc: a message of "); out_dec(len); out_str(" bytes, type ");
         out_hex(len >= 20 ? *(uint32_t *)(msg + 16) : 0); out_char('\n');
-        return 7;
+        return 10;
     }
 
     // The connect request for the coprocessor's management service.
     for (uint32_t i = 0; i < TIPC_TX_BUFFERS; i++) {
         tipc_tx_id[i] = trusty_share_pages((uint64_t)(uintptr_t)tipc_tx_buf[i], 1,
-                                           0x2cu, ffa_local_id);
+                                           tipc_share_uncached ? FFA_MEM_ATTR_NORMAL_UNCACHED : 0x2cu,
+                                           ffa_local_id);
         if (!tipc_tx_id[i]) return 4;
     }
     uint8_t *tx = tipc_tx_buf[0];
@@ -473,17 +575,17 @@ __attribute__((unused)) static int trusty_tipc_connect(uint32_t *remote_out) {
     for (uint32_t i = 0; name[i]; i++) tx[24 + i] = (uint8_t)name[i];
     cache_flush((uint64_t)(uintptr_t)tx, TIPC_BUF_BYTES);
     vring_add(&tipc_rings[1], 0, tipc_tx_id[0], 16 + 8 + 256, 0);
-    vring_kick(&tipc_rings[1]);
+    vring_kick(&tipc_rings[1], 1);
 
     msg = tipc_wait_rx(&len);
-    if (!msg || len < 16 + 8 + 20) return 8;
-    if (*(uint32_t *)(msg + 16) != TIPC_CTRL_MSGTYPE_CONN_RSP) return 8;
+    if (!msg || len < 16 + 8 + 20) return 12;
+    if (*(uint32_t *)(msg + 16) != TIPC_CTRL_MSGTYPE_CONN_RSP) return 12;
     uint32_t status = *(uint32_t *)(msg + 28);
-    if (status) return 9;
+    if (status) return 13;
     *remote_out = *(uint32_t *)(msg + 32);
     out_str("tipc: connected to the coprocessor's management service at ");
     out_hex(*remote_out); out_char('\n');
-    return 10;
+    return 14;
 }
 
 // The coprocessor's start command, over the channel: the GSA's own header and
@@ -496,7 +598,7 @@ __attribute__((unused)) static int trusty_tipc_aoc_cmd(uint32_t remote, uint32_t
     *(uint32_t *)(tx + 20) = command;
     cache_flush((uint64_t)(uintptr_t)tx, TIPC_BUF_BYTES);
     vring_add(&tipc_rings[1], 1, tipc_tx_id[1], 24, 0);
-    vring_kick(&tipc_rings[1]);
+    vring_kick(&tipc_rings[1], 1);
     uint32_t len = 0;
     uint8_t *msg = tipc_wait_rx(&len);
     if (!msg || len < 16 + 12) return 10;
@@ -505,10 +607,10 @@ __attribute__((unused)) static int trusty_tipc_aoc_cmd(uint32_t remote, uint32_t
     uint32_t state = *(uint32_t *)(msg + 24);
     out_str("hwmgr: the answer is cmd "); out_hex(cmd);
     out_str(" err "); out_dec(err); out_str(" state "); out_dec(state); out_char('\n');
-    if (cmd != (HWMGR_CMD_STATE_CMD | HWMGR_CMD_RESP)) return 11;
-    if (err) return 11;
-    if (state > 2) return 11;
-    return (int)(12 + state);
+    if (cmd != (HWMGR_CMD_STATE_CMD | HWMGR_CMD_RESP)) return 15;
+    if (err) return 15;
+    if (state > 2) return 15;
+    return (int)state;
 }
 
 __attribute__((unused)) static uint64_t trusty_compat_id(uint64_t phys) {
@@ -2279,15 +2381,81 @@ int tokay_aoc_efw(void) {
         // the device descriptor, the two rings, the device coming online and
         // the connect. Stage 151 then sends the start command and reports the
         // state the GSA answers with.
-        //   0-10 trusty_tipc_connect()'s ladder
-        //   11   no answer to the command, or an answer for another command
-        //   12   the coprocessor is inactive
-        //   13   its firmware is loaded and it is in reset
-        //   14   it is running
+        //   0-14 trusty_tipc_connect()'s ladder
+        //   15   no answer to the command, or an answer for another command
         uint32_t remote = 0;
         int step = trusty_tipc_connect(&remote);
-        if (step != 10 || TOKAY_AOC_EFW_STAGE == 150) return step;
+        if (step != 14 || TOKAY_AOC_EFW_STAGE == 150) return step;
         return trusty_tipc_aoc_cmd(remote, GSA_AOC_START);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 155
+    {
+        // Which kick Trusty accepts, and what the other one answered: the ladder
+        // said the plain call was refused.
+        //   0    the plain call was accepted
+        //   1-15 the plain call's error magnitude, capped
+        //   16   the plain call was refused and the nop form was accepted
+        //   17   both were refused
+        uint32_t remote = 0;
+        int step = trusty_tipc_connect(&remote);
+        (void)step;
+        if (tipc_kick_sc != SMC_TRAPPED && (int64_t)tipc_kick_sc >= 0) return 0;
+        if (tipc_kick_nc != SMC_TRAPPED && (int64_t)tipc_kick_nc >= 0) return 16;
+        if (tipc_kick_sc == SMC_TRAPPED) return 17;
+        int64_t code = -(int64_t)tipc_kick_sc;
+        if (code > 0 && code <= 15) return (int)code;
+        return 17;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 160
+    {
+        // Which argument form of the kick Trusty accepts: the driver's own
+        // (device id, ring id), the two swapped, the device id with the queue's
+        // index, the ring id alone, or two zeros.
+        //   0    none of them was accepted
+        //   1-6  the form that was
+        uint32_t remote = 0;
+        int step = trusty_tipc_connect(&remote);
+        (void)step;
+        return tipc_kick_form;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 161 || TOKAY_AOC_EFW_STAGE == 162
+    {
+        // The shape of the ring Trusty asked for, which decides where its used
+        // ring sits: stage 161 reports the queue's size, stage 162 the alignment
+        // in pages.
+        //   0-15 the value, capped; 16 when the ladder never reached the rings
+        uint32_t remote = 0;
+        int step = trusty_tipc_connect(&remote);
+        if (step < 8) return 16;
+#if TOKAY_AOC_EFW_STAGE == 161
+        return (int)(tipc_ring_num > 15 ? 15 : tipc_ring_num);
+#else
+        return (int)((tipc_ring_align >> 12) > 15 ? 15 : (tipc_ring_align >> 12));
+#endif
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 163
+    {
+        // The same ladder with the rings and the message buffers shared
+        // uncached: this side runs with the MMU off and reads memory directly,
+        // so a cacheable object on Trusty's side could hide its writes - and
+        // its cached copy could hide this side's.
+        uint32_t remote = 0;
+        tipc_share_uncached = 1;
+        return trusty_tipc_connect(&remote);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 164
+    {
+        // The same ladder with the framework's device started before the status
+        // handshake and the rings, the order a late-probed registration would
+        // give.
+        uint32_t remote = 0;
+        tipc_start_first = 1;
+        return trusty_tipc_connect(&remote);
     }
 #endif
 #if TOKAY_AOC_EFW_STAGE == 131

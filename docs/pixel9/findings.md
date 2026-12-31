@@ -793,6 +793,17 @@ does reach the Mac and a zero is a real zero.
   `SMC_SC_VIRTIO_GET_DESCR` writes a device descriptor into the shared page.
   The attributes matter: the kernel's cacheable ones work, uncached ones make
   Trusty answer `SM_ERR_INTERNAL_FAILURE`.
+- **The kick's second argument is the queue's index.** `SMC_SC_VDEV_KICK_VQ`
+  with the device's notify id and the ring's own notify id is refused with
+  `SM_ERR_INTERNAL_FAILURE`, as is the "nop" form with the same arguments; with
+  the queue's index - 0 for the receive ring, 1 for the transmit ring - it is
+  accepted.
+- **The ring is accepted, and Trusty still writes nothing into it.** With the
+  accepted kick, a sum over both pages of both rings is unchanged across the
+  wait, and the used index stays zero. The ring Trusty asked for has a queue
+  size of at least fifteen and an alignment of one page, so its used ring sits
+  in the second page. Sharing the rings and the message buffers uncached, and
+  starting the framework's device before the status handshake, change nothing.
 - **The virtio device comes up, and Trusty does not look at its ring.** The
   descriptor names a virtio device with the IPC id and two rings; both rings are
   shared and their ids written, the status handshake is done in the virtio
