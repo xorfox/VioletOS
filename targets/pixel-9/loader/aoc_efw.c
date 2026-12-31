@@ -3747,6 +3747,48 @@ int tokay_aoc_efw(void) {
         return (bits == 15u) ? 19 : 18;
     }
 #endif
+#if TOKAY_AOC_EFW_STAGE == 215
+    {
+        // The coprocessor's own power control unit, read once it is running:
+        // its SRAM never read from this side before, and the window is open now.
+        //   0-14 the ladder of stages 202 and 203
+        //   15   the unit does not read
+        //   otherwise a bit field: 1 its reset control is not zero, 2 the reset
+        //   release bit is set, 4 its revision is not zero, 8 its watchdog
+        //   control is not zero
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        int step = trusty_link_open(&remote);
+        if (step != 12) return step;
+        aoc_load_only = 1;
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded != 8) return 13;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 14;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 14;
+        if (trusty_box_len < 12) return 14;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        if (err || state != 2) return 14;
+        uint32_t reset = 0, revision = 0, watchdog = 0;
+        if (rd32(AOC_SRAM_BASE + AOC_PCU_BASE + AOC_PCU_RESET_CONTROL, &reset) ||
+            rd32(AOC_SRAM_BASE + AOC_PCU_BASE + AOC_PCU_REVISION, &revision) ||
+            rd32(AOC_SRAM_BASE + AOC_PCU_BASE + 0x3000u, &watchdog)) return 15;
+        out_str("aoc: the reset control is "); out_hex(reset);
+        out_str(", the revision "); out_hex(revision);
+        out_str(" and the watchdog control "); out_hex(watchdog); out_char('\n');
+        unsigned bits = 0;
+        if (reset) bits |= 1u;
+        if (reset & 1u) bits |= 2u;
+        if (revision) bits |= 4u;
+        if (watchdog) bits |= 8u;
+        return (int)bits;
+    }
+#endif
 #if TOKAY_AOC_EFW_STAGE == 131
     {
         // The same call asking for version 4 instead: with a version below

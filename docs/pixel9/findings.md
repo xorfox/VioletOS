@@ -830,6 +830,13 @@ does reach the Mac and a zero is a real zero.
   unit at `0x190c0000` reads zero in its control register, as it did before the
   start. The kernel's IOMMU driver is what writes the domain's page-table base
   into `+0x8404` and sets the enable bit; nothing here has done that.
+- **The coprocessor's own SRAM still does not read, and its protection unit is
+  not this side's.** With the window open and the mapping on, the power control
+  unit at `0x17000000 + 0x1400000` does not read at all. The stage-2 protection
+  unit's control register does not keep a write, and its windows are not ranges
+  but granules in a memory protection table, programmed by the s2mpu driver
+  together with the hypervisor's protected module - so this side cannot open it
+  the way the driver does.
 - **The coprocessor's IOMMU is writable from this side, and its image carries
   its mappings.** A write into the first VM's page-table base at `+0x8404`
   reads back, so the non-secure alias is this side's; the stage-2 protection
