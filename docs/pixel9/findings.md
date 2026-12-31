@@ -740,6 +740,12 @@ does reach the Mac and a zero is a real zero.
   (3 against 2), and the real message's version, target API and flags all read
   13 through the offsets the loader assumes - which suggests those offsets are
   not where the real message keeps them.
+- **The union value is not the AOSP one.** The table the loader found under
+  union value 6 carries a vtable of two slots, so on this coprocessor 6 is not
+  the load request. The first container whose message has a table of eight or
+  more slots carries union value 3, so the device's enum differs from
+  `host_messages.fbs`. Rebuilding the load with union value 3 still gets no
+  answer, and the slot offsets of the large table have not been read yet.
 - **The loader now loads the nanoapp, and the coprocessor does not answer.**
   The CHRE host protocol is FlatBuffers (`platform/shared/idl/host_messages.fbs`):
   the root is a `MessageContainer` whose `message` field is a union, and the

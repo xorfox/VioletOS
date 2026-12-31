@@ -112,7 +112,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           wifi_link_once=False, wifi_link_delay_us=50000, wifi_perst_delay_us=15000,
           wifi_regon_delay_us=10000, wifi_endpoint_byte=None, bt_patch_first=False, bt_patch_probe=None, bt_pins=False,
           radio_unmasked=False, bt_after_wifi=False, aoc_scan=False, aoc_efw=False, aoc_efw_stage=4, aoc_efw_scan=262144,
-          aoc_efw_no_translate=False, aoc_efw_s2mpu=False, aoc_nanoapp=None):
+          aoc_efw_no_translate=False, aoc_efw_s2mpu=False, aoc_nanoapp=None,
+          aoc_efw_union=6):
     out.mkdir(parents=True, exist_ok=True)
     if usb and (qemu or stage):
         sys.exit("pixel-9: --usb currently supports only the on-handset probe")
@@ -244,6 +245,7 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
                 flags.append("-DTOKAY_AOC_EFW_S2MPU")
             if aoc_nanoapp:
                 flags.append("-DTOKAY_AOC_NANOAPP")
+            flags.append(f"-DTOKAY_AOC_EFW_UNION={aoc_efw_union}u")
             # The loader runs with an identity mapping, so a wide scan can read
             # the words directly; the host test has nothing mapped there.
             flags.append("-DTOKAY_AOC_EFW_FAST_SCAN")
@@ -618,6 +620,9 @@ def main():
     p.add_argument("--aoc-efw-no-translate", action="store_true",
                    help="with --aoc-efw, skip the translation check: the control for whether asking the "
                         "translation unit is what ends the trial")
+    p.add_argument("--aoc-efw-union", type=int, default=6,
+                   help="with --aoc-efw, the union value to put in the container (the AOSP schema gives "
+                        "LoadNanoappRequest 6; the coprocessor's own large messages sit on 3)")
     p.add_argument("--aoc-nanoapp", type=Path,
                    help="with --aoc-efw, the CHRE nanoapp to load over the host channel "
                         "(/vendor/etc/chre/blue.so is the Bluetooth one)")
@@ -753,7 +758,7 @@ def main():
           args.bt_patch_first, args.bt_patch_probe, args.bt_pins, args.radio_unmasked,
           args.bt_after_wifi, args.aoc_scan, args.aoc_efw, args.aoc_efw_stage,
           args.aoc_efw_scan, args.aoc_efw_no_translate, args.aoc_efw_s2mpu,
-          args.aoc_nanoapp)
+          args.aoc_nanoapp, args.aoc_efw_union)
 
 
 if __name__ == "__main__":

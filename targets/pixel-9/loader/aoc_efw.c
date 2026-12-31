@@ -321,7 +321,13 @@ extern const uint8_t aoc_nanoapp_start[];
 extern const unsigned aoc_nanoapp_size;
 #endif
 
-#define CHRE_UNION_LOAD_NANOAPP 6u
+// The AOSP schema gives LoadNanoappRequest the union value 6, but the
+// coprocessor's own messages put a ten-field table on union value 3, so the
+// value is a build option until the device's enum is pinned.
+#ifndef TOKAY_AOC_EFW_UNION
+#define TOKAY_AOC_EFW_UNION 6u
+#endif
+#define CHRE_UNION_LOAD_NANOAPP TOKAY_AOC_EFW_UNION
 #define CHRE_FRAGMENT_MAX 800u
 
 struct fb_buf {
@@ -844,6 +850,112 @@ int tokay_aoc_efw(void) {
         out_str("aoc: a real request's field "); out_dec(TOKAY_AOC_EFW_STAGE - 18);
         out_str(" is "); out_hex(value); out_char('\n');
         return (int)((value >> shift) & 0xfu);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE >= 21 && TOKAY_AOC_EFW_STAGE <= 23
+    {
+        // Which of a real request's vtable slots differ from the loader's
+        // layout: four slots per trial, one bit each, lowest slot in bit 0.
+        static const uint16_t mine[10] = { 4, 8, 16, 20, 24, 28, 32, 0, 36, 40 };
+        uint64_t table = chre_find_container();
+        if (!table) return 0;
+        if (chre_container_union(table) != CHRE_UNION_LOAD_NANOAPP) return 0;
+        uint32_t delta = 0;
+        if (rd32(table + 8, &delta)) return 0;
+        uint64_t request = table + 8 + delta;
+        uint32_t soffset = 0;
+        if (rd32(request, &soffset)) return 0;
+        uint64_t vtable = request - soffset;
+        unsigned first = (TOKAY_AOC_EFW_STAGE - 21) * 4;
+        unsigned bits = 0;
+        for (unsigned i = 0; i < 4 && first + i < 10; i++) {
+            uint32_t word = 0;
+            if (rd32(vtable + 4 + ((first + i) / 2) * 4, &word)) return 0;
+            uint32_t slot = ((first + i) & 1) ? (word >> 16) : (word & 0xffffu);
+            out_str(" slot "); out_dec(first + i); out_char('='); out_dec(slot);
+            if (slot != mine[first + i]) bits |= 1u << i;
+        }
+        out_str(" differ "); out_dec(bits); out_char('\n');
+        return (int)bits;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE >= 24 && TOKAY_AOC_EFW_STAGE <= 33
+    {
+        // One vtable slot of a real request, as its offset over four less one,
+        // which keeps the value inside the hold a trial can carry.
+        uint64_t table = chre_find_container();
+        if (!table) return 0;
+        if (chre_container_union(table) != CHRE_UNION_LOAD_NANOAPP) return 0;
+        uint32_t delta = 0;
+        if (rd32(table + 8, &delta)) return 0;
+        uint64_t request = table + 8 + delta;
+        uint32_t soffset = 0;
+        if (rd32(request, &soffset)) return 0;
+        uint64_t vtable = request - soffset;
+        unsigned index = TOKAY_AOC_EFW_STAGE - 24;
+        uint32_t word = 0;
+        if (rd32(vtable + 4 + (index / 2) * 4, &word)) return 0;
+        uint32_t slot = (index & 1) ? (word >> 16) : (word & 0xffffu);
+        out_str("aoc: a real request's slot "); out_dec(index);
+        out_str(" is at "); out_dec(slot); out_char('\n');
+        return (int)(slot / 4 - 1);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 34
+    {
+        // How many slots the real request's vtable carries, and its table size,
+        // as one value: the slot count.
+        uint64_t table = chre_find_container();
+        if (!table) return 0;
+        if (chre_container_union(table) != CHRE_UNION_LOAD_NANOAPP) return 0;
+        uint32_t delta = 0;
+        if (rd32(table + 8, &delta)) return 0;
+        uint64_t request = table + 8 + delta;
+        uint32_t soffset = 0;
+        if (rd32(request, &soffset)) return 0;
+        uint64_t vtable = request - soffset;
+        uint32_t head = 0;
+        if (rd32(vtable, &head)) return 0;
+        uint32_t vtable_size = head & 0xffffu, table_size = (head >> 16) & 0xffffu;
+        out_str("aoc: a real vtable of "); out_dec(vtable_size);
+        out_str(" bytes, table "); out_dec(table_size); out_char('\n');
+        return (int)((vtable_size - 4) / 2 > 10 ? 10 : (vtable_size - 4) / 2);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 35
+    {
+        // The union value of the first container whose message has a large
+        // table: the load request is the one with ten fields, and the union
+        // value the AOSP schema gives it is not the one this coprocessor uses.
+        for (uint64_t off = 0; off + 64 <= AOC_DRAM_SIZE; off += 4) {
+            uint32_t head = 0, slots = 0;
+#ifdef TOKAY_AOC_EFW_FAST_SCAN
+            const volatile uint32_t *words = (const volatile uint32_t *)(uintptr_t)AOC_DRAM_BASE;
+            head = words[off / 4];
+            slots = words[off / 4 + 1];
+#else
+            if (rd32(AOC_DRAM_BASE + off, &head) || rd32(AOC_DRAM_BASE + off + 4, &slots)) continue;
+#endif
+            if ((head & 0xffffu) != 10u) continue;
+            if (((head >> 16) & 0xffffu) != 14u && ((head >> 16) & 0xffffu) != 16u) continue;
+            if (slots != 0x00080004u) continue;
+            uint64_t table = AOC_DRAM_BASE + off + 12;
+            uint32_t soffset = 0;
+            if (rd32(table, &soffset) || soffset != 12) continue;
+            uint32_t type = chre_container_union(table);
+            uint32_t delta = 0;
+            if (rd32(table + 8, &delta)) continue;
+            uint64_t request = table + 8 + delta;
+            uint32_t request_soffset = 0, request_head = 0;
+            if (rd32(request, &request_soffset)) continue;
+            if (rd32(request - request_soffset, &request_head)) continue;
+            uint32_t vtable_size = request_head & 0xffffu;
+            out_str("aoc: union "); out_dec(type);
+            out_str(" has a table of "); out_dec((vtable_size - 4) / 2);
+            out_str(" slots\n");
+            if ((vtable_size - 4) / 2 >= 8) return (int)(type > 10 ? 10 : type);
+        }
+        return 0;
     }
 #endif
 #if TOKAY_AOC_EFW_STAGE == 11
