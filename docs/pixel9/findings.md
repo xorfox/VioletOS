@@ -767,6 +767,30 @@ does reach the Mac and a zero is a real zero.
   argument, and that argument was `0` - `GSA_AOC_STATE_INACTIVE`: no firmware is
   loaded and the coprocessor is held in reset. The same build reporting a known
   constant decoded to exactly that constant, so the reading is exact.
+- **The loader now loads the coprocessor's firmware through the GSA, and the
+  coprocessor still does not start.** The whole sequence the stock driver uses
+  runs from the loader: the power request at `0x154b0000` is acknowledged, the
+  29,072,128-byte image body is copied to `0x94000000` and reads back, the
+  four-kilobyte authentication header is handed to the GSA with the body's
+  address (`GSA_MB_CMD_LOAD_AOC_FW_IMG`, 90), the GSA accepts it, and the
+  firmware parameters - twenty-two key/value pairs, with the chip
+  identification read from `0x10000000` - are written at the control block's
+  offset (`image_size`, `0x1c00000`, from the superbin header) and are still
+  there afterwards. The load path takes about seven seconds.
+- **After the start command the coprocessor is silent.** `GSA_AOC_START` over
+  the non-secure mailbox is answered, but two seconds later the GSA reports a
+  state of 4 - not the 0, 1 or 2 the driver knows - and within ten seconds the
+  coprocessor has written no control block and raised no interrupt in any of
+  the three mailbox controllers at `0x15200000`. The image body and the
+  parameters both still read, so nothing was lost. The stock driver does not
+  start the coprocessor this way: it sends the state command over the GSA's
+  **Trusty IPC channel** (`com.android.trusty.gsa.hwmgr.aoc`,
+  `HWMGR_CMD_STATE_CMD`), which is a different transport from the mailbox.
+- **The coprocessor's own SRAM does not read from the application processor.**
+  The power control unit at `0x17000000 + 0x1400000` faults both before and
+  after a load, so the path the driver takes when `gsa-enabled` is absent -
+  writing the reset trampoline and setting the reset release - is not available
+  here; the GSA owns the coprocessor's reset.
 - **At handoff the coprocessor is not fully started.** A chunked search whose
   report fits its hold finds, in every one of the six eight-megabyte chunks, a
   control block whose table names `control` - and in none of them, across up to

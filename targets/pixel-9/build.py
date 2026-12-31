@@ -113,7 +113,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           wifi_regon_delay_us=10000, wifi_endpoint_byte=None, bt_patch_first=False, bt_patch_probe=None, bt_pins=False,
           radio_unmasked=False, bt_after_wifi=False, aoc_scan=False, aoc_efw=False, aoc_efw_stage=4, aoc_efw_scan=262144,
           aoc_efw_no_translate=False, aoc_efw_s2mpu=False, aoc_nanoapp=None,
-          aoc_efw_union=6, aoc_efw_cal=None, aoc_efw_ctrl=None, aoc_efw_chunk=0):
+          aoc_efw_union=6, aoc_efw_cal=None, aoc_efw_ctrl=None, aoc_efw_chunk=0,
+          aoc_fw=None):
     out.mkdir(parents=True, exist_ok=True)
     if usb and (qemu or stage):
         sys.exit("pixel-9: --usb currently supports only the on-handset probe")
@@ -251,6 +252,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
             if aoc_efw_ctrl is not None:
                 flags.append(f"-DTOKAY_AOC_EFW_CTRL={aoc_efw_ctrl}ul")
             flags.append(f"-DTOKAY_AOC_EFW_CHUNK={aoc_efw_chunk}")
+            if aoc_fw:
+                flags.append("-DTOKAY_AOC_FW")
             # The loader runs with an identity mapping, so a wide scan can read
             # the words directly; the host test has nothing mapped there.
             flags.append("-DTOKAY_AOC_EFW_FAST_SCAN")
@@ -445,6 +448,19 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         obj = out / (Path(source).stem + tag + ".o")
         subprocess.run([*flags, "-c", str(HERE / source), "-o", str(obj)], check=True)
         objects.append(str(obj))
+    if aoc_fw:
+        firmware = Path(aoc_fw).resolve()
+        if not firmware.is_file():
+            sys.exit(f"pixel-9: --aoc-fw file not found: {firmware}")
+        (out / "aocfw.S").write_text(
+            '.section .rodata\n.balign 8\n'
+            '.global aoc_fw_start,aoc_fw_size\n'
+            f'aoc_fw_size:\n.word {firmware.stat().st_size}\n'
+            'aoc_fw_start:\n'
+            f'.incbin "{firmware}"\n')
+        aocfw_obj = out / "aocfw.o"
+        subprocess.run([*flags, "-c", str(out / "aocfw.S"), "-o", str(aocfw_obj)], check=True)
+        objects.append(str(aocfw_obj))
     if aoc_nanoapp:
         nanoapp = Path(aoc_nanoapp).resolve()
         if not nanoapp.is_file():
@@ -625,6 +641,8 @@ def main():
     p.add_argument("--aoc-efw-no-translate", action="store_true",
                    help="with --aoc-efw, skip the translation check: the control for whether asking the "
                         "translation unit is what ends the trial")
+    p.add_argument("--aoc-fw", type=Path,
+                   help="with --aoc-efw, the coprocessor's signed firmware image to load through the GSA")
     p.add_argument("--aoc-efw-chunk", type=int, default=0,
                    help="with --aoc-efw, which eight-megabyte chunk of the reserved DRAM a stage scans")
     p.add_argument("--aoc-efw-ctrl", type=lambda v: int(v, 0),
@@ -772,7 +790,7 @@ def main():
           args.bt_after_wifi, args.aoc_scan, args.aoc_efw, args.aoc_efw_stage,
           args.aoc_efw_scan, args.aoc_efw_no_translate, args.aoc_efw_s2mpu,
           args.aoc_nanoapp, args.aoc_efw_union, args.aoc_efw_cal, args.aoc_efw_ctrl,
-          args.aoc_efw_chunk)
+          args.aoc_efw_chunk, args.aoc_fw)
 
 
 if __name__ == "__main__":

@@ -122,12 +122,177 @@ void read_cpu_state(uint64_t out[10]);
 #define AOC_PCU_RESET_CONTROL 0x0u
 #define AOC_PCU_REVISION      0xf000u
 
+static int gsa_mbox_cmd(uint32_t cmd, const uint32_t *args, unsigned argc,
+                        uint32_t *rsp, unsigned *rsp_argc, uint32_t *rsp_err, unsigned seconds);
+
+// ---- the coprocessor's firmware -------------------------------------------
+// aoc.bin: a four-kilobyte authentication header, then the image body. The
+// driver copies the body to the start of the reserved DRAM, hands the header
+// and the body's address to the GSA - which authenticates the image, locks the
+// memory it was loaded into and prepares it - writes the parameters the
+// firmware reads at boot where its control block will be, and asks the GSA to
+// take the coprocessor out of reset. On this handset the device tree says
+// gsa-enabled, so the application processor writes no trampoline and touches
+// no protection unit of its own.
+#define AOC_AUTH_HEADER_SIZE 4096u
+#define GSA_CMD_LOAD_AOC_FW_IMG 90u
+#define GSA_CMD_WAKELOCK_ACQUIRE 150u
+#define AOC_PARAMETER_MAGIC 0x0a0cda7au
+// The coprocessor's power request block: writing one asks for power, and the
+// word at +0x40 is the acknowledgement.
+#define AOC_CHIPID_BASE 0x10000000ul
+#define AOC_REQ_BASE   0x154b0000ul
+#define AOC_REQ_STATUS 0x40u
+
+static uint32_t aoc_ipc_offset;   // where the loaded firmware's control block is
+
+#ifdef TOKAY_AOC_FW
+extern const uint8_t aoc_fw_start[];
+extern const unsigned aoc_fw_size;
+
+// The whole load. Returns the code a stage reports:
+//   0  no firmware in this build
+//   1  the coprocessor did not acknowledge the power request
+//   2  the body's first word could not be written
+//   3  the body did not read back
+//   4  the GSA refused the wakelock
+//   5  the GSA refused the image
+//   6  the image loaded and the start command failed
+//   7  started, and the GSA says the coprocessor is running
+//   8  started, and it is still held in reset
+//   9  started, and the GSA says it is inactive or something else
+__attribute__((unused)) static int aoc_gsa_load_and_start(void) {
+    if (!aoc_fw_size || aoc_fw_size <= AOC_AUTH_HEADER_SIZE) return 0;
+
+    // The driver asks for power before it loads anything.
+    if (wr32(AOC_REQ_BASE, 1u)) { out_str("aoc: the power request does not write\n"); return 1; }
+    uint64_t state[10];
+    read_cpu_state(state);
+    uint64_t hz = state[3] ? state[3] : 24576000ul;
+    uint64_t deadline = read_counter() + 2 * hz;
+    uint32_t ack = 0;
+    int acked = 0;
+    while (read_counter() < deadline) {
+        if (rd32(AOC_REQ_BASE + AOC_REQ_STATUS, &ack)) break;
+        if (ack) { acked = 1; break; }
+    }
+    if (!acked) { out_str("aoc: no acknowledgement of the power request\n"); return 1; }
+
+    // The window, and one guarded write before the bulk copy: a bad access
+    // then costs one word rather than twenty-nine megabytes.
+    for (unsigned n = 0; n <= 32; n++) {
+        if (n == 31) continue;
+        wr32(AOC_SSMT_BASE + 0x4000u + 4u * n, 0x80000000u);
+        wr32(AOC_SSMT_BASE + 0x4200u + 4u * n, 0x80000000u);
+    }
+    const uint8_t *body = aoc_fw_start + AOC_AUTH_HEADER_SIZE;
+    uint32_t body_size = aoc_fw_size - AOC_AUTH_HEADER_SIZE;
+    uint32_t first = 0, last = 0, want = 0;
+    __builtin_memcpy(&first, body, 4);
+    if (wr32(AOC_DRAM_BASE, first)) { out_str("aoc: the body's first word does not write\n"); return 2; }
+    volatile uint32_t *to = (volatile uint32_t *)(uintptr_t)AOC_DRAM_BASE;
+    const uint32_t *from = (const uint32_t *)(const void *)body;
+    for (uint32_t i = 0; i < body_size / 4; i++) to[i] = from[i];
+    cache_flush(AOC_DRAM_BASE, body_size);
+    __builtin_memcpy(&want, body + body_size - 4, 4);
+    if (rd32(AOC_DRAM_BASE + body_size - 4, &last) || last != want) {
+        out_str("aoc: the body did not read back\n");
+        return 3;
+    }
+
+    // The header goes where the GSA can read it: a page of this image, which
+    // the loader's identity mapping makes its physical address.
+    static uint8_t header[AOC_AUTH_HEADER_SIZE] __attribute__((aligned(4096)));
+    for (uint32_t i = 0; i < AOC_AUTH_HEADER_SIZE; i += 4) {
+        uint32_t w = 0;
+        __builtin_memcpy(&w, aoc_fw_start + i, 4);
+        __builtin_memcpy(header + i, &w, 4);
+    }
+    cache_flush((uint64_t)(uintptr_t)header, AOC_AUTH_HEADER_SIZE);
+
+    uint32_t rsp[8] = {0}, argc = 0, err = 0;
+    int rc = gsa_mbox_cmd(GSA_CMD_WAKELOCK_ACQUIRE, 0, 0, rsp, &argc, &err, 5);
+    if (rc != 4) { out_str("gsa: the wakelock was refused\n"); return 4; }
+
+    uint32_t args[4] = { (uint32_t)(uint64_t)(uintptr_t)header, 0u,
+                         (uint32_t)AOC_DRAM_BASE, 0u };
+    rc = gsa_mbox_cmd(GSA_CMD_LOAD_AOC_FW_IMG, args, 4, rsp, &argc, &err, 15);
+    out_str("gsa: the load returned "); out_dec(rc); out_str(", err "); out_dec(err); out_char('\n');
+    if (rc != 4) return 5;
+
+    // The parameters the firmware reads at boot, written where its control
+    // block will be: the superbin header's image_size is that offset.
+    __builtin_memcpy(&aoc_ipc_offset, aoc_fw_start + AOC_AUTH_HEADER_SIZE + 12, 4);
+    // The chip identification the driver passes along. zuma's variant takes the
+    // product id and the type from the first word of the block at 0x10000000
+    // and the revision from its major and minor fields.
+    uint32_t id0 = 0, id10 = 0;
+    rd32(AOC_CHIPID_BASE, &id0);
+    rd32(AOC_CHIPID_BASE + 0x10u, &id10);
+    uint32_t chip_product_id = id0 & 0xfffff000u;
+    uint32_t chip_type = id0 & 0xffu;
+    uint32_t chip_revision = ((id0 & 0xfu) << 4) | ((id10 >> 16) & 0xfu);
+    out_str("aoc: the chip is product "); out_hex(chip_product_id);
+    out_str(" type "); out_dec(chip_type); out_str(" revision "); out_dec(chip_revision);
+    out_char('\n');
+    uint32_t fw[][2] = {
+        { 0x1001, 0x40a02 },       // board id, the device tree's aoc-board-id
+        { 0x1002, 0x10000 },       // board revision
+        { 0x1003, 0 },             // SRAM repaired
+        { 0x1005, 0x94000000 },    // carveout address
+        { 0x1006, 0x3000000 },     // carveout size
+        { 0x1007, 0x9ac00000 },    // sensor direct heap, in the coprocessor's address space
+        { 0x1008, 0x400000 },
+        { 0x1009, 0 },             // force VNOM
+        { 0x100a, 0 },             // disable monitor mode
+        { 0x100b, 0 },             // enable UART
+        { 0x100c, 0x9abfc000 },    // playback heap
+        { 0x100d, 0x4000 },
+        { 0x100e, 0x9abec000 },    // capture heap
+        { 0x100f, 0x10000 },
+        { 0x1010, 0 },             // force speaker ultrasonic
+        { 0x1011, 0x5a5a5a5a },    // random seed
+        { 0x1012, 0 },             // chip revision
+        { 0x1013, 0 },             // chip type
+        { 0x1014, 2 },             // GNSS type, the device tree's gnss-type
+        { 0x1015, 0 },             // VoLTE release MIF
+        { 0x1016, 0 },             // chip product id
+        { 0x1017, 0 },             // Wi-Fi chip
+    };
+    const unsigned count = sizeof fw / sizeof fw[0];
+    fw[16][1] = chip_revision;
+    fw[17][1] = chip_type;
+    fw[20][1] = chip_product_id;
+    uint64_t at = AOC_DRAM_BASE + aoc_ipc_offset;
+    if (wr32(at, AOC_PARAMETER_MAGIC) || wr32(at + 4, count) ||
+        wr32(at + 8, 12 + count * 12)) { out_str("aoc: the parameters do not write\n"); return 6; }
+    for (unsigned i = 0; i < count; i++) {
+        if (wr32(at + 12 + i * 12, fw[i][0]) || wr32(at + 16 + i * 12, 4) ||
+            wr32(at + 20 + i * 12, fw[i][1])) { out_str("aoc: a parameter does not write\n"); return 6; }
+    }
+    cache_flush(at, 12 + count * 12);
+    out_str("aoc: the parameters are at "); out_hex(at); out_char('\n');
+
+    uint32_t start = GSA_AOC_START;
+    rc = gsa_mbox_cmd(GSA_CMD_AOC_CMD, &start, 1, rsp, &argc, &err, 15);
+    out_str("gsa: the start returned "); out_dec(rc); out_str(", err "); out_dec(err);
+    if (argc) { out_str(", state "); out_dec(rsp[0]); }
+    out_char('\n');
+    if (rc != 4) return 6;
+    if (!argc) return 9;
+    if (rsp[0] == 2) return 7;
+    if (rsp[0] == 1) return 8;
+    return 9;
+}
+#endif
+
 // One mailbox exchange. Returns 0 when the mailbox cannot be reached, 1 when
-// the GSA did not answer within two seconds, 2 when the answer is for another
+// the GSA did not answer in time, 2 when the answer is for another
 // command, 3 when the GSA reported an error and 4 when it answered; the
 // arguments it sent back are then in rsp.
 __attribute__((unused)) static int gsa_mbox_cmd(uint32_t cmd, const uint32_t *args, unsigned argc,
-                                                uint32_t *rsp, unsigned *rsp_argc, uint32_t *rsp_err) {
+                                                uint32_t *rsp, unsigned *rsp_argc, uint32_t *rsp_err,
+                                                unsigned seconds) {
     uint32_t mask = 0;
     // Everything masked while the request is written: whatever ran before this
     // image left the mailbox in its own state.
@@ -144,7 +309,7 @@ __attribute__((unused)) static int gsa_mbox_cmd(uint32_t cmd, const uint32_t *ar
     uint64_t state[10];
     read_cpu_state(state);
     uint64_t hz = state[3] ? state[3] : 24576000ul;
-    uint64_t deadline = read_counter() + 2 * hz;
+    uint64_t deadline = read_counter() + (uint64_t)seconds * hz;
     uint32_t status = 0;
     int answered = 0;
     while (read_counter() < deadline) {
@@ -885,7 +1050,7 @@ int tokay_aoc_efw(void) {
         //   7  the GSA answered with no state
         //   8  a state this driver does not know
         uint32_t arg = GSA_AOC_GET_STATE, rsp[8] = {0}, err = 0, argc = 0;
-        int rc = gsa_mbox_cmd(GSA_CMD_AOC_CMD, &arg, 1, rsp, &argc, &err);
+        int rc = gsa_mbox_cmd(GSA_CMD_AOC_CMD, &arg, 1, rsp, &argc, &err, 2);
         out_str("gsa: the exchange returned "); out_dec(rc);
         out_str(", err "); out_dec(err); out_str(", argc "); out_dec(argc);
         if (argc) { out_str(", first argument "); out_hex(rsp[0]); }
@@ -950,6 +1115,282 @@ int tokay_aoc_efw(void) {
         if (reset == 0xffffffffu) return 1;
         return (reset & 1u) ? 2 : 3;
     }
+#endif
+#ifdef TOKAY_AOC_FW
+#if TOKAY_AOC_EFW_STAGE == 110
+    // The whole load, and where it stopped. See aoc_gsa_load_and_start().
+    return aoc_gsa_load_and_start();
+#endif
+#if TOKAY_AOC_EFW_STAGE == 111
+    {
+        // The load, and then what the coprocessor's table holds: the proof that
+        // the firmware came up. The coprocessor needs a moment to boot, so this
+        // waits two seconds first, and then reads the control block where the
+        // image says it will be - a walk of the whole region would outrun the
+        // hold.
+        //   0  the load failed (stage 110 says where)
+        //   1  no control block where the image put it
+        //   2  a control block, but no CHRE host service
+        //   3  the CHRE host service is there
+        //   4  and one of the three Bluetooth offload services
+        //   5  and two of them
+        //   6  and all three
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded < 7) { out_str("aoc: the load did not start the coprocessor\n"); return 0; }
+        uint64_t state[10];
+        read_cpu_state(state);
+        uint64_t hz = state[3] ? state[3] : 24576000ul;
+        uint64_t until = read_counter() + 2 * hz;
+        while (read_counter() < until) { }
+        uint32_t magic = 0;
+        aoc_ctrl = AOC_DRAM_BASE + aoc_ipc_offset;
+        if (rd32(aoc_ctrl, &magic) || magic != AOC_MAGIC) {
+            out_str("aoc: no control block after the start\n");
+            return 1;
+        }
+        unsigned bits = 0;
+        if (aoc_find_service("com.google.chre")) bits |= 1u;
+        if (aoc_find_service("chre_bt_offload_ctl")) bits |= 2u;
+        if (aoc_find_service("chre_bt_offload_data_tx")) bits |= 4u;
+        if (aoc_find_service("chre_bt_offload_data_rx")) bits |= 8u;
+        out_str("aoc: the services after the start are "); out_dec(bits); out_char('\n');
+        if (!(bits & 1u)) return 2;
+        unsigned offload = (bits >> 1) & 7u;
+        return (int)(3 + (offload > 3 ? 3 : offload));
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 112
+    {
+        // The load, and then the GSA's own answer once the coprocessor has had
+        // two seconds to boot: whether the start took effect at all, or whether
+        // the state the start returned was simply the state before it.
+        //   0-6  the load failed, as in stage 110
+        //   7  the GSA says the coprocessor is running
+        //   8  it says the firmware is loaded and the coprocessor is in reset
+        //   9  it says the coprocessor is inactive
+        //   10 it says something else, or does not answer
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded < 7) return loaded;
+        uint64_t state[10];
+        read_cpu_state(state);
+        uint64_t hz = state[3] ? state[3] : 24576000ul;
+        uint64_t until = read_counter() + 2 * hz;
+        while (read_counter() < until) { }
+        uint32_t arg = GSA_AOC_GET_STATE, rsp[8] = {0}, argc = 0, err = 0;
+        int rc = gsa_mbox_cmd(GSA_CMD_AOC_CMD, &arg, 1, rsp, &argc, &err, 5);
+        out_str("gsa: after the start the state is "); out_dec(rsp[0]);
+        out_str(" (exchange "); out_dec(rc); out_str(", err "); out_dec(err);
+        out_str(", argc "); out_dec(argc); out_str(")\n");
+        if (rc != 4 || !argc) return 10;
+        if (rsp[0] == 2) return 7;
+        if (rsp[0] == 1) return 8;
+        if (rsp[0] == 0) return 9;
+        return 10;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 113
+    {
+        // The load, and then the coprocessor's own reset control from the
+        // application processor: bit 0 is the release, so this says whether the
+        // coprocessor is out of reset whatever the GSA believes.
+        //   0-6  the load failed, as in stage 110
+        //   7  the coprocessor is out of reset
+        //   8  it is held in reset
+        //   9  the register does not read
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded < 7) return loaded;
+        uint32_t reset = 0;
+        if (rd32(AOC_SRAM_BASE + AOC_PCU_BASE + AOC_PCU_RESET_CONTROL, &reset)) {
+            out_str("aoc: the power control unit does not read\n");
+            return 9;
+        }
+        out_str("aoc: the reset control after the start is "); out_hex(reset); out_char('\n');
+        if (reset == 0xffffffffu) return 9;
+        return (reset & 1u) ? 7 : 8;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 114
+    {
+        // The load, and then everything the second exchange can say, in one
+        // value: stage 112 reported 10, which is either "did not answer" or a
+        // state the driver does not know.
+        //   0-6  the load failed, as in stage 110
+        //   7  the exchange could not be made
+        //   8  the GSA did not answer
+        //   9  the answer is for another command
+        //   10 the GSA reported an error
+        //   11 it answered with no state
+        //   12 the state is 2, running
+        //   13 the state is 1, loaded and in reset
+        //   14 the state is 0, inactive
+        //   15 another state
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded < 7) return loaded;
+        uint64_t state[10];
+        read_cpu_state(state);
+        uint64_t hz = state[3] ? state[3] : 24576000ul;
+        uint64_t until = read_counter() + 2 * hz;
+        while (read_counter() < until) { }
+        uint32_t arg = GSA_AOC_GET_STATE, rsp[8] = {0}, argc = 0, err = 0;
+        int rc = gsa_mbox_cmd(GSA_CMD_AOC_CMD, &arg, 1, rsp, &argc, &err, 5);
+        out_str("gsa: the second exchange returned "); out_dec(rc);
+        out_str(", err "); out_dec(err); out_str(", argc "); out_dec(argc);
+        if (argc) { out_str(", state "); out_dec(rsp[0]); }
+        out_char('\n');
+        if (rc == 0) return 7;
+        if (rc == 1) return 8;
+        if (rc == 2) return 9;
+        if (rc == 3) return 10;
+        if (!argc) return 11;
+        if (rsp[0] == 2) return 12;
+        if (rsp[0] == 1) return 13;
+        if (rsp[0] == 0) return 14;
+        return 15;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 115 || TOKAY_AOC_EFW_STAGE == 116
+    {
+        // The load, and then the GSA's state as a number: stage 114 said it is
+        // neither 0, 1 nor 2, so the value itself is what is missing. Two
+        // trials carry it, three bits each, because a hold longer than about
+        // thirty seconds brings the handset back as Android.
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded < 7) return loaded;
+        uint64_t state[10];
+        read_cpu_state(state);
+        uint64_t hz = state[3] ? state[3] : 24576000ul;
+        uint64_t until = read_counter() + 2 * hz;
+        while (read_counter() < until) { }
+        uint32_t arg = GSA_AOC_GET_STATE, rsp[8] = {0}, argc = 0, err = 0;
+        int rc = gsa_mbox_cmd(GSA_CMD_AOC_CMD, &arg, 1, rsp, &argc, &err, 5);
+        out_str("gsa: the state after the start is "); out_hex(rsp[0]);
+        out_str(" (exchange "); out_dec(rc); out_str(", argc "); out_dec(argc);
+        out_str(")\n");
+        if (rc != 4 || !argc) return 0;
+#if TOKAY_AOC_EFW_STAGE == 115
+        return (int)(rsp[0] & 7u);
+#else
+        return (int)((rsp[0] >> 3) & 7u);
+#endif
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 117
+    {
+        // The load, and then how long the coprocessor takes to put its control
+        // block where the image says it will be. The load itself takes about
+        // seven seconds, so this waits ten more.
+        //   0    the load failed, as in stage 110
+        //   1-9  the control block appeared in that many seconds
+        //   10   it did not appear within ten seconds
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded < 7) return loaded;
+        uint64_t state[10];
+        read_cpu_state(state);
+        uint64_t hz = state[3] ? state[3] : 24576000ul;
+        uint64_t began = read_counter();
+        for (unsigned second = 1; second <= 10; second++) {
+            uint64_t until = began + (uint64_t)second * hz;
+            while (read_counter() < until) { }
+            uint32_t magic = 0;
+            if (!rd32(AOC_DRAM_BASE + aoc_ipc_offset, &magic) && magic == AOC_MAGIC) {
+                out_str("aoc: the control block appeared after "); out_dec(second);
+                out_str(" s\n");
+                return (int)second;
+            }
+        }
+        out_str("aoc: no control block within ten seconds\n");
+        return 10;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 118
+    {
+        // The load, and then what the application processor can still read: the
+        // GSA locks the memory the image was loaded into, and whether that lock
+        // reaches the control block decides what a "no control block" means.
+        //   0  the load failed, as in stage 110
+        //   1  the body's first word does not read
+        //   2  the body reads, the control block's address does not
+        //   3  both read, and there is no control block
+        //   4  both read, and the control block is there
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded < 7) return loaded;
+        uint32_t word = 0, magic = 0;
+        int body_reads = !rd32(AOC_DRAM_BASE, &word);
+        int ipc_reads = !rd32(AOC_DRAM_BASE + aoc_ipc_offset, &magic);
+        out_str("aoc: after the load the body "); out_str(body_reads ? "reads " : "does not read ");
+        out_str("and the control block's address "); out_str(ipc_reads ? "reads" : "does not read");
+        out_char('\n');
+        if (!body_reads) return 1;
+        if (!ipc_reads) return 2;
+        return (magic == AOC_MAGIC) ? 4 : 3;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 119
+    {
+        // The load, and then what the reserved DRAM holds afterwards: whether
+        // the parameters the loader wrote are really there - the GSA locks the
+        // memory it loaded the image into - and whether the GSA rewrote the
+        // image body itself.
+        //   0  the load failed, as in stage 110
+        //   1  the parameter block is not where it was written
+        //   2  the parameter block's magic is there but its header is not
+        //   3  the parameters are there and the body's first word is unchanged
+        //   4  the parameters are there and the GSA changed the body's first word
+        //   5  the parameters are there and the body does not read
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded < 7) return loaded;
+        uint32_t magic = 0, count = 0, size = 0, word = 0, want = 0;
+        uint64_t at = AOC_DRAM_BASE + aoc_ipc_offset;
+        if (rd32(at, &magic) || rd32(at + 4, &count) || rd32(at + 8, &size)) return 1;
+        out_str("aoc: the parameter block reads "); out_hex(magic);
+        out_str(" count "); out_dec(count); out_str(" size "); out_dec(size); out_char('\n');
+        if (magic != AOC_PARAMETER_MAGIC) return 1;
+        if (count != 22 || size != 12 + 22 * 12) return 2;
+        __builtin_memcpy(&want, aoc_fw_start + AOC_AUTH_HEADER_SIZE, 4);
+        if (rd32(AOC_DRAM_BASE, &word)) return 5;
+        out_str("aoc: the body's first word is "); out_hex(word);
+        out_str(", the image's is "); out_hex(want); out_char('\n');
+        return (word == want) ? 3 : 4;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 120
+    {
+        // The load, and then whether the coprocessor has said anything to the
+        // application processor: the three mailbox controllers that carry its
+        // interrupts have a status register each, and a bit set there is the
+        // coprocessor talking.
+        //   0  the load failed, as in stage 110
+        //   1  nothing pending in any of the three
+        //   2  pending in the first
+        //   3  pending in the second
+        //   4  pending in the third
+        //   5  pending in more than one
+        //   6  a controller does not read
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded < 7) return loaded;
+        uint64_t state[10];
+        read_cpu_state(state);
+        uint64_t hz = state[3] ? state[3] : 24576000ul;
+        uint64_t until = read_counter() + 2 * hz;
+        while (read_counter() < until) { }
+        unsigned pending = 0;
+        for (unsigned c = 0; c < 3; c++) {
+            uint32_t status = 0;
+            if (rd32(AOC_MBOX_BASE + AOC_MBOX_STRIDE * c + 0x2cu, &status)) return 6;
+            out_str("aoc: mailbox "); out_dec(c); out_str(" status "); out_hex(status);
+            out_char('\n');
+            if (status && status != 0xffffffffu) pending |= 1u << c;
+        }
+        if (!pending) return 1;
+        if (pending & (pending - 1)) return 5;
+        return (int)(1 + (pending == 1 ? 1 : pending == 2 ? 2 : 3));
+    }
+#endif
+#else
+#if TOKAY_AOC_EFW_STAGE >= 110 && TOKAY_AOC_EFW_STAGE <= 120
+    // Built without --aoc-fw: there is no image to load.
+    return 0;
+#endif
 #endif
 #if TOKAY_AOC_EFW_STAGE == 9
     // The control: the same call path, returning a known value and touching
