@@ -1311,6 +1311,51 @@ int tokay_aoc_efw(void) {
 #endif
     }
 #endif
+#if TOKAY_AOC_EFW_STAGE == 93 || TOKAY_AOC_EFW_STAGE == 94
+    {
+        // The chunk's fullest control block: whether its table holds the CHRE
+        // host service, and how many services it lists. Several blocks sit in
+        // the region, and only the live one has the coprocessor's services.
+        const uint64_t chunk = 8ul << 20;
+#ifdef TOKAY_AOC_EFW_CHUNK
+        const uint64_t start = (uint64_t)TOKAY_AOC_EFW_CHUNK * chunk;
+#else
+        const uint64_t start = 0;
+#endif
+        const volatile uint32_t *words = (const volatile uint32_t *)(uintptr_t)(AOC_DRAM_BASE + start);
+        uint64_t best = 0;
+        uint32_t best_services = 0;
+        int has_chre_any = 0;
+        unsigned checked = 0;
+        for (uint64_t off = 0; off + 0x8c <= chunk; off += 4) {
+            if (words[off / 4] != AOC_MAGIC) continue;
+            uint32_t services = 0, ssize = 0, soff = 0;
+            if (rd32(AOC_DRAM_BASE + start + off + AOC_CTRL_SERVICES, &services) ||
+                rd32(AOC_DRAM_BASE + start + off + AOC_CTRL_SERVICE_SIZE, &ssize) ||
+                rd32(AOC_DRAM_BASE + start + off + AOC_CTRL_SERVICES_OFFSET, &soff)) continue;
+            if (!services || services > 512 || ssize < AOC_SVC_REGIONS + 2 * AOC_REGION_SIZE) continue;
+            if (soff + (uint64_t)services * ssize > AOC_DRAM_SIZE) continue;
+            aoc_ctrl = AOC_DRAM_BASE + start + off;
+            if (!aoc_find_service("control")) continue;
+            if (services > best_services) { best_services = services; best = start + off; }
+            // Not only the fullest: a stale block can list more services than
+            // the live one, so every block in the chunk is asked for the CHRE
+            // host service.
+            if (aoc_find_service("com.google.chre")) has_chre_any = 1;
+            if (++checked >= 16) break;
+        }
+        if (!best) { out_str("aoc: no control block in this chunk\n"); return 0; }
+        aoc_ctrl = AOC_DRAM_BASE + best;
+        int has_chre = has_chre_any;
+        out_str("aoc: the fullest block lists "); out_dec(best_services);
+        out_str(" services, CHRE host "); out_dec(has_chre); out_char('\n');
+#if TOKAY_AOC_EFW_STAGE == 93
+        return has_chre ? 2 : 1;
+#else
+        return (int)(best_services / 10 > 10 ? 10 : best_services / 10);
+#endif
+    }
+#endif
 #if TOKAY_AOC_EFW_STAGE == 11
     return chre_load_nanoapp(0x476f6f676c001013ull, 0x0007000eu, 0x00070d01u, 1u);
 #endif

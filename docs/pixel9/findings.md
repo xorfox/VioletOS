@@ -747,6 +747,14 @@ does reach the Mac and a zero is a real zero.
   this coprocessor 8 is the large request, not the AOSP schema's 6. The slots
   the loader derives from that message still read uniformly, so the table it
   derives is not the message's own vtable.
+- **At handoff the coprocessor is not fully started.** A chunked search whose
+  report fits its hold finds, in every one of the six eight-megabyte chunks, a
+  control block whose table names `control` - and in none of them, across up to
+  sixteen blocks a chunk, one that names `com.google.chre`. So the CHRE host
+  service is not registered at handoff, and neither are the Bluetooth offload
+  services. The loader cannot speak EFW until the coprocessor is brought up,
+  which the stock kernel does by loading its firmware through the GSA. That, not
+  the message format, is what the EFW path now turns on.
 - **The reserved DRAM holds several control blocks.** A chunked search - eight
   megabytes a trial, so the report fits its hold - finds a block whose table
   names the `control` service in every one of the six chunks. So the magic alone
