@@ -4596,6 +4596,106 @@ int tokay_aoc_efw(void) {
         return (status == 0) ? 21 : 20;
     }
 #endif
+#if TOKAY_AOC_EFW_STAGE == 227
+    {
+        // The configured transport, an HCI Reset, and then what the coprocessor
+        // puts on the data ring: nothing, or a message whose header says what
+        // kind it is. The receive header is thirty bytes for versions one to six
+        // and twenty-four for version none; its payload size is at offset 16, its
+        // sequence at 20 and its kind at 28.
+        //   0-19 the ladder of stage 226
+        //   20   nothing arrived on the data ring
+        //   21   a message of kind 1
+        //   22   a message of another kind
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        int step = trusty_link_open(&remote);
+        if (step != 12) return step;
+        aoc_load_only = 1;
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded != 8) return 13;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 14;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 14;
+        if (trusty_box_len < 12) return 14;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        if (err || state != 2) return 14;
+        uint64_t cpu[10];
+        read_cpu_state(cpu);
+        uint64_t hz = cpu[3] ? cpu[3] : 24576000ul;
+        uint64_t deadline = read_counter() + 6 * hz;
+        uint32_t magic = 0;
+        aoc_ctrl = AOC_DRAM_BASE + aoc_ipc_offset;
+        int found = 0;
+        while (read_counter() < deadline) {
+            cache_sync(aoc_ctrl, 64);
+            if (!rd32(aoc_ctrl, &magic) && magic == AOC_MAGIC) { found = 1; break; }
+        }
+        if (!found) return 15;
+        cache_sync(aoc_ctrl, 4096);
+        if (!aoc_find_service("com.google.chre")) return 16;
+        chre_load_nanoapp(0x4761726d, 1, 0x10000, 0);
+        cache_sync(aoc_ctrl, 4096);
+        aoc_svc_ctl = aoc_find_service("chre_bt_offload_ctl");
+        aoc_svc_tx = aoc_find_service("chre_bt_offload_data_tx");
+        aoc_svc_rx = aoc_find_service("chre_bt_offload_data_rx");
+        if (!aoc_svc_ctl || !aoc_svc_tx || !aoc_svc_rx) return 17;
+        efw_ctl_send(0, 0, 0);
+        static uint8_t msg[512];
+        uint32_t len = 0;
+        int paused = 0, synced = 0, sent2 = 0;
+        uint32_t aoc_hdr = 30, aoc_version = 1;
+        deadline = read_counter() + 8 * hz;
+        while (read_counter() < deadline && !synced) {
+            if (!aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &len)) continue;
+            if (msg[0] == 1) {
+                paused = 1;
+                uint8_t drain[512];
+                while (aoc_ring_read(aoc_svc_rx, drain, sizeof drain)) { }
+                if (!sent2) {
+                    static uint8_t request[EFW_CTL_MSG];
+                    for (unsigned i = 0; i < EFW_CTL_MSG; i++) request[i] = 0;
+                    request[0] = 2;
+                    request[1] = EFW_AP_HDR; request[2] = 0; request[3] = 0; request[4] = 0;
+                    request[5] = 1; request[6] = 3; request[7] = 0;
+                    aoc_queue_write(aoc_svc_ctl, request, EFW_CTL_MSG);
+                    sent2 = 1;
+                }
+            }
+            if (msg[0] == 3) {
+                synced = 1;
+                if (len >= 15) {
+                    aoc_hdr = (uint32_t)msg[9] | ((uint32_t)msg[10] << 8) |
+                              ((uint32_t)msg[11] << 16) | ((uint32_t)msg[12] << 24);
+                    aoc_version = msg[14];
+                }
+            }
+        }
+        if (!paused) return 18;
+        if (!synced) return 19;
+        if (aoc_version == 0) aoc_hdr = 24;
+        out_str("aoc: the AOC header is "); out_dec(aoc_hdr);
+        out_str(" bytes, version "); out_dec(aoc_version); out_char('\n');
+        static const uint8_t reset[] = { 0x03, 0x0c, 0x00 };
+        if (!efw_send_hci(0x01, reset, sizeof reset)) return 20;
+        static uint8_t ring[2048];
+        uint32_t got = 0;
+        deadline = read_counter() + 3 * hz;
+        while (read_counter() < deadline) {
+            got = aoc_ring_read(aoc_svc_rx, ring, sizeof ring);
+            if (got) break;
+        }
+        if (!got) return 20;
+        out_str("aoc: the data ring gave "); out_dec(got); out_str(" bytes\n");
+        if (got < 29) return 22;
+        return (ring[28] == 1) ? 21 : 22;
+    }
+#endif
 #if TOKAY_AOC_EFW_STAGE == 131
     {
         // The same call asking for version 4 instead: with a version below

@@ -830,6 +830,15 @@ does reach the Mac and a zero is a real zero.
   unit at `0x190c0000` reads zero in its control register, as it did before the
   start. The kernel's IOMMU driver is what writes the domain's page-table base
   into `+0x8404` and sets the enable bit; nothing here has done that.
+- **The coprocessor's receive header is known, and HCI Reset still goes
+  unanswered.** The HAL's table gives the AOC header's size by version - 24 for
+  version 0 and 30 for versions 1 to 6 - and its parse reads the payload size at
+  offset 16, the sequence number at 20 and the kind at 28, with the payload
+  starting at the header's size and the whole message rounded up to thirty-two
+  bytes. With the transport configured and HCI Reset sent on the data ring,
+  nothing arrives on the receive ring within three seconds - so the command is
+  not reaching the controller, and the header this side builds for it is the
+  next thing to read out of the HAL.
 - **The EFW handshake completes.** The HAL's own code builds the sync request as
   a forty-eight byte message: type 2, this side's transmit-header size (17) as a
   word at offset 1, two version bytes at offsets 5 and 6 (1 and 3), a flag at 7
