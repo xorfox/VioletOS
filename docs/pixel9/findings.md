@@ -830,6 +830,24 @@ does reach the Mac and a zero is a real zero.
   unit at `0x190c0000` reads zero in its control register, as it did before the
   start. The kernel's IOMMU driver is what writes the domain's page-table base
   into `+0x8404` and sets the enable bit; nothing here has done that.
+- **The handset's own configuration, read from `/vendor/etc/bluetooth/hal_config.json`**
+  (world-readable, no root needed):
+  `transport_type_priority` `[100, 101]`, `uart_device_port` `/dev/ttySAC18`,
+  `fast_download_enabled`, `sar_backoff_high_resolution_enabled`,
+  `ble_non_connection_sar_enabled`, `accelerated_bt_on_enabled`,
+  `reg_on_delay_ms` 100, **`bt_power_controlled_by_lpp` true**,
+  `low_power_mode_enabled`, `unsupported_hw_stages`
+  `["PROTO1.0", "PROTO1.1", "EVT1.0"]`, `hp_uart_skip_suspend_enabled`,
+  `using_realtime_thread`. `hw_stages_without_lpp_control_bt_power_pin` is
+  absent. So the coprocessor controls the controller's power pin and the AP does
+  not have to: the branch where the loader would have to drive `BT_REG_ON` is
+  closed on this handset.
+- **The union-type-8 message is the HAL's configuration notification, not part of
+  the transport preparation.** `NotifyConfigInternal` at `0x9c770` calls the
+  six-field builder `0x229fd0` with one object and its members at `0x00`, `0x18`,
+  `0x30`, `0x48`, `0x60` and `0x78`. So the six fields come from the HAL's
+  configuration, and the message tells the coprocessor what the AP supports -
+  `unsupported_hw_stages` names `PROTO1.0`, `PROTO1.1` and `EVT1.0`.
 - **The second preparation message's fields are byte vectors, not scalars.**
   The builder's first field write takes the reply's buffer and its length
   (`ldp x21, x26, [x1]` at `0x229ff0`, then the grow at `0x22a034` by that
