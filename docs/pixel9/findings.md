@@ -747,6 +747,11 @@ does reach the Mac and a zero is a real zero.
   this coprocessor 8 is the large request, not the AOSP schema's 6. The slots
   the loader derives from that message still read uniformly, so the table it
   derives is not the message's own vtable.
+- **The reserved DRAM holds several control blocks.** A chunked search - eight
+  megabytes a trial, so the report fits its hold - finds a block whose table
+  names the `control` service in every one of the six chunks. So the magic alone
+  picks the wrong one, and "the control block" is still not identified: the
+  earlier reading of seven megabytes was taken through a dead channel.
 - **The recent readings are void, and the reason is the report's own time.** Two
   calibration builds that do the same work and report 1 and 5 both decode to 8,
   with trial lengths identical to a hundredth of a second - a report that

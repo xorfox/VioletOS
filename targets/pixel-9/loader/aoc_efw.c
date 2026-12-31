@@ -1270,6 +1270,47 @@ int tokay_aoc_efw(void) {
         return (int)(mb > 15 ? 15 : mb);
     }
 #endif
+#if TOKAY_AOC_EFW_STAGE == 91 || TOKAY_AOC_EFW_STAGE == 92
+    {
+        // Find the control block with a report that fits its hold: one chunk of
+        // the region per trial, eight megabytes at a time. Stage 91 says whether
+        // the chunk holds it; stage 92 says where in the chunk, in units of
+        // 512 KiB.
+        const uint64_t chunk = 8ul << 20;
+#ifdef TOKAY_AOC_EFW_CHUNK
+        const uint64_t start = (uint64_t)TOKAY_AOC_EFW_CHUNK * chunk;
+#else
+        const uint64_t start = 0;
+#endif
+        const volatile uint32_t *words = (const volatile uint32_t *)(uintptr_t)(AOC_DRAM_BASE + start);
+        uint64_t found = 0;
+        for (uint64_t off = 0; off + 0x8c <= chunk; off += 4) {
+            if (words[off / 4] != AOC_MAGIC) continue;
+            uint32_t services = 0, ssize = 0, soff = 0;
+            if (rd32(AOC_DRAM_BASE + start + off + AOC_CTRL_SERVICES, &services) ||
+                rd32(AOC_DRAM_BASE + start + off + AOC_CTRL_SERVICE_SIZE, &ssize) ||
+                rd32(AOC_DRAM_BASE + start + off + AOC_CTRL_SERVICES_OFFSET, &soff)) continue;
+            if (!services || services > 512 || ssize < AOC_SVC_REGIONS + 2 * AOC_REGION_SIZE) continue;
+            if (soff + (uint64_t)services * ssize > AOC_DRAM_SIZE) continue;
+            // The magic alone is common in the coprocessor's memory: a control
+            // block is only one whose table names a service the coprocessor
+            // always has.
+            aoc_ctrl = AOC_DRAM_BASE + start + off;
+            if (!aoc_find_service("control")) continue;
+            found = start + off;
+            break;
+        }
+        out_str("aoc: chunk at +"); out_hex(start);
+        out_str(found ? " holds the control block\n" : " holds nothing\n");
+#if TOKAY_AOC_EFW_STAGE == 91
+        return found ? 1 : 0;
+#else
+        if (!found) return 0;
+        uint64_t within = (found - start) >> 19;   // 512 KiB units
+        return (int)(within > 15 ? 15 : within);
+#endif
+    }
+#endif
 #if TOKAY_AOC_EFW_STAGE == 11
     return chre_load_nanoapp(0x476f6f676c001013ull, 0x0007000eu, 0x00070d01u, 1u);
 #endif
