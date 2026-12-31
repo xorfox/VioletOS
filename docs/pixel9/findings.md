@@ -747,6 +747,13 @@ does reach the Mac and a zero is a real zero.
   this coprocessor 8 is the large request, not the AOSP schema's 6. The slots
   the loader derives from that message still read uniformly, so the table it
   derives is not the message's own vtable.
+- **The channel's offset is measurable, and it is three seconds.** A calibration
+  build does the same work and reports a known constant: reporting 5 decodes to
+  8, so every reading from these builds is three units high. With that removed,
+  the wide message's container reads a soffset of 20 and a union offset of 20 -
+  which still contradicts the finder, whose only acceptance test is a soffset of
+  12. The stage and the finder are reading different addresses, and until that
+  is settled the payload cannot be located.
 - **The container's own words were read, and they disagree with the finder.**
   Dumping the wide message's container word by word gives 8 for all four - a
   soffset of 32, a union type of 8, a union offset of 32 and a host-address word
