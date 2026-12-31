@@ -747,6 +747,14 @@ does reach the Mac and a zero is a real zero.
   this coprocessor 8 is the large request, not the AOSP schema's 6. The slots
   the loader derives from that message still read uniformly, so the table it
   derives is not the message's own vtable.
+- **The recent readings are void, and the reason is the report's own time.** Two
+  calibration builds that do the same work and report 1 and 5 both decode to 8,
+  with trial lengths identical to a hundredth of a second - a report that
+  outlasts its hold makes every value read the same. The stages that walk the
+  48 MiB region to find the control block take about twenty seconds, which is
+  past the budget. So the "union value 8", the "seven slots", the "soffset 20"
+  and the uniform slot offsets of the last several turns cannot be trusted, and
+  the measurements have to be redone with a report that fits.
 - **The channel's offset is measurable, and it is three seconds.** A calibration
   build does the same work and reports a known constant: reporting 5 decodes to
   8, so every reading from these builds is three units high. With that removed,

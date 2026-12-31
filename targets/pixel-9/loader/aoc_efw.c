@@ -117,6 +117,25 @@ static int name_matches(uint64_t svc, const char *name) {
 // the region does not read at all, 1 when it reads and the block is not there,
 // and 2 when it is found.
 __attribute__((unused)) static int aoc_find_control(void) {
+#ifdef TOKAY_AOC_EFW_CTRL
+    // The offset the block was found at before: walking the whole region costs
+    // about twenty seconds and a report that outlasts its hold makes every
+    // value read the same.
+    aoc_ctrl = AOC_DRAM_BASE + TOKAY_AOC_EFW_CTRL;
+    {
+        uint32_t magic = 0, services = 0, ssize = 0, soff = 0;
+        if (rd32(aoc_ctrl, &magic) || magic != AOC_MAGIC ||
+            rd32(aoc_ctrl + AOC_CTRL_SERVICES, &services) ||
+            rd32(aoc_ctrl + AOC_CTRL_SERVICE_SIZE, &ssize) ||
+            rd32(aoc_ctrl + AOC_CTRL_SERVICES_OFFSET, &soff)) {
+            out_str("aoc: the control block is not where it was said to be\n");
+            return 1;
+        }
+        out_str("aoc: the control block at +"); out_hex(TOKAY_AOC_EFW_CTRL);
+        out_str(" services "); out_dec(services); out_char('\n');
+        return 2;
+    }
+#endif
     uint32_t first = 0;
     uint32_t best_services = 0;
     if (rd32(AOC_DRAM_BASE, &first)) { out_str("aoc: the reserved DRAM does not read\n"); return 0; }
@@ -586,10 +605,23 @@ __attribute__((unused)) static uint64_t chre_ring_container(uint32_t *type_out, 
     uint64_t ring = aoc_ctrl + offset;
     // Wide messages only when asked for: the load request is the one whose
     // table carries many fields.
+#ifdef TOKAY_AOC_EFW_FAST_SCAN
+    // The guarded read costs a barrier pair per word, and a walk of the whole
+    // ring overran the hold: every value then read the same, because the loader
+    // clamps a report that outlasts its budget. The loader runs with an identity
+    // mapping and the region reads, so the walk reads the words directly.
+    const volatile uint32_t *ring_words = (const volatile uint32_t *)(uintptr_t)ring;
+#endif
     for (uint32_t i = 0; i + 24 <= available; i++) {
         uint64_t at = ring + ((rx + i) % size);
         uint32_t head = 0, slots = 0;
+#ifdef TOKAY_AOC_EFW_FAST_SCAN
+        uint32_t wi = ((rx + i) % size) / 4;
+        head = ring_words[wi];
+        slots = ring_words[wi + 1];
+#else
         if (rd32(at, &head) || rd32(at + 4, &slots)) continue;
+#endif
         if ((head & 0xffffu) != 10u) continue;
         if (((head >> 16) & 0xffffu) != 14u && ((head >> 16) & 0xffffu) != 16u) continue;
         if (slots != 0x00080004u) continue;
@@ -1225,6 +1257,17 @@ int tokay_aoc_efw(void) {
         if (index == 1) return (int)(word & 0xfu);            // the union type
         return (int)(word / 4 > 15 ? 15 : word / 4);          // an offset or a small value
 #endif
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 90
+    {
+        // Where the control block sits, in megabytes into the region, so later
+        // builds can go straight to it.
+        int found = aoc_find_control();
+        if (found != 2) return 0;
+        uint64_t mb = (aoc_ctrl - AOC_DRAM_BASE) >> 20;
+        out_str("aoc: the control block is "); out_dec(mb); out_str(" MiB in\n");
+        return (int)(mb > 15 ? 15 : mb);
     }
 #endif
 #if TOKAY_AOC_EFW_STAGE == 11
