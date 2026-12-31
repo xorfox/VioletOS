@@ -798,6 +798,16 @@ does reach the Mac and a zero is a real zero.
   `SM_ERR_INTERNAL_FAILURE`, as is the "nop" form with the same arguments; with
   the queue's index - 0 for the receive ring, 1 for the transmit ring - it is
   accepted.
+- **The identity mapping works, and Trusty now answers the handshake.** The
+  table is a level-1 table, so the address space has to start at level 1: T0SZ
+  25, not 16. With 16 the walk starts at level 0 and reads the table as
+  something else, which is what wedged the handset; with 25 a write and a read
+  through the mapping round-trip and the handset comes back. With the mapping on,
+  Trusty writes back into the descriptor page - at a word past the sixtieth byte,
+  with a low nibble of 3 - and writes nothing into either ring. A status of
+  acknowledge-and-driver is what a device writes when it refuses the negotiated
+  features, but accepting every feature Trusty offers, or clearing the
+  event-index one, changes nothing.
 - **This image's exception level was misread, and the mapping experiment wedged
   the handset.** `read_cpu_state` already shifts `CurrentEL` into the level, so
   the earlier reading of "EL1" was not a measurement at all. Turning the MMU on

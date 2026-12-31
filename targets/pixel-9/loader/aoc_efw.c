@@ -252,6 +252,7 @@ __attribute__((unused)) static int trusty_share_code(uint64_t r0, uint64_t r2) {
 // Trusty shares.
 static uint64_t mmu_table[512] __attribute__((aligned(4096)));
 static int mmu_enabled;
+static unsigned mmu_level;
 
 // Returns 1 when the mapping is on, 0 when this image is not at a level that
 // has one, and 2 when the table would not cover the image itself.
@@ -260,6 +261,7 @@ __attribute__((unused)) static int mmu_identity_on(void) {
     read_cpu_state(state);
     unsigned level = (unsigned)state[0];   // read_cpu_state shifts CurrentEL into the level
     if (level != 1 && level != 2) return 0;
+    mmu_level = level;
     uint64_t self = (uint64_t)(uintptr_t)&mmu_table;
     uint64_t block = self >> 30;
     if (block >= 512) return 2;
@@ -270,9 +272,15 @@ __attribute__((unused)) static int mmu_identity_on(void) {
         uint64_t attr = (i < 2) ? (1ul << 2) : 0ul;
         mmu_table[i] = ((uint64_t)i << 30) | attr | (3ul << 8) | (1ul << 10) | 1ul;
     }
-    if (block >= 4) mmu_table[block] = (block << 30) | (3ul << 8) | (1ul << 10) | 1ul;
+    // The block this image itself sits in is cached whatever its number: it
+    // holds the code, and executing it from device memory would abort.
+    mmu_table[block] = (block << 30) | (3ul << 8) | (1ul << 10) | 1ul;
+    // The table is a level-1 table - 512 entries of one gigabyte - so the
+    // address space has to start at level 1: T0SZ 25 leaves 39 bits, which is
+    // three levels. T0SZ 16 would make the walk start at level 0 and read this
+    // table as something else entirely.
     uint64_t mair = 0xfful;              // index 0 normal write-back, index 1 device
-    uint64_t tcr = (16ul << 0)           // T0SZ 16: 48 bits of address
+    uint64_t tcr = (25ul << 0)           // T0SZ 25: 512 GiB, starting at level 1
                  | (1ul << 8)            // IRGN0 write-back
                  | (1ul << 10)           // ORGN0 write-back
                  | (3ul << 12);          // SH0 inner shareable
@@ -280,7 +288,7 @@ __attribute__((unused)) static int mmu_identity_on(void) {
         // The stage-2 register layout: T0SZ in bits 5:0, the granule in 15:14,
         // the inner and outer attributes in 9:8 and 11:10, shareability in
         // 13:12 and the physical address size in 18:16.
-        tcr = (16ul << 0) | (1ul << 8) | (1ul << 10) | (3ul << 12) | (2ul << 16);
+        tcr = (25ul << 0) | (1ul << 8) | (1ul << 10) | (3ul << 12) | (2ul << 16);
         __asm__ volatile("msr mair_el2, %0" :: "r"(mair) : "memory");
         __asm__ volatile("msr tcr_el2, %0" :: "r"(tcr) : "memory");
         __asm__ volatile("msr ttbr0_el2, %0" :: "r"(self) : "memory");
@@ -301,6 +309,25 @@ __attribute__((unused)) static int mmu_identity_on(void) {
     }
     mmu_enabled = 1;
     return 1;
+}
+
+// Turn the mapping off again and clean this image's own memory, so the writes
+// made through the cache reach memory for the code that runs with the MMU off.
+__attribute__((unused)) static void mmu_identity_off(void) {
+    uint64_t sctlr = 0;
+    if (mmu_level == 2) {
+        __asm__ volatile("mrs %0, sctlr_el2" : "=r"(sctlr));
+        sctlr &= ~((1ul << 0) | (1ul << 2) | (1ul << 12));
+        __asm__ volatile("msr sctlr_el2, %0" :: "r"(sctlr) : "memory");
+    } else {
+        __asm__ volatile("mrs %0, sctlr_el1" : "=r"(sctlr));
+        sctlr &= ~((1ul << 0) | (1ul << 2) | (1ul << 12));
+        __asm__ volatile("msr sctlr_el1, %0" :: "r"(sctlr) : "memory");
+    }
+    __asm__ volatile("dsb sy\n\tisb" ::: "memory");
+    uint64_t self = (uint64_t)(uintptr_t)&mmu_table;
+    cache_flush(self & ~(uint64_t)0xfff, 1ul << 20);
+    mmu_enabled = 0;
 }
 
 // ---- Trusty's IPC over the virtio device it offers -------------------------
@@ -341,6 +368,7 @@ static tipc_vring tipc_rings[2];
 static uint32_t tipc_vdev_notifyid;
 static uint32_t tipc_change[2];      // the kilobyte of each ring that changed
 static int tipc_descr_changed;
+static uint32_t tipc_descr_change_at, tipc_descr_change_val;
 static uint32_t tipc_change_at[2];   // the first changed word's offset, in bytes
 static uint32_t tipc_change_val[2];  // and what it now holds
 static uint32_t tipc_ring_num, tipc_ring_align, tipc_ring_size, tipc_ring_notify;
@@ -660,7 +688,12 @@ __attribute__((unused)) static int trusty_tipc_connect(uint32_t *remote_out) {
             tipc_change_val[1] = *(const uint32_t *)(tipc_rings[1].base + tipc_change_at[1]);
         tipc_change[0] = tipc_change_at[0] / 1024u;
         tipc_change[1] = tipc_change_at[1] / 1024u;
-        tipc_descr_changed = tipc_first_change(trusty_descr, descr_snapshot) != 0xffffffffu;
+        uint32_t at = tipc_first_change(trusty_descr, descr_snapshot);
+        tipc_descr_changed = at != 0xffffffffu;
+        if (tipc_descr_changed) {
+            tipc_descr_change_at = at * 64u;
+            tipc_descr_change_val = *(const uint32_t *)(trusty_descr + tipc_descr_change_at);
+        }
         int changed = tipc_change[0] != 0xffffffffu || tipc_change[1] != 0xffffffffu ||
                       tipc_descr_changed;
         out_str("tipc: nothing came back; the used index is "); out_dec(used_idx);
@@ -2759,6 +2792,120 @@ int tokay_aoc_efw(void) {
         if (on != 1) return 15;
         int step = trusty_tipc_connect(&remote);
         return step;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 184
+    {
+        // Which gigabyte this image was loaded into, before any mapping is
+        // turned on: the block has to be cached, and the blocks below two
+        // gigabytes are device memory otherwise.
+        //   0-15 the block's number, capped
+        uint64_t self = (uint64_t)(uintptr_t)&mmu_table;
+        return (int)((self >> 30) > 15 ? 15 : (self >> 30));
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 185
+    {
+        // The mapping on its own, with nothing else at stake: turn it on, write
+        // a word of this image's own memory and read it back, then turn it off
+        // and clean the cache. A table that is wrong would abort here rather
+        // than in the middle of the exchange.
+        //   0  this level has no mapping
+        //   1  the mapping is on and the word came back
+        //   2  the mapping is on and the word did not come back
+        static uint32_t probe_word;
+        probe_word = 0x5a5a5a5a;
+        int on = mmu_identity_on();
+        if (on != 1) return 0;
+        probe_word = 0xa5a5a5a5;
+        uint32_t read_back = probe_word;
+        mmu_identity_off();
+        return (read_back == 0xa5a5a5a5) ? 1 : 2;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 186 || TOKAY_AOC_EFW_STAGE == 187
+    {
+        // The ladder with the mapping on, reporting where Trusty's first write
+        // in the receive ring landed (stage 186: its kilobyte) and what it wrote
+        // (stage 187: the word's low four bits).
+        //   0-15 the measurement
+        //   16   nothing changed in the receive ring
+        //   17   the ladder got past the ring
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 16;
+        int step = trusty_tipc_connect(&remote);
+        if (step != 8 && step != 9 && step != 10) return 17;
+        if (tipc_change_at[0] == 0xffffffc0u) return 16;
+#if TOKAY_AOC_EFW_STAGE == 186
+        return (int)(tipc_change_at[0] / 1024u > 15 ? 15 : tipc_change_at[0] / 1024u);
+#else
+        return (int)(tipc_change_val[0] & 0xfu);
+#endif
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 188
+    {
+        // The ladder with the mapping on, reporting which of the three shared
+        // regions Trusty wrote into.
+        //   0   nothing changed anywhere
+        //   1   only the descriptor page changed
+        //   2-5 the receive ring changed in its first, second, third or fourth 4 KiB
+        //   6-9 the transmit ring changed in the same four
+        //   10  both rings changed
+        //   11  the descriptor and a ring changed
+        //   12  the ladder failed before the ring
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 12;
+        int step = trusty_tipc_connect(&remote);
+        if (step != 8 && step != 9 && step != 10) return 12;
+        int r0 = tipc_change_at[0] != 0xffffffc0u, r1 = tipc_change_at[1] != 0xffffffc0u;
+        if (!r0 && !r1 && !tipc_descr_changed) return 0;
+        if (!r0 && !r1) return 1;
+        if (r0 && r1) return 10;
+        if (tipc_descr_changed) return 11;
+        uint32_t kb = (r0 ? tipc_change_at[0] : tipc_change_at[1]) / 1024u;
+        uint32_t quarter = kb / 4u;
+        return (int)((r0 ? 2 : 6) + (quarter > 3 ? 3 : quarter));
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 189 || TOKAY_AOC_EFW_STAGE == 190
+    {
+        // What Trusty wrote back into the descriptor page once this side's
+        // writes could be seen: stage 189 the word's offset in the page, stage
+        // 190 the word's low four bits.
+        //   0-15 the measurement
+        //   16   the descriptor page did not change
+        //   17   the ladder failed before the ring
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 17;
+        int step = trusty_tipc_connect(&remote);
+        if (step != 8 && step != 9 && step != 10) return 17;
+        if (!tipc_descr_changed) return 16;
+#if TOKAY_AOC_EFW_STAGE == 189
+        return (int)((tipc_descr_change_at / 4u) > 15 ? 15 : (tipc_descr_change_at / 4u));
+#else
+        return (int)(tipc_descr_change_val & 0xfu);
+#endif
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 191 || TOKAY_AOC_EFW_STAGE == 192
+    {
+        // Trusty answers the handshake once this side's writes can be seen, and
+        // what it wrote back looks like a status of acknowledge-and-driver: it
+        // dropped the features-ok and driver-ok bits, which is what a device
+        // does when it refuses the negotiated features. Stage 191 therefore
+        // accepts every feature Trusty offers; stage 192 is the same with the
+        // event-index feature cleared, to compare.
+        //   0-14 the ladder's own steps
+        //   15   this level has no mapping
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        if (TOKAY_AOC_EFW_STAGE == 191) tipc_all_features = 1;
+        return trusty_tipc_connect(&remote);
     }
 #endif
 #if TOKAY_AOC_EFW_STAGE == 131
