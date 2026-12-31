@@ -111,7 +111,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           wifi_clocks=False, wifi_force_clocks=False, wifi_rc=False, wifi_stop_after=0,
           wifi_link_once=False, wifi_link_delay_us=50000, wifi_perst_delay_us=15000,
           wifi_regon_delay_us=10000, wifi_endpoint_byte=None, bt_patch_first=False, bt_patch_probe=None, bt_pins=False,
-          radio_unmasked=False, bt_after_wifi=False, aoc_scan=False):
+          radio_unmasked=False, bt_after_wifi=False, aoc_scan=False, aoc_efw=False, aoc_efw_stage=4, aoc_efw_scan=262144,
+          aoc_efw_no_translate=False):
     out.mkdir(parents=True, exist_ok=True)
     if usb and (qemu or stage):
         sys.exit("pixel-9: --usb currently supports only the on-handset probe")
@@ -227,6 +228,18 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         flags.append("-DTOKAY_UFS_PROBE")
     if radio_probe:
         flags.append("-DTOKAY_RADIO_PROBE")
+        # These belong to the radio probe as a whole, not to the Bluetooth
+        # bring-up: inside that block they did nothing without --bt-bringup.
+        if radio_unmasked:
+            flags.append("-DTOKAY_RADIO_UNMASKED")
+        if aoc_scan:
+            flags.append("-DTOKAY_AOC_SCAN")
+        if aoc_efw:
+            flags.append("-DTOKAY_AOC_EFW")
+            flags.append(f"-DTOKAY_AOC_EFW_STAGE={aoc_efw_stage}")
+            flags.append(f"-DTOKAY_AOC_EFW_SCAN={aoc_efw_scan}ul")
+            if aoc_efw_no_translate:
+                flags.append("-DTOKAY_AOC_EFW_NO_TRANSLATE")
     if radio_probe_pcie:
         flags.append("-DTOKAY_RADIO_PCIE")
     if radio_report:
@@ -302,12 +315,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
             flags.append("-DTOKAY_BT_LINE")
         if bt_pulse_sweep:
             flags.append("-DTOKAY_BT_PULSE_SWEEP")
-        if radio_unmasked:
-            flags.append("-DTOKAY_RADIO_UNMASKED")
         if bt_after_wifi:
             flags.append("-DTOKAY_BT_AFTER_WIFI")
-        if aoc_scan:
-            flags.append("-DTOKAY_AOC_SCAN")
         if bt_dbo_old:
             flags.append("-DTOKAY_BT_DBO_OLD")
         if bt_patch_first:
@@ -564,6 +573,20 @@ def main():
     p.add_argument("--bt-after-wifi", action="store_true",
                    help="with --bt-bringup and --wifi-bringup, power the Wi-Fi endpoint first and then speak to "
                         "the Bluetooth controller: the two share a die and the Wi-Fi path owns its main enable")
+    p.add_argument("--aoc-efw", action="store_true",
+                   help="with --radio-probe, speak the coprocessor's EFW transport: find its control block in the "
+                        "reserved DRAM, bind the three Bluetooth offload services, run the handshake and send HCI "
+                        "Reset through it; the outcome code says how far it got")
+    p.add_argument("--aoc-efw-stage", type=int, default=4,
+                   help="with --aoc-efw, how far to go: 0 asks whether the reserved DRAM is mapped, 1 reads one "
+                        "word, 2 finds the control block and the three services, 3 adds the handshake, 4 sends "
+                        "HCI Reset (default)")
+    p.add_argument("--aoc-efw-scan", type=int, default=262144,
+                   help="with --aoc-efw, how many bytes of the reserved DRAM to search for the control block "
+                        "(default 262144)")
+    p.add_argument("--aoc-efw-no-translate", action="store_true",
+                   help="with --aoc-efw, skip the translation check: the control for whether asking the "
+                        "translation unit is what ends the trial")
     p.add_argument("--aoc-scan", action="store_true",
                    help="with --radio-probe, look for the coprocessor's chre_bt_offload_ctl service in the reserved "
                         "DRAM at 0x94000000: 0 the region does not read, 1 no such service, 2..20 found that many "
@@ -691,7 +714,8 @@ def main():
           args.wifi_rc, args.wifi_stop_after, args.wifi_link_once, args.wifi_link_delay_us,
           args.wifi_perst_delay_us, args.wifi_regon_delay_us, args.wifi_endpoint_byte,
           args.bt_patch_first, args.bt_patch_probe, args.bt_pins, args.radio_unmasked,
-          args.bt_after_wifi, args.aoc_scan)
+          args.bt_after_wifi, args.aoc_scan, args.aoc_efw, args.aoc_efw_stage,
+          args.aoc_efw_scan, args.aoc_efw_no_translate)
 
 
 if __name__ == "__main__":

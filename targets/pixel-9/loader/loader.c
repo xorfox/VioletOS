@@ -122,6 +122,9 @@ static void out_kv2(const char *k, u64 a, const char *k2, u64 b) {
 #ifdef TOKAY_WIFI_BRINGUP
 #include "wifi_probe.c"
 #endif
+#ifdef TOKAY_AOC_EFW
+#include "aoc_efw.c"
+#endif
 
 void loader_fault(u64 el, u64 esr, u64 elr, u64 far) {
     static int faulted;
@@ -589,7 +592,9 @@ void loader_main(u64 image, u64 image_end) {
         while (read_counter() < delay_until) { }
     }
 #endif
-#if defined(TOKAY_AOC_SCAN)
+#if defined(TOKAY_AOC_EFW)
+    int radio_report = tokay_aoc_efw();
+#elif defined(TOKAY_AOC_SCAN)
     int radio_report = tokay_aoc_scan();
 #elif defined(TOKAY_BT_BRINGUP) && defined(TOKAY_BT_AFTER_WIFI)
     // The controller shares a die with the Wi-Fi endpoint, and the Wi-Fi path

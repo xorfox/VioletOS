@@ -1,0 +1,443 @@
+// The coprocessor's EFW transport, driven straight from the loader.
+//
+// The Bluetooth controller's HCI runs through the always-on coprocessor: the
+// application processor's own UART and power pins are not in the path on this
+// handset. The stock HAL speaks EFW over three character devices the AoC driver
+// exposes - /dev/acd-chre_bt_offload_ctl, _data_tx and _data_rx - and each of
+// those is a byte pipe onto one of the coprocessor's IPC services. This file
+// does the same thing without the kernel: it finds the coprocessor's control
+// block in the reserved DRAM, binds the three services, rings the mailbox, and
+// speaks the framing.
+//
+// Sources:
+//   google-modules/aoc_ipc/aoc_ipc_core_internal.h - the control block, the
+//     service header and the memory-region layout,
+//   google-modules/aoc_ipc/aoc_ipc_core.c - how a queue and a ring are written
+//     and read, and how the indices advance,
+//   google-modules/aoc/aoc_service_core.c and mailbox-wc.c - the service table
+//     and the doorbell,
+//   the stock HAL binary - the EFW framing: the 48-byte control messages, the
+//     17-byte ApTxHdr, the 30-byte AocTxHdr and the payload selectors.
+#include "radio_probe.h"
+
+int probe_read32(uint64_t addr, uint32_t *out);
+int probe_write32(uint64_t addr, uint32_t value);
+void cache_flush(uint64_t addr, uint64_t bytes);
+void cache_sync(uint64_t addr, uint64_t bytes);
+uint64_t read_counter(void);
+uint64_t stage_translate(uint64_t va);
+
+// ---- the coprocessor's DRAM and its control block --------------------------
+#define AOC_DRAM_BASE   0x94000000ul
+#define AOC_DRAM_SIZE   0x3000000ul
+// How far into the region to look for the control block. A trial's hold is
+// short, and a read that faults is slow, so the first stage looks only at the
+// front and a wider scan is a separate build.
+#ifndef TOKAY_AOC_EFW_SCAN
+#define TOKAY_AOC_EFW_SCAN (256ul << 10)
+#endif
+#define AOC_SCAN_BYTES  TOKAY_AOC_EFW_SCAN
+#define AOC_MAGIC       0xA0C00A0Cul
+
+#define AOC_CTRL_SERVICES        0x18u
+#define AOC_CTRL_SERVICE_SIZE    0x1cu
+#define AOC_CTRL_SERVICES_OFFSET 0x20u
+
+// ---- a service header: a name, flags and two regions -----------------------
+#define AOC_SVC_NAME    0x00u   // 32 bytes
+#define AOC_SVC_FLAGS   0x20u
+#define AOC_SVC_REGIONS 0x24u   // regions[0] is up (coprocessor -> AP), [1] is down
+#define AOC_REGION_SIZE 0x1cu
+#define AOC_REG_OFFSET  0x00u
+#define AOC_REG_SIZE    0x04u
+#define AOC_REG_SLOTS   0x08u
+#define AOC_REG_TX      0x0cu
+#define AOC_REG_RX      0x10u
+#define AOC_REG_WP      0x14u
+#define AOC_REG_RP      0x18u
+
+#define AOC_UP   0u
+#define AOC_DOWN 1u
+
+// ---- the mailbox the coprocessor's driver rings ---------------------------
+#define AOC_MBOX_BASE   0x15200000ul
+#define AOC_MBOX_STRIDE 0x20000ul
+#define AOC_MBOX_INTGR0 0x20u
+
+// ---- EFW ------------------------------------------------------------------
+#define EFW_CTL_MSG      48u
+#define EFW_AP_HDR       17u
+#define EFW_SELECTOR_HCI 8u
+
+static uint64_t aoc_ctrl;      // the control block, once it is found
+static uint64_t aoc_svc_ctl;   // chre_bt_offload_ctl
+static uint64_t aoc_svc_tx;    // chre_bt_offload_data_tx
+static uint64_t aoc_svc_rx;    // chre_bt_offload_data_rx
+static uint32_t efw_ap_seq;
+static uint32_t efw_aoc_hdr = 30;
+
+static void aoc_delay_us(uint64_t us) {
+    // read_counter counts at the reported frequency; a fixed spin is enough
+    // here, and the exchange is short.
+    (void)us;
+    for (unsigned i = 0; i < 20000; i++) __asm__ volatile("nop");
+}
+
+static int rd32(uint64_t addr, uint32_t *out) { return probe_read32(addr, out); }
+static int wr32(uint64_t addr, uint32_t value) { return probe_write32(addr, value); }
+
+static int region_read(uint64_t svc, unsigned dir, unsigned field, uint32_t *out) {
+    return rd32(svc + AOC_SVC_REGIONS + dir * AOC_REGION_SIZE + field, out);
+}
+
+static int region_write(uint64_t svc, unsigned dir, unsigned field, uint32_t value) {
+    return wr32(svc + AOC_SVC_REGIONS + dir * AOC_REGION_SIZE + field, value);
+}
+
+static int name_matches(uint64_t svc, const char *name) {
+    for (unsigned w = 0; w < 8; w++) {
+        uint32_t word = 0;
+        if (rd32(svc + w * 4, &word)) return 0;
+        for (unsigned b = 0; b < 4; b++) {
+            char c = (char)(word >> (8 * b));
+            char want = name[w * 4 + b];
+            if (c != want) return 0;
+            if (!want) return 1;   // the name ended here
+        }
+    }
+    return 1;
+}
+
+// Scan the reserved DRAM for the coprocessor's control block. Returns 0 when
+// the region does not read at all, 1 when it reads and the block is not there,
+// and 2 when it is found.
+__attribute__((unused)) static int aoc_find_control(void) {
+    uint32_t first = 0;
+    if (rd32(AOC_DRAM_BASE, &first)) { out_str("aoc: the reserved DRAM does not read\n"); return 0; }
+    for (uint64_t off = 0; off + 0x8c <= AOC_SCAN_BYTES; off += 4) {
+        uint32_t magic = 0;
+        if (rd32(AOC_DRAM_BASE + off, &magic) || magic != AOC_MAGIC) continue;
+        uint32_t services = 0, ssize = 0, soff = 0;
+        if (rd32(AOC_DRAM_BASE + off + AOC_CTRL_SERVICES, &services) ||
+            rd32(AOC_DRAM_BASE + off + AOC_CTRL_SERVICE_SIZE, &ssize) ||
+            rd32(AOC_DRAM_BASE + off + AOC_CTRL_SERVICES_OFFSET, &soff)) continue;
+        if (!services || services > 512) continue;
+        if (ssize < AOC_SVC_REGIONS + 2 * AOC_REGION_SIZE) continue;
+        if (soff + (uint64_t)services * ssize > AOC_DRAM_SIZE) continue;
+        aoc_ctrl = AOC_DRAM_BASE + off;
+        out_str("aoc: control block at +"); out_hex(off);
+        out_str(" services "); out_dec(services);
+        out_str(" size "); out_dec(ssize); out_char('\n');
+        return 2;
+    }
+    out_str("aoc: no control block in the reserved DRAM\n");
+    return 1;
+}
+
+__attribute__((unused)) static uint64_t aoc_find_service(const char *name) {
+    uint32_t services = 0, ssize = 0, soff = 0;
+    if (rd32(aoc_ctrl + AOC_CTRL_SERVICES, &services) ||
+        rd32(aoc_ctrl + AOC_CTRL_SERVICE_SIZE, &ssize) ||
+        rd32(aoc_ctrl + AOC_CTRL_SERVICES_OFFSET, &soff)) return 0;
+    for (uint32_t i = 0; i < services; i++) {
+        uint64_t svc = aoc_ctrl + soff + (uint64_t)ssize * i;
+        if (name_matches(svc, name)) return svc;
+    }
+    return 0;
+}
+
+// The doorbell the kernel driver rings after a write: the service's interrupt
+// index picks a mailbox controller (sixteen channels each) and one bit in it.
+static void aoc_doorbell(uint64_t svc) {
+    uint32_t flags = 0;
+    if (rd32(svc + AOC_SVC_FLAGS, &flags)) return;
+    uint32_t irq = (flags & 0x00f80000u) >> 19;
+    uint64_t base = AOC_MBOX_BASE + AOC_MBOX_STRIDE * (irq / 16);
+    wr32(base + AOC_MBOX_INTGR0, 1u << (irq % 16));
+}
+
+// A queue message: an eight-byte header (the length in the first halfword) and
+// the payload, in the slot the write index names.
+static int aoc_queue_write(uint64_t svc, const uint8_t *payload, uint32_t len) {
+    uint32_t size = 0, slots = 0, tx = 0, wp = 0, offset = 0;
+    if (region_read(svc, AOC_DOWN, AOC_REG_SIZE, &size) ||
+        region_read(svc, AOC_DOWN, AOC_REG_SLOTS, &slots) ||
+        region_read(svc, AOC_DOWN, AOC_REG_TX, &tx) ||
+        region_read(svc, AOC_DOWN, AOC_REG_WP, &wp) ||
+        region_read(svc, AOC_DOWN, AOC_REG_OFFSET, &offset)) return 0;
+    if (!slots || len + 8 > size) return 0;
+    uint64_t slot = aoc_ctrl + offset + (uint64_t)size * (tx % slots);
+    if (wr32(slot, len) || wr32(slot + 4, 0)) return 0;
+    for (uint32_t i = 0; i < len; i += 4) {
+        uint32_t word = 0;
+        for (unsigned b = 0; b < 4 && i + b < len; b++) word |= (uint32_t)payload[i + b] << (8 * b);
+        if (wr32(slot + 8 + i, word)) return 0;
+    }
+    cache_flush(slot, size);
+    region_write(svc, AOC_DOWN, AOC_REG_TX, tx + 1);
+    region_write(svc, AOC_DOWN, AOC_REG_WP, (wp + 1) % size);
+    aoc_doorbell(svc);
+    return 1;
+}
+
+static int aoc_queue_read(uint64_t svc, uint8_t *out, uint32_t max, uint32_t *len) {
+    uint32_t size = 0, slots = 0, tx = 0, rx = 0, rp = 0, offset = 0;
+    if (region_read(svc, AOC_UP, AOC_REG_SIZE, &size) ||
+        region_read(svc, AOC_UP, AOC_REG_SLOTS, &slots) ||
+        region_read(svc, AOC_UP, AOC_REG_TX, &tx) ||
+        region_read(svc, AOC_UP, AOC_REG_RX, &rx) ||
+        region_read(svc, AOC_UP, AOC_REG_RP, &rp) ||
+        region_read(svc, AOC_UP, AOC_REG_OFFSET, &offset)) return 0;
+    if (!slots || tx == rx) return 0;
+    uint64_t slot = aoc_ctrl + offset + (uint64_t)size * (rx % slots);
+    cache_sync(slot, size);
+    uint32_t header = 0;
+    if (rd32(slot, &header)) return 0;
+    uint32_t length = header & 0xffffu;
+    if (length > max) return 0;
+    for (uint32_t i = 0; i < length; i += 4) {
+        uint32_t word = 0;
+        if (rd32(slot + 8 + i, &word)) return 0;
+        for (unsigned b = 0; b < 4 && i + b < length; b++) out[i + b] = (uint8_t)(word >> (8 * b));
+    }
+    *len = length;
+    region_write(svc, AOC_UP, AOC_REG_RX, rx + 1);
+    region_write(svc, AOC_UP, AOC_REG_RP, (rp + 1) % size);
+    return 1;
+}
+
+// A ring: a byte stream that wraps at the region's size.
+static int aoc_ring_write(uint64_t svc, const uint8_t *data, uint32_t len) {
+    uint32_t size = 0, wp = 0, tx = 0, offset = 0;
+    if (region_read(svc, AOC_DOWN, AOC_REG_SIZE, &size) ||
+        region_read(svc, AOC_DOWN, AOC_REG_WP, &wp) ||
+        region_read(svc, AOC_DOWN, AOC_REG_TX, &tx) ||
+        region_read(svc, AOC_DOWN, AOC_REG_OFFSET, &offset)) return 0;
+    if (!size || len > size) return 0;
+    uint64_t ring = aoc_ctrl + offset;
+    uint32_t first = size - wp < len ? size - wp : len;
+    for (uint32_t i = 0; i < len; i += 4) {
+        uint32_t word = 0;
+        for (unsigned b = 0; b < 4 && i + b < len; b++) word |= (uint32_t)data[i + b] << (8 * b);
+        uint64_t at = ring + ((wp + i) % size);
+        if (wr32(at, word)) return 0;
+    }
+    cache_flush(ring + wp, first);
+    if (len > first) cache_flush(ring, len - first);
+    region_write(svc, AOC_DOWN, AOC_REG_TX, tx + len);
+    region_write(svc, AOC_DOWN, AOC_REG_WP, (wp + len) % size);
+    aoc_doorbell(svc);
+    return 1;
+}
+
+static uint32_t aoc_ring_read(uint64_t svc, uint8_t *out, uint32_t max) {
+    uint32_t size = 0, tx = 0, rx = 0, wp = 0, rp = 0, offset = 0;
+    if (region_read(svc, AOC_UP, AOC_REG_SIZE, &size) ||
+        region_read(svc, AOC_UP, AOC_REG_TX, &tx) ||
+        region_read(svc, AOC_UP, AOC_REG_RX, &rx) ||
+        region_read(svc, AOC_UP, AOC_REG_WP, &wp) ||
+        region_read(svc, AOC_UP, AOC_REG_RP, &rp) ||
+        region_read(svc, AOC_UP, AOC_REG_OFFSET, &offset)) return 0;
+    if (!size) return 0;
+    uint32_t available;
+    if (wp > rp) available = wp - rp;
+    else if (wp < rp) available = wp + size - rp;
+    else available = (tx == rx) ? 0 : size;
+    if (available > size) available = size;
+    uint32_t n = available < max ? available : max;
+    if (!n) return 0;
+    uint64_t ring = aoc_ctrl + offset;
+    cache_sync(ring, size);
+    for (uint32_t i = 0; i < n; i += 4) {
+        uint32_t word = 0;
+        if (rd32(ring + ((rp + i) % size), &word)) break;
+        for (unsigned b = 0; b < 4 && i + b < n; b++) out[i + b] = (uint8_t)(word >> (8 * b));
+    }
+    region_write(svc, AOC_UP, AOC_REG_RX, rx + n);
+    region_write(svc, AOC_UP, AOC_REG_RP, (rp + n) % size);
+    return n;
+}
+
+// ---- EFW ------------------------------------------------------------------
+static int efw_ctl_send(uint8_t type, const uint8_t *params, unsigned count) {
+    uint8_t msg[EFW_CTL_MSG];
+    for (unsigned i = 0; i < EFW_CTL_MSG; i++) msg[i] = 0;
+    msg[0] = type;
+    for (unsigned i = 0; i < count && 1 + i < EFW_CTL_MSG; i++) msg[1 + i] = params[i];
+    return aoc_queue_write(aoc_svc_ctl, msg, EFW_CTL_MSG);
+}
+
+// The handshake the HAL runs: a sync message out, a paused message back, the
+// data ring drained, and then the configuration. Returns 0 when nothing came
+// back, 1 when only the pause did, and 2 when the transport is configured.
+__attribute__((unused)) static int efw_handshake(void) {
+    if (!efw_ctl_send(0, 0, 0)) return 0;
+    uint8_t msg[EFW_CTL_MSG];
+    uint8_t drain[512];
+    uint32_t len = 0;
+    int paused = 0;
+    for (int i = 0; i < 12; i++) {
+        if (!aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &len)) { aoc_delay_us(2000); continue; }
+        out_str("aoc: ctl type "); out_dec(msg[0]); out_char('\n');
+        if (msg[0] == 1) {
+            paused = 1;
+            while (aoc_ring_read(aoc_svc_rx, drain, sizeof drain)) { }
+        }
+        if (msg[0] == 3 && len >= 15) {
+            uint32_t hdr = (uint32_t)msg[9] | ((uint32_t)msg[10] << 8) |
+                           ((uint32_t)msg[11] << 16) | ((uint32_t)msg[12] << 24);
+            if (hdr >= 24 && hdr <= 64) efw_aoc_hdr = hdr;
+            out_str("aoc: synced, aoc header "); out_dec(efw_aoc_hdr);
+            out_str(" ap version "); out_dec(msg[13]);
+            out_str(" aoc version "); out_dec(msg[14]); out_char('\n');
+            return 2;
+        }
+    }
+    return paused;
+}
+
+// One HCI command: the 17-byte header and a selector-8 payload, padded to a
+// multiple of 32 bytes in the ring.
+__attribute__((unused)) static int efw_send_hci(uint8_t h4, const uint8_t *hci, uint32_t len) {
+    uint8_t msg[512];
+    uint32_t payload = 4 + 2 + len;
+    uint32_t total = EFW_AP_HDR + payload;
+    uint32_t padded = (total + 31u) & ~31u;
+    if (padded > sizeof msg) return 0;
+    for (uint32_t i = 0; i < padded; i++) msg[i] = 0;
+    // ApTxHdr: a timestamp, the payload size, the sequence and the ring type.
+    for (unsigned i = 0; i < 8; i++) msg[i] = 0;
+    msg[8] = (uint8_t)payload; msg[9] = (uint8_t)(payload >> 8);
+    msg[10] = (uint8_t)(payload >> 16); msg[11] = (uint8_t)(payload >> 24);
+    msg[12] = (uint8_t)efw_ap_seq; msg[13] = (uint8_t)(efw_ap_seq >> 8);
+    msg[14] = (uint8_t)(efw_ap_seq >> 16); msg[15] = (uint8_t)(efw_ap_seq >> 24);
+    msg[16] = 0;
+    // The payload: the selector, a flag and the H4 type, then the packet.
+    msg[17] = EFW_SELECTOR_HCI; msg[18] = 0; msg[19] = 0; msg[20] = 0;
+    msg[21] = 0;
+    msg[22] = h4;
+    for (uint32_t i = 0; i < len; i++) msg[23 + i] = hci[i];
+    efw_ap_seq++;
+    return aoc_ring_write(aoc_svc_tx, msg, padded);
+}
+
+// Read whatever the coprocessor has queued and pull the HCI event out of it.
+// The header is efw_aoc_hdr bytes; some builds put a four-byte channel index in
+// front of it, so both layouts are tried and the one whose size fits wins.
+static int efw_recv_hci(uint8_t *out, uint32_t max, uint32_t *len) {
+    uint8_t buf[512];
+    uint32_t got = aoc_ring_read(aoc_svc_rx, buf, sizeof buf);
+    if (!got) return 0;
+    for (unsigned skip = 0; skip <= 4; skip += 4) {
+        if (got < skip + efw_aoc_hdr) continue;
+        uint32_t size = (uint32_t)buf[skip + 20] | ((uint32_t)buf[skip + 21] << 8) |
+                        ((uint32_t)buf[skip + 22] << 16) | ((uint32_t)buf[skip + 23] << 24);
+        uint32_t start = skip + efw_aoc_hdr;
+        if (size + start > got || size < 6) continue;
+        if ((uint32_t)buf[start] | ((uint32_t)buf[start + 1] << 8) |
+            ((uint32_t)buf[start + 2] << 16) | ((uint32_t)buf[start + 3] << 24) != EFW_SELECTOR_HCI) continue;
+        // selector, flag, H4 type, then the packet
+        uint32_t n = size - 6;
+        if (n > max) n = max;
+        for (uint32_t i = 0; i < n; i++) out[i] = buf[start + 6 + i];
+        *len = n;
+        return 1;
+    }
+    out_str("aoc: a ring message that is not HCI, "); out_dec(got); out_str(" bytes\n");
+    return 0;
+}
+
+// Wait for a Command Complete for `opcode`; returns the status, -1 when nothing
+// answered, and -2 when bytes came back that were not the reply.
+__attribute__((unused)) static int efw_call(uint16_t opcode, uint8_t *params, uint32_t max, uint32_t *plen) {
+    uint8_t event[256];
+    for (int attempt = 0; attempt < 40; attempt++) {
+        uint32_t n = 0;
+        if (!efw_recv_hci(event, sizeof event, &n)) { aoc_delay_us(5000); continue; }
+        if (n < 4 || event[0] != 0x04 || event[1] != 0x0e) return -2;
+        uint16_t echoed = (uint16_t)event[3] | ((uint16_t)event[4] << 8);
+        if (echoed != opcode) continue;
+        uint32_t returned = n - 5;
+        if (returned > max) returned = max;
+        for (uint32_t i = 0; i < returned; i++) params[i] = event[5 + i];
+        if (plen) *plen = returned;
+        return event[2];
+    }
+    return -1;
+}
+
+// The ladder a trial reports:
+//   0  the reserved DRAM does not read
+//   1  no control block in it
+//   2  the control block is there, but not the three offload services
+//   3  MsgSync went out and nothing came back
+//   4  MsgPaused came back, but no configuration followed
+//   5  the transport is configured
+//   6  HCI Reset went out and nothing came back
+//   7  bytes came back that were not a Command Complete
+//   8  HCI Reset answered
+//   9  Read Local Version answered
+//  10  the vendor chip-id command answered
+#ifndef TOKAY_AOC_EFW_STAGE
+#define TOKAY_AOC_EFW_STAGE 4
+#endif
+
+// One step at a time, because a read of a region the loader's tables do not
+// cover is not always recoverable: the handset went off the bus when a scan
+// touched the reserved DRAM before anything had asked whether it was mapped.
+//   stage 0  is the address mapped?            0 no, 1 yes
+//   stage 1  one word from it                  2 the read faulted, 3 zero, 4 non-zero, 5 the control block's magic
+//   stage 2  the control block and the services 6 the three offload services are in the table
+//   stage 3  the handshake                     7 nothing came back, 8 paused only, 9 configured
+//   stage 4  HCI through it                    10 nothing, 11 bytes that were not the reply, 12 Reset answered,
+//                                              13 Read Local Version answered, 14 the chip-id command answered
+int tokay_aoc_efw(void) {
+#ifdef TOKAY_AOC_EFW_NO_TRANSLATE
+    // The control: the same stage without asking the translation unit.
+    return 1;
+#else
+    uint64_t par = stage_translate(AOC_DRAM_BASE);
+    out_str("aoc: the reserved DRAM translates to PAR "); out_hex(par); out_char('\n');
+    if (par & 1ul) { out_str("aoc: the reserved DRAM is not mapped\n"); return 0; }
+    if (TOKAY_AOC_EFW_STAGE < 1) return 1;
+#endif
+
+    uint32_t word = 0;
+    if (rd32(AOC_DRAM_BASE, &word)) { out_str("aoc: the read faulted\n"); return 2; }
+    out_str("aoc: the first word is "); out_hex(word); out_char('\n');
+    if (TOKAY_AOC_EFW_STAGE < 2) return word == AOC_MAGIC ? 5 : (word ? 4 : 3);
+
+    int found = aoc_find_control();
+    if (found != 2) return found;          // 0 the region does not read, 1 no control block
+    aoc_svc_ctl = aoc_find_service("chre_bt_offload_ctl");
+    aoc_svc_tx = aoc_find_service("chre_bt_offload_data_tx");
+    aoc_svc_rx = aoc_find_service("chre_bt_offload_data_rx");
+    if (!aoc_svc_ctl || !aoc_svc_tx || !aoc_svc_rx) {
+        out_str("aoc: the offload services are not in the table\n");
+        return 1;
+    }
+    out_str("aoc: the three offload services are in the table\n");
+    if (TOKAY_AOC_EFW_STAGE < 3) return 6;
+
+    int ready = efw_handshake();
+    if (ready != 2) return ready ? 8 : 7;
+    if (TOKAY_AOC_EFW_STAGE < 4) return 9;
+
+    static const uint8_t reset[] = { 0x03, 0x0c, 0x00 };
+    if (!efw_send_hci(0x01, reset, sizeof reset)) return 10;
+    uint8_t params[32];
+    uint32_t plen = 0;
+    int status = efw_call(0x0c03, params, sizeof params, &plen);
+    if (status < 0) return status == -2 ? 11 : 10;
+    if (status != 0) return 11;
+
+    static const uint8_t version[] = { 0x01, 0x10, 0x00 };
+    if (!efw_send_hci(0x01, version, sizeof version)) return 12;
+    if (efw_call(0x1001, params, sizeof params, &plen) < 0) return 12;
+
+    static const uint8_t chip[] = { 0x79, 0xfc, 0x00 };
+    if (!efw_send_hci(0x01, chip, sizeof chip)) return 13;
+    if (efw_call(0xfc79, params, sizeof params, &plen) < 0) return 13;
+    out_str("aoc: the controller answered through the coprocessor\n");
+    return 14;
+}
