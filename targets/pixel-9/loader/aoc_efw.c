@@ -69,6 +69,7 @@ uint64_t stage_translate(uint64_t va);
 // aoc_s2mpu.
 #define AOC_SSMT_BASE    0x19060000ul
 #define AOC_S2MPU_BASE   0x190c0000ul
+#define AOC_SYSMMU_BASE  0x19090000ul
 
 // ---- EFW ------------------------------------------------------------------
 #define EFW_CTL_MSG      48u
@@ -3395,6 +3396,145 @@ int tokay_aoc_efw(void) {
         out_str("aoc: the services after the start are "); out_dec(bits); out_char('\n');
         if (!(bits & 1u)) return 16;
         return (bits == 15u) ? 18 : 17;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 210
+    {
+        // The coprocessor's memory path once it is running: the IOMMU at
+        // 0x19090000 (a sysmmu v9: the per-VM control at 0x8000 and the
+        // page-table base at 0x8404, one gigabyte... one page apart per VM) and
+        // the stage-2 protection unit at 0x190c0000.
+        //   0-14 the ladder of stages 202 and 203
+        //   15   neither unit reads
+        //   otherwise a bit field: 1 the IOMMU's first VM is enabled, 2 its
+        //   page-table base is set, 4 the protection unit's control is not
+        //   zero, 8 the IOMMU's global control is not zero
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        int step = trusty_link_open(&remote);
+        if (step != 12) return step;
+        aoc_load_only = 1;
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded != 8) return 13;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 14;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 14;
+        if (trusty_box_len < 12) return 14;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        if (err || state != 2) return 14;
+        uint32_t ctrl = 0, base = 0, global = 0, s2 = 0;
+        if (rd32(AOC_SYSMMU_BASE + 0x8000u, &ctrl) || rd32(AOC_SYSMMU_BASE + 0x8404u, &base) ||
+            rd32(AOC_SYSMMU_BASE + 0x0000u, &global) || rd32(AOC_S2MPU_BASE + 0x0u, &s2)) return 15;
+        out_str("aoc: the IOMMU's VM0 control is "); out_hex(ctrl);
+        out_str(", its page-table base "); out_hex(base);
+        out_str(", the global control "); out_hex(global);
+        out_str(" and the protection unit's control "); out_hex(s2); out_char('\n');
+        unsigned bits = 0;
+        if (ctrl & 1u) bits |= 1u;
+        if (base) bits |= 2u;
+        if (s2) bits |= 4u;
+        if (global) bits |= 8u;
+        return (int)bits;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 211
+    {
+        // More of the coprocessor's memory path, once it is running: whether the
+        // IOMMU and the protection unit answer at all, and whether this side can
+        // write to the IOMMU's page-table base.
+        //   0-14 the ladder of stages 202 and 203
+        //   15   a unit does not read
+        //   otherwise a bit field: 1 the IOMMU's version reads, 2 its global
+        //   control is not zero, 4 its first VM's control is not zero, 8 the
+        //   protection unit's control is not zero
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        int step = trusty_link_open(&remote);
+        if (step != 12) return step;
+        aoc_load_only = 1;
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded != 8) return 13;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 14;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 14;
+        if (trusty_box_len < 12) return 14;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        if (err || state != 2) return 14;
+        uint32_t version = 0, global = 0, vm0 = 0, s2 = 0;
+        if (rd32(AOC_SYSMMU_BASE + 0x34u, &version) || rd32(AOC_SYSMMU_BASE + 0x0000u, &global) ||
+            rd32(AOC_SYSMMU_BASE + 0x8000u, &vm0) || rd32(AOC_S2MPU_BASE + 0x0u, &s2)) return 15;
+        out_str("aoc: the IOMMU's version is "); out_hex(version);
+        out_str(", global control "); out_hex(global);
+        out_str(", VM0 control "); out_hex(vm0);
+        out_str(" and the protection unit's control "); out_hex(s2); out_char('\n');
+        unsigned bits = 0;
+        if (version) bits |= 1u;
+        if (global) bits |= 2u;
+        if (vm0) bits |= 4u;
+        if (s2) bits |= 8u;
+        return (int)bits;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 212
+    {
+        // Whether the running coprocessor has put a control block anywhere in
+        // its memory: the whole region after the image body, searched.
+        //   0-14 the ladder of stages 202 and 203
+        //   15   no control block anywhere after the image
+        //   16   one at the offset the image names
+        //   17   one somewhere else
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        int step = trusty_link_open(&remote);
+        if (step != 12) return step;
+        aoc_load_only = 1;
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded != 8) return 13;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 14;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 14;
+        if (trusty_box_len < 12) return 14;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        if (err || state != 2) return 14;
+        uint64_t cpu[10];
+        read_cpu_state(cpu);
+        uint64_t hz = cpu[3] ? cpu[3] : 24576000ul;
+        uint64_t until = read_counter() + 3 * hz;
+        while (read_counter() < until) { }
+        uint32_t body = aoc_fw_size ? aoc_fw_size - AOC_AUTH_HEADER_SIZE : 0;
+        uint64_t start = AOC_DRAM_BASE + (body + 4095u) & ~(uint64_t)4095u;
+        const volatile uint32_t *words = (const volatile uint32_t *)(uintptr_t)start;
+        uint64_t count = (AOC_DRAM_BASE + AOC_DRAM_SIZE - start) / 4u;
+        uint64_t found = 0;
+        for (uint64_t i = 0; i < count; i++) {
+            if (words[i] != AOC_MAGIC) continue;
+            uint64_t at = start + i * 4u;
+            uint32_t services = 0, ssize = 0, soff = 0;
+            if (rd32(at + AOC_CTRL_SERVICES, &services) || rd32(at + AOC_CTRL_SERVICE_SIZE, &ssize) ||
+                rd32(at + AOC_CTRL_SERVICES_OFFSET, &soff)) continue;
+            if (!services || services > 512 || ssize < AOC_SVC_REGIONS + 2 * AOC_REGION_SIZE) continue;
+            if (soff + (uint64_t)services * ssize > AOC_DRAM_SIZE) continue;
+            found = at;
+            break;
+        }
+        if (!found) { out_str("aoc: no control block anywhere after the image\n"); return 15; }
+        out_str("aoc: a control block at "); out_hex(found); out_char('\n');
+        return (found == AOC_DRAM_BASE + aoc_ipc_offset) ? 16 : 17;
     }
 #endif
 #if TOKAY_AOC_EFW_STAGE == 131

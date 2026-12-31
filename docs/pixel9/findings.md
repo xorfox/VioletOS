@@ -822,7 +822,17 @@ does reach the Mac and a zero is a real zero.
   online, the channel to `com.android.trusty.gsa.hwmgr.aoc` connects, the signed
   image loads through the GSA's mailbox, and `GSA_AOC_START` over the channel is
   answered with state 2 - the coprocessor is running.
-- **Running, the coprocessor still writes no control block.** With the start
+- **The coprocessor's memory path, measured once it is running.** The IOMMU at
+  `0x19090000` answers in part: its first VM's control register at `+0x8000` is
+  not zero, while its global control at `+0x0` and its version at `+0x34` read
+  zero - which is what a unit whose non-secure alias is gated looks like, and
+  the device tree gives it a secure base at `0x190a0000`. The stage-2 protection
+  unit at `0x190c0000` reads zero in its control register, as it did before the
+  start. The kernel's IOMMU driver is what writes the domain's page-table base
+  into `+0x8404` and sets the enable bit; nothing here has done that.
+- **Running, the coprocessor still writes no control block.** A search of the
+  whole twenty-one megabytes after the image body finds no control block
+  anywhere, three seconds after the start. With the start
   done properly, six seconds of watching for the control block at the image's
   own offset finds nothing, and the service table never appears. What the stock
   driver does that this loader does not is the coprocessor's memory path: its
