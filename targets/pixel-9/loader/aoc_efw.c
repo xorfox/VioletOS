@@ -118,10 +118,21 @@ static int name_matches(uint64_t svc, const char *name) {
 // and 2 when it is found.
 __attribute__((unused)) static int aoc_find_control(void) {
     uint32_t first = 0;
+    uint32_t best_services = 0;
     if (rd32(AOC_DRAM_BASE, &first)) { out_str("aoc: the reserved DRAM does not read\n"); return 0; }
+    // The guarded read costs a barrier pair per word, which makes a scan of
+    // the whole region take minutes; the first word has already been read
+    // through the guard, so the scan itself reads the words directly.
+#ifdef TOKAY_AOC_EFW_FAST_SCAN
+    const volatile uint32_t *words = (const volatile uint32_t *)(uintptr_t)AOC_DRAM_BASE;
+#endif
     for (uint64_t off = 0; off + 0x8c <= AOC_SCAN_BYTES; off += 4) {
+#ifdef TOKAY_AOC_EFW_FAST_SCAN
+        if (words[off / 4] != AOC_MAGIC) continue;
+#else
         uint32_t magic = 0;
         if (rd32(AOC_DRAM_BASE + off, &magic) || magic != AOC_MAGIC) continue;
+#endif
         uint32_t services = 0, ssize = 0, soff = 0;
         if (rd32(AOC_DRAM_BASE + off + AOC_CTRL_SERVICES, &services) ||
             rd32(AOC_DRAM_BASE + off + AOC_CTRL_SERVICE_SIZE, &ssize) ||
@@ -129,14 +140,18 @@ __attribute__((unused)) static int aoc_find_control(void) {
         if (!services || services > 512) continue;
         if (ssize < AOC_SVC_REGIONS + 2 * AOC_REGION_SIZE) continue;
         if (soff + (uint64_t)services * ssize > AOC_DRAM_SIZE) continue;
-        aoc_ctrl = AOC_DRAM_BASE + off;
-        out_str("aoc: control block at +"); out_hex(off);
-        out_str(" services "); out_dec(services);
-        out_str(" size "); out_dec(ssize); out_char('\n');
-        return 2;
+        // More than one block can be left in the region across boots; the live
+        // one is the one that lists the most services.
+        if (services > best_services) {
+            best_services = services;
+            aoc_ctrl = AOC_DRAM_BASE + off;
+            out_str("aoc: control block at +"); out_hex(off);
+            out_str(" services "); out_dec(services);
+            out_str(" size "); out_dec(ssize); out_char('\n');
+        }
     }
-    out_str("aoc: no control block in the reserved DRAM\n");
-    return 1;
+    if (!best_services) { out_str("aoc: no control block in the reserved DRAM\n"); return 1; }
+    return 2;
 }
 
 __attribute__((unused)) static uint64_t aoc_find_service(const char *name) {
@@ -399,13 +414,24 @@ __attribute__((unused)) static int efw_call(uint16_t opcode, uint8_t *params, ui
 // One step at a time, because a read of a region the loader's tables do not
 // cover is not always recoverable: the handset went off the bus when a scan
 // touched the reserved DRAM before anything had asked whether it was mapped.
-//   stage 0  is the address mapped?            0 no, 1 yes
-//   stage 1  one word from it                  2 the read faulted, 3 zero, 4 non-zero, 5 the control block's magic
-//   stage 2  the control block and the services 6 the three offload services are in the table
-//   stage 3  the handshake                     7 nothing came back, 8 paused only, 9 configured
-//   stage 4  HCI through it                    10 nothing, 11 bytes that were not the reply, 12 Reset answered,
-//                                              13 Read Local Version answered, 14 the chip-id command answered
+// The codes stay inside one byte of the hold, because a hold beyond about
+// twenty-eight seconds comes back as Android instead of Fastboot and the
+// length of the trial stops meaning anything.
+//   0  the address is not mapped
+//   1  it is mapped, and the read faulted
+//   2  it read, and there is no control block
+//   3  the control block is there, but not the three offload services
+//   4  the three offload services are in the table
+//   5  MsgSync went out and nothing came back
+//   6  MsgPaused came back, and no configuration followed
+//   7  the transport is configured
+//   8  HCI Reset was answered through the coprocessor
 int tokay_aoc_efw(void) {
+#if TOKAY_AOC_EFW_STAGE == 9
+    // The control: the same call path, returning a known value and touching
+    // nothing at all.
+    return 7;
+#endif
 #ifdef TOKAY_AOC_EFW_NO_TRANSLATE
     // The control: the same stage without asking the translation unit.
     return 1;
@@ -413,59 +439,69 @@ int tokay_aoc_efw(void) {
     uint64_t par = stage_translate(AOC_DRAM_BASE);
     out_str("aoc: the reserved DRAM translates to PAR "); out_hex(par); out_char('\n');
     if (par & 1ul) { out_str("aoc: the reserved DRAM is not mapped\n"); return 0; }
-    if (TOKAY_AOC_EFW_STAGE < 1) return 1;
+    if (TOKAY_AOC_EFW_STAGE < 1) return 4;
 #endif
 
     // The driver opens the coprocessor's memory window before it touches it:
     // aoc_configure_ssmt() writes the bypass value into the non-secure read
     // and write PID registers of every stream id in the ssmt_aoc block. Without
     // it the address translates and the access still faults.
+#ifndef TOKAY_AOC_EFW_NO_SSMT
     for (unsigned n = 0; n <= 32; n++) {
         if (n == 31) continue;
         wr32(AOC_SSMT_BASE + 0x4000u + 4u * n, 0x80000000u);
         wr32(AOC_SSMT_BASE + 0x4200u + 4u * n, 0x80000000u);
     }
+#endif
 #ifdef TOKAY_AOC_EFW_S2MPU
     // The protection unit in front of the window, cleared the way the Wi-Fi
     // probe clears the one in front of its port.
     wr32(AOC_S2MPU_BASE + 0x54u, 0xffu);
 #endif
     uint32_t word = 0;
-    if (rd32(AOC_DRAM_BASE, &word)) { out_str("aoc: the read faulted\n"); return 2; }
+    if (rd32(AOC_DRAM_BASE, &word)) { out_str("aoc: the read faulted\n"); return 1; }
     out_str("aoc: the first word is "); out_hex(word); out_char('\n');
-    if (TOKAY_AOC_EFW_STAGE < 2) return word == AOC_MAGIC ? 5 : (word ? 4 : 3);
+    if (TOKAY_AOC_EFW_STAGE < 2) return 4;
 
     int found = aoc_find_control();
-    if (found != 2) return found;          // 0 the region does not read, 1 no control block
+    if (found != 2) { out_str("aoc: no control block\n"); return 2; }
+#if TOKAY_AOC_EFW_STAGE == 6
+    uint32_t count = 0;
+    rd32(aoc_ctrl + AOC_CTRL_SERVICES, &count);
+    out_str("aoc: the control block lists "); out_dec(count); out_str(" services\n");
+    return (int)(count > 10 ? 10 : count);
+#endif
+#if TOKAY_AOC_EFW_STAGE == 7
+    {
+        unsigned bits = 0;
+        if (aoc_find_service("control")) bits |= 1u;
+        if (aoc_find_service("com.google.chre")) bits |= 2u;
+        if (aoc_find_service("chre_bt_offload_ctl")) bits |= 4u;
+        if (aoc_find_service("chre_bt_offload_data_tx")) bits |= 8u;
+        out_str("aoc: name bits "); out_dec(bits); out_char('\n');
+        return (int)bits;
+    }
+#endif
     aoc_svc_ctl = aoc_find_service("chre_bt_offload_ctl");
     aoc_svc_tx = aoc_find_service("chre_bt_offload_data_tx");
     aoc_svc_rx = aoc_find_service("chre_bt_offload_data_rx");
     if (!aoc_svc_ctl || !aoc_svc_tx || !aoc_svc_rx) {
         out_str("aoc: the offload services are not in the table\n");
-        return 1;
+        return 3;
     }
     out_str("aoc: the three offload services are in the table\n");
-    if (TOKAY_AOC_EFW_STAGE < 3) return 6;
+    if (TOKAY_AOC_EFW_STAGE < 3) return 4;
 
     int ready = efw_handshake();
-    if (ready != 2) return ready ? 8 : 7;
-    if (TOKAY_AOC_EFW_STAGE < 4) return 9;
+    if (ready != 2) return ready ? 6 : 5;
+    if (TOKAY_AOC_EFW_STAGE < 4) return 7;
 
     static const uint8_t reset[] = { 0x03, 0x0c, 0x00 };
-    if (!efw_send_hci(0x01, reset, sizeof reset)) return 10;
+    if (!efw_send_hci(0x01, reset, sizeof reset)) return 7;
     uint8_t params[32];
     uint32_t plen = 0;
     int status = efw_call(0x0c03, params, sizeof params, &plen);
-    if (status < 0) return status == -2 ? 11 : 10;
-    if (status != 0) return 11;
-
-    static const uint8_t version[] = { 0x01, 0x10, 0x00 };
-    if (!efw_send_hci(0x01, version, sizeof version)) return 12;
-    if (efw_call(0x1001, params, sizeof params, &plen) < 0) return 12;
-
-    static const uint8_t chip[] = { 0x79, 0xfc, 0x00 };
-    if (!efw_send_hci(0x01, chip, sizeof chip)) return 13;
-    if (efw_call(0xfc79, params, sizeof params, &plen) < 0) return 13;
+    if (status != 0) return 7;
     out_str("aoc: the controller answered through the coprocessor\n");
-    return 14;
+    return 8;
 }

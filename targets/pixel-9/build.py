@@ -242,6 +242,9 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
                 flags.append("-DTOKAY_AOC_EFW_NO_TRANSLATE")
             if aoc_efw_s2mpu:
                 flags.append("-DTOKAY_AOC_EFW_S2MPU")
+            # The loader runs with an identity mapping, so a wide scan can read
+            # the words directly; the host test has nothing mapped there.
+            flags.append("-DTOKAY_AOC_EFW_FAST_SCAN")
     if radio_probe_pcie:
         flags.append("-DTOKAY_RADIO_PCIE")
     if radio_report:
@@ -275,7 +278,7 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         flags.append("-DTOKAY_REPORT_TIME")
     if report_delay:
         flags.append(f"-DTOKAY_REPORT_DELAY={report_delay}")
-    if radio_report or report_const is not None or bt_bringup or wifi_bringup:
+    if radio_report or report_const is not None or bt_bringup or wifi_bringup or aoc_efw or aoc_scan:
         # The hold is base plus scale times the value, so a coarse scale
         # absorbs the occasional early return. A chunk is only defined when one
         # was asked for, because defining it as zero would mask every report
@@ -283,6 +286,17 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         flags.append(f"-DTOKAY_REPORT_SCALE={report_scale}")
         if report_chunk is not None:
             flags.append(f"-DTOKAY_REPORT_CHUNK={report_chunk}")
+    if aoc_efw or aoc_scan:
+        # The coprocessor modes report through the same path as the bring-ups:
+        # without these the loader falls back to the plain radio probe and the
+        # client never runs.
+        flags += [
+            "-DTOKAY_RADIO_REPORT",
+            "-DTOKAY_REPORT_ADDR=0ul",
+            "-DTOKAY_REPORT_SHIFT=0",
+            "-DTOKAY_REPORT_BITS=1",
+            f"-DTOKAY_REPORT_BASE={report_base}",
+        ]
     if bt_bringup:
         flags += [
             "-DTOKAY_RADIO_REPORT",

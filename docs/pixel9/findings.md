@@ -700,6 +700,20 @@ does reach the Mac and a zero is a real zero.
   is answered by a 48-byte MsgPaused whose type byte is at offset 0 - the char
   driver adds no channel index - and a 32-byte padded ApTxHdr message is
   accepted on `_data_tx`.
+- **The loader reads the coprocessor's DRAM, and finds its control block.** The
+  guarded read of `0x94000000` succeeds once the SSMT bypass the driver writes
+  is in place (stage 1 reports 4), and a scan of the whole region finds a
+  control block whose table holds `control` and `com.google.chre` (stage 7
+  reports the name bits 3). What it does not hold is the Bluetooth offload:
+  `chre_bt_offload_ctl` and `chre_bt_offload_data_tx` are not in the table at
+  handoff, even when Bluetooth was on in Android and the HAL was killed before
+  the reboot. The offload services exist while Android runs and are gone by the
+  time the bootloader hands off.
+- **Every earlier reading of these stages was wrong.** `--aoc-efw` and
+  `--aoc-scan` did not define the report path, so the loader fell back to the
+  plain radio probe and the client never ran; the "the read faulted" readings
+  came from an image that did not contain it. With the report path defined the
+  trials return to Fastboot and decode cleanly.
 - **The loader cannot yet read the coprocessor's DRAM.** The address translates
   in the loader's tables, and a guarded read of it faults, with and without the
   SSMT bypass the driver writes (`0x80000000` into the non-secure read and write

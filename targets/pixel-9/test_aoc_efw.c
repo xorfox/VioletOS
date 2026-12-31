@@ -262,26 +262,26 @@ static int has(const char *needle) { return strstr(log_buf, needle) != 0; }
 int main(void) {
     build_model(0);
     log_len = 0;
-    CHECK(tokay_aoc_efw() == 1);          // no control block in the region
+    CHECK(tokay_aoc_efw() == 2);          // no control block in the region
     CHECK(has("no control block"));
 
     build_model(1);
     log_len = 0;
     coprocessor_answers = 0;
-    CHECK(tokay_aoc_efw() == 7);          // MsgSync went out and nothing came back
+    CHECK(tokay_aoc_efw() == 5);          // MsgSync went out and nothing came back
     coprocessor_answers = 1;
 
     build_model(1);
     log_len = 0;
     coprocessor_replies_hci = 0;
     int quiet = tokay_aoc_efw();
-    CHECK(quiet == 10);                   // the handshake completed, and HCI was not answered
+    CHECK(quiet == 7);                    // the handshake completed, and HCI was not answered
     coprocessor_replies_hci = 1;
 
     build_model(1);
     log_len = 0;
     int full = tokay_aoc_efw();
-    CHECK(full == 14);                    // Reset, Read Local Version and the chip id all answered
+    CHECK(full == 8);                     // HCI Reset was answered
     CHECK(has("the controller answered through the coprocessor"));
 
     if (failures) {
