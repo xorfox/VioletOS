@@ -332,6 +332,52 @@ el3_write_reg:
     str     xzr, [x10]
 9:  ret
 
+// u64 tokay_smc(u64 func, u64 a0, u64 a1, u64 a2): one secure monitor call,
+// guarded: an SMC that is undefined at this level traps and returns 0xffff0000
+// instead of resetting the handset, so a probe can report that it is not there.
+    .globl tokay_smc
+tokay_smc:
+    adr     x9, 9f
+    adrp    x10, probe_resume
+    add     x10, x10, :lo12:probe_resume
+    str     x9, [x10]
+    smc     #0
+    adrp    x10, probe_resume
+    add     x10, x10, :lo12:probe_resume
+    str     xzr, [x10]
+    ret
+9:  ldr     x0, =0xffff0000
+    ret
+
+// void tokay_smc8(u64 func, u64 a0, u64 a1, u64 a2, u64 out[4]): one secure
+// monitor call whose four result registers are stored, for the calls that
+// answer in more than one. Guarded like tokay_smc; the out pointer is kept on
+// the stack because the monitor may not preserve x4.
+    .globl tokay_smc8
+tokay_smc8:
+    stp     x4, x30, [sp, #-16]!
+    adr     x9, 9f
+    adrp    x10, probe_resume
+    add     x10, x10, :lo12:probe_resume
+    str     x9, [x10]
+    smc     #0
+    ldp     x4, x30, [sp], #16
+    stp     x0, x1, [x4]
+    stp     x2, x3, [x4, #16]
+    adrp    x10, probe_resume
+    add     x10, x10, :lo12:probe_resume
+    str     xzr, [x10]
+    ret
+9:  ldp     x4, x30, [sp], #16
+    ldr     x0, =0xffff0000
+    mov     x1, xzr
+    mov     x2, xzr
+    mov     x3, xzr
+    stp     x0, x1, [x4]
+    stp     x2, x3, [x4, #16]
+    ret
+    .ltorg
+
 // PSCI SYSTEM_RESET through the secure monitor. Returns only if it failed,
 // including when the SMC itself is undefined at this level (the probe guard
 // catches that, so a failed reset cannot fault in a loop).

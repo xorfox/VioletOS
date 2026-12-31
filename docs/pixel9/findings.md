@@ -786,6 +786,21 @@ does reach the Mac and a zero is a real zero.
   start the coprocessor this way: it sends the state command over the GSA's
   **Trusty IPC channel** (`com.android.trusty.gsa.hwmgr.aoc`,
   `HWMGR_CMD_STATE_CMD`), which is a different transport from the mailbox.
+- **The secure monitor answers Trusty's calls, and the way into Trusty's IPC is
+  the Firmware Framework.** `SMC_FC_API_VERSION` returns 5, so this Trusty
+  speaks the current API; the older way of sharing memory - an object id
+  carrying the physical address and its attributes - is refused with
+  `SM_ERR_INVALID_PARAMETERS`. The framework itself answers: version 1.x, the
+  memory-share feature present, the endpoint ids, and the RX/TX buffers mapped.
+  Only `SMC_FC_FFA_MEM_SHARE` refuses, with `FFA_ERROR_INVALID_PARAMETERS`: the
+  endpoint id the id call returns reads zero for this image, and sender ids
+  one to fifteen are refused as well, with cached and with uncached attributes,
+  and for a page Trusty has certainly mapped already. The image runs at EL1, so
+  a hypervisor may be assigning the endpoint ids.
+- **The coprocessor's stage-2 protection unit is not what keeps it silent.** Its
+  control register reads zero - disabled - and clearing the per-VID protection
+  (the register the driver's own headers name) before the load and again after
+  the start leaves the coprocessor as silent as before.
 - **The release-reset command does move the GSA's state to running, and the
   coprocessor still writes nothing.** `GSA_AOC_RELEASE_RESET` (5) after the load
   makes the GSA report state 2 - running - where the start command alone left it

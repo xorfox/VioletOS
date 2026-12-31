@@ -88,6 +88,160 @@ static void aoc_delay_us(uint64_t us) {
     for (unsigned i = 0; i < 20000; i++) __asm__ volatile("nop");
 }
 
+// ---- the secure monitor and Trusty -----------------------------------------
+// google-modules/trusty: the calls are standard calls and fast calls on entity
+// 60 (the secure monitor) and entity 50 (the trusted OS). The coprocessor's
+// management commands reach the GSA over Trusty's IPC, so this is the transport
+// the stock driver uses to start it.
+uint64_t tokay_smc(uint64_t func, uint64_t a0, uint64_t a1, uint64_t a2);
+#define SMC_FC_API_VERSION   0xbc00000bul   // SMC_FASTCALL_NR(SMC_ENTITY_SECURE_MONITOR, 11)
+#define SMC_SC_RESTART_LAST  0x3c000000ul   // SMC_STDCALL_NR(SMC_ENTITY_SECURE_MONITOR, 0)
+#define SMC_SC_RESTART_FIQ   0x3c000002ul   // SMC_STDCALL_NR(SMC_ENTITY_SECURE_MONITOR, 2)
+#define SMC_SC_VIRTIO_GET_DESCR 0x32000014ul // SMC_STDCALL_NR(SMC_ENTITY_TRUSTED_OS, 20)
+#define SMC_SC_VIRTIO_START  0x32000015ul   // SMC_STDCALL_NR(SMC_ENTITY_TRUSTED_OS, 21)
+#define SMC_SC_VDEV_RESET    0x32000017ul   // SMC_STDCALL_NR(SMC_ENTITY_TRUSTED_OS, 23)
+#define SMC_SC_VDEV_KICK_VQ  0x32000018ul   // SMC_STDCALL_NR(SMC_ENTITY_TRUSTED_OS, 24)
+#define SMC_NC_VDEV_KICK_VQ  0x32000019ul   // SMC_STDCALL_NR(SMC_ENTITY_TRUSTED_OS, 25)
+// The Firmware Framework calls Trusty answers with: the version, the feature
+// set, the endpoint ids, the RX/TX buffers and the memory transactions
+// themselves. Sharing memory the old way - an object id carrying the physical
+// address - is refused at version 5, so this is the way in.
+void tokay_smc8(uint64_t func, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t out[4]);
+#define SMC_FC_FFA_SUCCESS     0x84000061ul
+#define SMC_FC_FFA_VERSION     0x84000063ul
+#define SMC_FC_FFA_FEATURES    0x84000064ul
+#define SMC_FC_FFA_RXTX_MAP    0xc4000066ul   // the 64-bit form the driver uses
+#define SMC_FC_FFA_ID_GET      0x84000069ul
+#define SMC_FC_FFA_MEM_SHARE   0x84000073ul
+#define SMC_FC_FFA_MEM_RECLAIM 0x84000077ul
+#define FFA_CURRENT_VERSION    0x00010000ul
+#define FFA_MEM_ATTR_NORMAL_UNCACHED 0x24u
+#define FFA_MEM_ATTR_INNER_SHAREABLE 0x03u
+#define FFA_MEM_PERM_RW        0x02u
+#define FFA_REMOTE_ID          0x8000u
+
+#define SM_ERR_INTERRUPTED    (-3)
+#define SM_ERR_BUSY           (-5)
+#define SM_ERR_FIQ_INTERRUPTED (-12)
+#define SM_ERR_CPU_IDLE       (-13)
+#define SMC_FC_GET_NEXT_IRQ  0xbc000003ul   // SMC_FASTCALL_NR(SMC_ENTITY_SECURE_MONITOR, 3)
+#define TRUSTY_API_VERSION_CURRENT 5u
+#define SMC_TRAPPED 0xffff0000ul
+
+// One standard call, restarted the way the driver restarts it: an interrupted
+// call is continued with SMC_SC_RESTART_LAST, a busy one is repeated, and a
+// call cut short by a fast interrupt is re-entered first.
+__attribute__((unused)) static uint64_t trusty_std_call(uint64_t func, uint64_t a0, uint64_t a1, uint64_t a2) {
+    int busy = 5, restart = 0;
+    uint64_t ret = 0;
+    for (int guard = 0; guard < 64; guard++) {
+        ret = restart ? tokay_smc(SMC_SC_RESTART_LAST, 0, 0, 0)
+                      : tokay_smc(func, a0, a1, a2);
+        if (ret == SMC_TRAPPED) return ret;
+        int64_t code = (int64_t)ret;
+        if (code == SM_ERR_FIQ_INTERRUPTED) { tokay_smc(SMC_SC_RESTART_FIQ, 0, 0, 0); continue; }
+        if (code == SM_ERR_BUSY && busy > 0) { busy--; continue; }
+        if (code == SM_ERR_INTERRUPTED || code == SM_ERR_CPU_IDLE) { restart = 1; continue; }
+        return ret;
+    }
+    return ret;
+}
+
+// The object id the driver hands to Trusty when the negotiated version is below
+// the memory-object one: the physical address, the page attributes in the low
+// bits, and the memory attribute byte from the MAIR in the top byte. Non-
+// cacheable normal memory, because this loader runs with the MMU off and sees
+// no cache of its own.
+// The framework's own buffers and the page the device descriptor is loaded
+// into. The loader runs with an identity mapping, so these addresses are the
+// physical ones; they are page aligned because the framework requires it.
+static uint8_t ffa_tx[4096] __attribute__((aligned(4096)));
+static uint8_t ffa_rx[4096] __attribute__((aligned(4096)));
+static uint8_t trusty_descr[4096] __attribute__((aligned(4096)));
+static uint16_t ffa_local_id;
+
+// The framework's setup, in the order the driver does it. Returns 4 when the
+// memory transactions can begin, and the step that failed otherwise.
+__attribute__((unused)) static int trusty_ffa_setup(void) {
+    uint64_t out[4];
+    tokay_smc8(SMC_FC_FFA_VERSION, FFA_CURRENT_VERSION, 0, 0, out);
+    out_str("ffa: the version call returned "); out_hex(out[0]); out_char('\n');
+    if ((out[0] >> 16) != 1) return 0;
+    tokay_smc8(SMC_FC_FFA_FEATURES, SMC_FC_FFA_MEM_SHARE, 0, 0, out);
+    out_str("ffa: the features call returned "); out_hex(out[0]); out_char('\n');
+    if (out[0] != SMC_FC_FFA_SUCCESS) return 1;
+    tokay_smc8(SMC_FC_FFA_ID_GET, 0, 0, 0, out);
+    out_str("ffa: the id call returned "); out_hex(out[0]);
+    out_str(" local "); out_hex(out[2]); out_char('\n');
+    if (out[0] != SMC_FC_FFA_SUCCESS) return 2;
+    ffa_local_id = (uint16_t)out[2];
+    tokay_smc8(SMC_FC_FFA_RXTX_MAP, (uint64_t)(uintptr_t)ffa_tx,
+               (uint64_t)(uintptr_t)ffa_rx, 1, out);
+    out_str("ffa: the RX/TX map returned "); out_hex(out[0]); out_char('\n');
+    if (out[0] != SMC_FC_FFA_SUCCESS) return 3;
+    return 4;
+}
+
+// Share pages with Trusty and return the object handle, or 0. The memory
+// transaction descriptor goes in the TX buffer the map registered: a
+// transaction header, one endpoint descriptor, and the composite region.
+__attribute__((unused)) static uint64_t trusty_share_pages(uint64_t phys, uint32_t pages,
+                                                           uint8_t attr, uint16_t sender) {
+    uint8_t *tx = ffa_tx;
+    *(uint16_t *)(tx + 0) = sender;                                         // sender id
+    tx[2] = attr | FFA_MEM_ATTR_INNER_SHAREABLE;                            // attributes
+    tx[3] = 0;
+    *(uint32_t *)(tx + 4) = 0;                                             // flags
+    *(uint64_t *)(tx + 8) = 0;                                             // handle
+    *(uint64_t *)(tx + 16) = 0;                                            // tag
+    *(uint32_t *)(tx + 24) = 0;
+    *(uint32_t *)(tx + 28) = 1;                                            // endpoint count
+    *(uint16_t *)(tx + 32) = FFA_REMOTE_ID;                                // borrower
+    tx[34] = FFA_MEM_PERM_RW;
+    tx[35] = 0;
+    *(uint32_t *)(tx + 36) = 48;                                           // composite offset
+    *(uint64_t *)(tx + 40) = 0;
+    *(uint32_t *)(tx + 48) = pages;                                        // total page count
+    *(uint32_t *)(tx + 52) = 1;                                            // range count
+    *(uint64_t *)(tx + 56) = 0;
+    *(uint64_t *)(tx + 64) = phys;                                         // the range itself
+    *(uint32_t *)(tx + 72) = pages;
+    *(uint32_t *)(tx + 76) = 0;
+    cache_flush((uint64_t)(uintptr_t)tx, 4096);
+    uint64_t out[4];
+    tokay_smc8(SMC_FC_FFA_MEM_SHARE, 80, 80, 0, out);
+    out_str("ffa: the share returned "); out_hex(out[0]);
+    out_str(" r1 "); out_hex(out[1]); out_str(" r2 "); out_hex(out[2]);
+    out_str(" r3 "); out_hex(out[3]); out_char('\n');
+    if (out[0] != SMC_FC_FFA_SUCCESS) return 0;
+    return out[2] | (out[3] << 32);
+}
+
+// What the share call answered, as one value:
+//   0  success
+//   1  the framework wants another fragment
+//   2  an error: not supported
+//   3  an error: invalid parameters
+//   4  an error: no memory
+//   5  an error: denied
+//   6  an error: something else
+//   7  neither success, an error nor a fragment request
+__attribute__((unused)) static int trusty_share_code(uint64_t r0, uint64_t r2) {
+    if (r0 == SMC_FC_FFA_SUCCESS) return 0;
+    if (r0 == 0x8400007aul) return 1;
+    if (r0 != 0x84000060ul) return 7;
+    int64_t code = (int64_t)(int32_t)r2;
+    if (code == -1) return 2;
+    if (code == -2) return 3;
+    if (code == -3) return 4;
+    if (code == -6) return 5;
+    return 6;
+}
+
+__attribute__((unused)) static uint64_t trusty_compat_id(uint64_t phys) {
+    return (phys | 0x707ul) | (0x44ul << 48);
+}
+
 static int rd32(uint64_t addr, uint32_t *out) { return probe_read32(addr, out); }
 static int wr32(uint64_t addr, uint32_t value) { return probe_write32(addr, value); }
 
@@ -1579,6 +1733,261 @@ int tokay_aoc_efw(void) {
     // Built without --aoc-fw: there is no image to load.
     return 0;
 #endif
+#endif
+#if TOKAY_AOC_EFW_STAGE == 132
+    {
+        // Whether Trusty will load a virtio device descriptor into memory this
+        // image shares with it the old way - the object id carrying the
+        // physical address and its attributes - or whether the Firmware
+        // Framework is required.
+        //   0  the API version call failed
+        //   1  the descriptor call trapped
+        //   2  the monitor does not know the call
+        //   3  the call returned a negative error
+        //   4  the call returned zero
+        //   5  the call returned a size: Trusty wrote a descriptor table
+        uint64_t version = tokay_smc(SMC_FC_API_VERSION, 4, 0, 0);
+        out_str("trusty: the version for a request of 4 is "); out_hex(version); out_char('\n');
+        if (version == SMC_TRAPPED || (int64_t)version < 0) return 0;
+        static uint8_t descr[4096] __attribute__((aligned(4096)));
+        uint64_t id = trusty_compat_id((uint64_t)(uintptr_t)descr);
+        uint64_t ret = trusty_std_call(SMC_SC_VIRTIO_GET_DESCR, (uint32_t)id, id >> 32, 4096);
+        out_str("trusty: the descriptor call returned "); out_hex(ret); out_char('\n');
+        if (ret == SMC_TRAPPED) return 1;
+        if (ret == 0xfffffffful) return 2;
+        if ((int64_t)ret < 0) return 3;
+        if (ret == 0) return 4;
+        return 5;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 133 || TOKAY_AOC_EFW_STAGE == 134
+    {
+        // The error the descriptor call returned, as a number: stage 132 said it
+        // is negative, and which error says whether the object id is refused
+        // (the Firmware Framework is then required) or something else is wrong.
+        // Stage 133 uses the non-cacheable attributes, stage 134 the cacheable
+        // ones the kernel's own page attributes carry.
+        //   0    no error
+        //   1-15 the error's magnitude, capped
+        uint64_t version = tokay_smc(SMC_FC_API_VERSION, 4, 0, 0);
+        if (version == SMC_TRAPPED || (int64_t)version < 0) return 0;
+        static uint8_t descr[4096] __attribute__((aligned(4096)));
+        uint64_t phys = (uint64_t)(uintptr_t)descr;
+#if TOKAY_AOC_EFW_STAGE == 133
+        uint64_t id = (phys | 0x707ul) | (0x44ul << 48);
+#else
+        uint64_t id = (phys | 0x703ul) | (0xfful << 48);
+#endif
+        uint64_t ret = trusty_std_call(SMC_SC_VIRTIO_GET_DESCR, (uint32_t)id, id >> 32, 4096);
+        out_str("trusty: the descriptor call returned "); out_hex(ret); out_char('\n');
+        if ((int64_t)ret >= 0) return 0;
+        int64_t code = -(int64_t)ret;
+        return (int)(code > 15 ? 15 : code);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 135
+    {
+        // The whole way to a virtio device descriptor: the framework's setup,
+        // one page shared with Trusty, and the call that fills it.
+        //   0  the framework's version is not 1.x
+        //   1  it does not implement memory sharing
+        //   2  the endpoint ids were refused
+        //   3  the RX/TX buffers were refused
+        //   4  the page was not shared
+        //   5  the descriptor call failed
+        //   6  Trusty wrote a descriptor table
+        int ready = trusty_ffa_setup();
+        if (ready != 4) return ready;
+        uint64_t handle = trusty_share_pages((uint64_t)(uintptr_t)trusty_descr, 1,
+                                             FFA_MEM_ATTR_NORMAL_UNCACHED, ffa_local_id);
+        if (!handle) return 4;
+        uint64_t ret = trusty_std_call(SMC_SC_VIRTIO_GET_DESCR, (uint32_t)handle, handle >> 32, 4096);
+        out_str("trusty: the descriptor call returned "); out_hex(ret); out_char('\n');
+        if (ret == SMC_TRAPPED || (int64_t)ret < 0 || ret == 0) return 5;
+        return 6;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 136 || TOKAY_AOC_EFW_STAGE == 137
+    {
+        // What the memory share itself answered: stage 135 said it is not
+        // success, and which answer says why. Stage 136 asks with uncached
+        // memory attributes, stage 137 with the cacheable ones the kernel's
+        // own pages carry. The codes are trusty_share_code()'s.
+        int ready = trusty_ffa_setup();
+        if (ready != 4) return ready;
+        uint8_t attr = (TOKAY_AOC_EFW_STAGE == 136) ? FFA_MEM_ATTR_NORMAL_UNCACHED
+                                                    : 0x2cu;   // cached write-back
+        uint64_t out[4];
+        trusty_share_pages((uint64_t)(uintptr_t)trusty_descr, 1, attr, ffa_local_id);
+        // the helper printed the registers; read them again from the call it made
+        tokay_smc8(SMC_FC_FFA_MEM_SHARE, 80, 80, 0, out);
+        out_str("ffa: a second share returned "); out_hex(out[0]);
+        out_str(" r2 "); out_hex(out[2]); out_char('\n');
+        return trusty_share_code(out[0], out[2]);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 138
+    {
+        // The two facts the share call's "invalid parameters" could be about:
+        // the sender's endpoint id, and where the page being shared sits.
+        //   0  the endpoint id is zero
+        //   1  the id is set and the page is below four gigabytes
+        //   2  the id is set and the page is above four gigabytes
+        int ready = trusty_ffa_setup();
+        if (ready != 4) return ready;
+        uint64_t phys = (uint64_t)(uintptr_t)trusty_descr;
+        out_str("ffa: the sender id is "); out_hex(ffa_local_id);
+        out_str(" and the page is at "); out_hex(phys); out_char('\n');
+        if (!ffa_local_id) return 0;
+        return (phys >> 32) ? 2 : 1;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 139
+    {
+        // The same share, with the page that the framework's own RX buffer is
+        // in: Trusty certainly maps that one, so if the share still fails the
+        // descriptor is at fault and not the address.
+        //   0-7  trusty_share_code()'s codes
+        int ready = trusty_ffa_setup();
+        if (ready != 4) return ready;
+        uint64_t out[4];
+        trusty_share_pages((uint64_t)(uintptr_t)ffa_rx, 1, 0x2cu, ffa_local_id);
+        tokay_smc8(SMC_FC_FFA_MEM_SHARE, 80, 80, 0, out);
+        out_str("ffa: sharing the RX buffer returned "); out_hex(out[0]);
+        out_str(" r2 "); out_hex(out[2]); out_char('\n');
+        return trusty_share_code(out[0], out[2]);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 140
+    {
+        // The sender id the framework will accept: the id call answers zero for
+        // this image, and a share with a zero sender is refused. The kernel
+        // takes the id from the same call, so whatever it is, it is a small
+        // number - this tries the first fifteen and reports the one that works.
+        //   0    none of them worked
+        //   1-15 the sender id the share accepted
+        int ready = trusty_ffa_setup();
+        if (ready != 4) return ready;
+        uint64_t phys = (uint64_t)(uintptr_t)trusty_descr;
+        for (unsigned id = 1; id <= 15; id++) {
+            uint64_t handle = trusty_share_pages(phys, 1, 0x2cu, (uint16_t)id);
+            if (handle) {
+                out_str("ffa: the share accepted sender "); out_dec(id);
+                out_str(" and gave handle "); out_hex(handle); out_char('\n');
+                return (int)id;
+            }
+        }
+        out_str("ffa: no sender id from one to fifteen was accepted\n");
+        return 0;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 141
+    {
+        // The load and the release, with the coprocessor's own stage-2
+        // protection unit opened: the device tree marks it deny-all, and the
+        // driver's headers name a register that clears the per-VID protection
+        // for every VID. A coprocessor that is running and writes nothing is
+        // what a protection unit that denies everything looks like.
+        //   0  the load failed, as in stage 110
+        //   1  no control block where the image put it
+        //   2  a control block, but no CHRE host service
+        //   3  the CHRE host service is there
+        //   4  and one of the three Bluetooth offload services
+        //   5  and two of them
+        //   6  and all three
+        wr32(AOC_S2MPU_BASE + 0x54u, 0xffu);
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded < 7) return 0;
+        uint32_t rsp[8] = {0}, argc = 0, err = 0, release = GSA_AOC_RELEASE_RESET;
+        int rc = gsa_mbox_cmd(GSA_CMD_AOC_CMD, &release, 1, rsp, &argc, &err, 10);
+        out_str("gsa: the release returned "); out_dec(rc);
+        out_str(", state "); out_dec(rsp[0]); out_char('\n');
+        wr32(AOC_S2MPU_BASE + 0x54u, 0xffu);
+        uint64_t state[10];
+        read_cpu_state(state);
+        uint64_t hz = state[3] ? state[3] : 24576000ul;
+        uint64_t until = read_counter() + 3 * hz;
+        while (read_counter() < until) { }
+        uint32_t magic = 0;
+        aoc_ctrl = AOC_DRAM_BASE + aoc_ipc_offset;
+        if (rd32(aoc_ctrl, &magic) || magic != AOC_MAGIC) {
+            out_str("aoc: no control block after the start\n");
+            return 1;
+        }
+        unsigned bits = 0;
+        if (aoc_find_service("com.google.chre")) bits |= 1u;
+        if (aoc_find_service("chre_bt_offload_ctl")) bits |= 2u;
+        if (aoc_find_service("chre_bt_offload_data_tx")) bits |= 4u;
+        if (aoc_find_service("chre_bt_offload_data_rx")) bits |= 8u;
+        out_str("aoc: the services after the start are "); out_dec(bits); out_char('\n');
+        if (!(bits & 1u)) return 2;
+        unsigned offload = (bits >> 1) & 7u;
+        return (int)(3 + (offload > 3 ? 3 : offload));
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 142
+    {
+        // Which exception level this image runs at, and what the coprocessor's
+        // stage-2 protection unit says: a hypervisor owns that unit and the
+        // framework's endpoint ids, and this says whether there is one.
+        //   0  EL1, and the unit's control register is zero
+        //   1  EL1, and it is not zero
+        //   2  EL2, and it is zero
+        //   3  EL2, and it is not zero
+        //   8  the unit does not read
+        uint64_t state[10];
+        read_cpu_state(state);
+        uint32_t ctrl0 = 0, clear = 0;
+        int reads = !rd32(AOC_S2MPU_BASE + 0x0u, &ctrl0);
+        out_str("aoc: this image runs at EL"); out_dec((state[0] >> 2) & 3u);
+        out_str(" and the protection unit's control is "); out_hex(ctrl0);
+        out_char('\n');
+        if (!reads) return 8;
+        wr32(AOC_S2MPU_BASE + 0x54u, 0xffu);
+        if (rd32(AOC_S2MPU_BASE + 0x54u, &clear)) return 8;
+        out_str("aoc: the per-VID clear register reads "); out_hex(clear); out_char('\n');
+        int el2 = (((state[0] >> 2) & 3u) == 2);
+        return (el2 ? 2 : 0) + (ctrl0 ? 1 : 0);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 131
+    {
+        // The same call asking for version 4 instead: with a version below
+        // TRUSTY_API_VERSION_MEM_OBJ the driver shares memory with Trusty by
+        // encoding the physical address and its attributes in the object id,
+        // and no Firmware Framework calls are needed.
+        //   0-5  the version Trusty supports
+        //   6    the call trapped at this exception level
+        //   7    the monitor does not know the call
+        //   8    a negative error
+        //   9    something else
+        uint64_t ret = tokay_smc(SMC_FC_API_VERSION, 4, 0, 0);
+        out_str("trusty: asking for version 4 returned "); out_hex(ret); out_char('\n');
+        if (ret == SMC_TRAPPED) return 6;
+        if (ret == 0xfffffffful) return 7;
+        if ((int64_t)ret < 0) return 8;
+        if (ret > 5) return 9;
+        return (int)ret;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 130
+    {
+        // Whether the secure monitor answers Trusty's calls at all: the API
+        // version call takes the largest version the caller supports and
+        // returns the one Trusty supports.
+        //   0-5  the version Trusty supports
+        //   6    the call trapped at this exception level
+        //   7    the monitor does not know the call
+        //   8    a negative error
+        //   9    something else
+        uint64_t ret = tokay_smc(SMC_FC_API_VERSION, TRUSTY_API_VERSION_CURRENT, 0, 0);
+        out_str("trusty: the API version call returned "); out_hex(ret); out_char('\n');
+        if (ret == SMC_TRAPPED) return 6;
+        if (ret == 0xfffffffful) return 7;
+        if ((int64_t)ret < 0) return 8;
+        if (ret > 5) return 9;
+        return (int)ret;
+    }
 #endif
 #if TOKAY_AOC_EFW_STAGE == 9
     // The control: the same call path, returning a known value and touching
