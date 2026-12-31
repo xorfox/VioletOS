@@ -747,6 +747,12 @@ does reach the Mac and a zero is a real zero.
   this coprocessor 8 is the large request, not the AOSP schema's 6. The slots
   the loader derives from that message still read uniformly, so the table it
   derives is not the message's own vtable.
+- **The derived request table is not where the message's vtable is.** Scanning
+  back from the table the loader derives (`container + 8 + union offset`) for a
+  vtable of eighteen bytes whose seven slots rise and stay inside the table
+  finds none within sixty-four bytes, so the union offset is not at `+8` or the
+  container's layout differs from the AOSP one. The container's own words have
+  to be dumped before the payload can be located.
 - **A load-request table has not been isolated yet.** Scanning for a container
   whose message table has eight or more slots, with the table close to the
   container and its slots rising and inside the table, still yields slots that

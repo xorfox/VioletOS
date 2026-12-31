@@ -1165,6 +1165,44 @@ int tokay_aoc_efw(void) {
         return (int)(((head & 0xffffu) - 4) / 2 > 10 ? 10 : ((head & 0xffffu) - 4) / 2);
     }
 #endif
+#if TOKAY_AOC_EFW_STAGE == 74
+    {
+        // Where the wide message's vtable really is: the loader's derivation
+        // (the table's own soffset) is not it. Scan back from the table for a
+        // vtable header of eighteen bytes whose slots rise and stay inside the
+        // table, and report how far back it sits, in words.
+        uint32_t type = 0;
+        uint64_t table = chre_ring_container(&type, 1);
+        if (!table) return 0;
+        uint32_t delta = 0;
+        if (rd32(table + 8, &delta) || delta < 8 || delta > 512) return 0;
+        uint64_t request = table + 8 + delta;
+        for (unsigned back = 1; back <= 16; back++) {
+            uint64_t vtable = request - 4 * back;
+            uint32_t head = 0;
+            if (rd32(vtable, &head)) continue;
+            uint32_t vtable_size = head & 0xffffu, table_size = (head >> 16) & 0xffffu;
+            if (vtable_size != 18 || table_size < 8 || table_size > 96) continue;
+            uint32_t previous = 0;
+            int sane = 1;
+            for (unsigned i = 0; i < 7 && sane; i++) {
+                uint32_t word = 0;
+                if (rd32(vtable + 4 + (i / 2) * 4, &word)) { sane = 0; break; }
+                uint32_t slot = (i & 1) ? (word >> 16) : (word & 0xffffu);
+                if (slot >= table_size) sane = 0;
+                else if (slot && slot < previous) sane = 0;
+                else if (slot) previous = slot;
+            }
+            if (sane) {
+                out_str("aoc: the wide message's vtable is "); out_dec(back);
+                out_str(" words back\n");
+                return (int)back;
+            }
+        }
+        out_str("aoc: no vtable of seven slots behind the table\n");
+        return 0;
+    }
+#endif
 #if TOKAY_AOC_EFW_STAGE == 11
     return chre_load_nanoapp(0x476f6f676c001013ull, 0x0007000eu, 0x00070d01u, 1u);
 #endif
