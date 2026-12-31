@@ -1203,6 +1203,23 @@ int tokay_aoc_efw(void) {
         return 0;
     }
 #endif
+#if TOKAY_AOC_EFW_STAGE >= 80 && TOKAY_AOC_EFW_STAGE <= 83
+    {
+        // The wide message's container, word by word: its soffset, the union
+        // type byte, the union offset and the host address. Everything the
+        // loader derives from them has been wrong, so they are read directly.
+        uint32_t type = 0;
+        uint64_t table = chre_ring_container(&type, 1);
+        if (!table) return 0;
+        unsigned index = TOKAY_AOC_EFW_STAGE - 80;
+        uint32_t word = 0;
+        if (rd32(table + 4 * index, &word)) return 0;
+        out_str("aoc: the container's word "); out_dec(index);
+        out_str(" is "); out_hex(word); out_char('\n');
+        if (index == 1) return (int)(word & 0xfu);            // the union type
+        return (int)(word / 4 > 15 ? 15 : word / 4);          // an offset or a small value
+    }
+#endif
 #if TOKAY_AOC_EFW_STAGE == 11
     return chre_load_nanoapp(0x476f6f676c001013ull, 0x0007000eu, 0x00070d01u, 1u);
 #endif

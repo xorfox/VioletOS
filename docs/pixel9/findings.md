@@ -747,6 +747,15 @@ does reach the Mac and a zero is a real zero.
   this coprocessor 8 is the large request, not the AOSP schema's 6. The slots
   the loader derives from that message still read uniformly, so the table it
   derives is not the message's own vtable.
+- **The container's own words were read, and they disagree with the finder.**
+  Dumping the wide message's container word by word gives 8 for all four - a
+  soffset of 32, a union type of 8, a union offset of 32 and a host-address word
+  of 32 - while the finder that returned that container requires its soffset to
+  be 12. Either the two read different addresses or the length of the trial is
+  no longer a faithful channel for values this small: a report that walks a
+  128 KB ring takes long enough that a few seconds of slack swamp a one-unit
+  difference. The report's own running time has to be made deterministic before
+  single words can be trusted.
 - **The derived request table is not where the message's vtable is.** Scanning
   back from the table the loader derives (`container + 8 + union offset`) for a
   vtable of eighteen bytes whose seven slots rise and stay inside the table
