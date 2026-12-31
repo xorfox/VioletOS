@@ -830,6 +830,15 @@ does reach the Mac and a zero is a real zero.
   unit at `0x190c0000` reads zero in its control register, as it did before the
   start. The kernel's IOMMU driver is what writes the domain's page-table base
   into `+0x8404` and sets the enable bit; nothing here has done that.
+- **The HAL's second preparation message is built out of the reply to the
+  first.** Its builder `0x229e00` takes the reply's buffer and its length: it
+  validates the reply's FlatBuffer - the root offset, the table's offset back to
+  its vtable, the vtable's size and its first field - and then writes six fields
+  into a new buffer and the union type 8. So the request echoes the reply, and
+  the loader can do the same: it now reads the reply and sends it back with the
+  union type changed. The coprocessor answers the state query only once its
+  hardware interface is enabled and its power is set, so the query has to come
+  after the bring-up and not before it.
 - **The stock HAL's transport preparation sends two FlatBuffers, and the second
   one is what the loader lacked.** `PrepareTransportInternal` sends a QueryState
   (union type 7, the reply expected) and then, once it has read the reply, a
