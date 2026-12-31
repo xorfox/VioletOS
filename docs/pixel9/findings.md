@@ -830,6 +830,16 @@ does reach the Mac and a zero is a real zero.
   unit at `0x190c0000` reads zero in its control register, as it did before the
   start. The kernel's IOMMU driver is what writes the domain's page-table base
   into `+0x8404` and sets the enable bit; nothing here has done that.
+- **The vendor HAL's own source names the transport, and it is not public.** The
+  binary's strings point at
+  `vendor/google/connectivity/bluetooth/bluetooth_hal/pixel/phone/transport/efw/`
+  (`hw_control.cc`, `efw_ap_transport_helper.cc`) and show what it logs when the
+  exchange finishes: "AOC<->AP transport ready. ApTxHdrV1.%hhu: %zu bytes,
+  AocTxHdrV1.%hhu: %u bytes, TX ring: %u bytes". A second client of the same
+  protocol exists in `libusf.so`, which the sensors HAL uses over `/dev/aoc`.
+  Answering the pause with this side's transmit-header size and the two versions
+  in the places the coprocessor's own message puts them does not bring the synced
+  message either.
 - **What follows the pause is not reproducible.** One trial saw a type 2 and a
   type 3 after this side answered the pause with a type 2 of its own; four
   later trials, including the same loop run again and a version written out in
