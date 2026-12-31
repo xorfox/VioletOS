@@ -808,6 +808,27 @@ does reach the Mac and a zero is a real zero.
   acknowledge-and-driver is what a device writes when it refuses the negotiated
   features, but accepting every feature Trusty offers, or clearing the
   event-index one, changes nothing.
+- **The coprocessor now starts, over Trusty's channel, the way the stock driver
+  starts it.** The sequence that works is the one a bare-metal client that has
+  brought this link up on a phone uses (Scion-Project/scion-kernel,
+  `drivers/soc/trusty`, MIT): the framework is asked for version 1.1 and the
+  memory transaction is laid out for the version that answers; the negotiated
+  features are **none**; the status is written **once** as acknowledge, driver
+  and driver-ok, **after** a device reset and **after** the queues and the
+  buffers are bound; the receive buffers are offered with the device's own
+  longest message; the transmit buffers are shared read-only; and the kick is a
+  **nop call whose first argument is the kick function**, with the ring's notify
+  id from the descriptor as the third. With that, Trusty's message device comes
+  online, the channel to `com.android.trusty.gsa.hwmgr.aoc` connects, the signed
+  image loads through the GSA's mailbox, and `GSA_AOC_START` over the channel is
+  answered with state 2 - the coprocessor is running.
+- **Running, the coprocessor still writes no control block.** With the start
+  done properly, six seconds of watching for the control block at the image's
+  own offset finds nothing, and the service table never appears. What the stock
+  driver does that this loader does not is the coprocessor's memory path: its
+  IOMMU at `0x19090000` is attached by the kernel's IOMMU driver, and its
+  stage-2 protection unit at `0x190c0000` is opened by code this loader has not
+  found.
 - **This image's exception level was misread, and the mapping experiment wedged
   the handset.** `read_cpu_state` already shifts `CurrentEL` into the level, so
   the earlier reading of "EL1" was not a measurement at all. Turning the MMU on

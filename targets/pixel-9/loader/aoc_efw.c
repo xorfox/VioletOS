@@ -330,6 +330,321 @@ __attribute__((unused)) static void mmu_identity_off(void) {
     mmu_enabled = 0;
 }
 
+// ---- Trusty's message device, as a client that has brought one up does it ---
+// Scion-Project/scion-kernel, drivers/soc/trusty (MIT), which brought this link
+// up on a Pixel 10 Pro, and Trusty's own headers. What differs from what this
+// loader did before: the negotiated features are none, the status is written
+// once as acknowledge-driver-ok after a reset and after the queues and buffers
+// are bound, the receive buffers are offered with the device's own longest
+// message, the transmit buffers are shared read-only, and the kick is a nop
+// call whose first argument is the kick function.
+// the names the older ladder in this file also uses, spelled the same way
+#define TIPC_CTRL_ADDR 53u
+#define TIPC_CTRL_MSGTYPE_GO_ONLINE 1u
+#define TIPC_CTRL_MSGTYPE_CONN_REQ  3u
+#define TIPC_CTRL_MSGTYPE_CONN_RSP  4u
+#define TIPC_LOCAL_ADDR 1024u
+#define RSC_VDEV 3u
+#define VIRTIO_ID_TRUSTY_IPC 13u
+
+#define TRUSTY_NC_VDEV_KICK_VQ 0x32000019ul
+#define TRUSTY_SC_VIRTIO_DESCR  0x32000014ul
+#define TRUSTY_VDEV_NOTIFY      4u
+#define TRUSTY_VDEV_GFEATURES   12u
+#define TRUSTY_VDEV_CONFIG_LEN  16u
+#define TRUSTY_VDEV_STATUS      20u
+#define TRUSTY_VDEV_QUEUES      21u
+#define TRUSTY_VDEV_QUEUE0      24u
+#define TRUSTY_VDEV_QUEUE       20u
+#define TRUSTY_VDEV_SIZE        (TRUSTY_VDEV_QUEUE0 + 2u * TRUSTY_VDEV_QUEUE)
+#define TRUSTY_VDEV_OK          7u      /* ACKNOWLEDGE | DRIVER | DRIVER_OK */
+#define TRUSTY_FFA_V1_1         0x10001ul
+#define TRUSTY_FFA_HDR_1_0      32u
+#define TRUSTY_FFA_HDR_1_1      48u
+#define TRUSTY_FFA_RECEIVER     16u
+#define TRUSTY_FFA_COMPOSITE    16u
+#define TRUSTY_FFA_RANGE        16u
+#define TRUSTY_FFA_RO           1u
+#define TRUSTY_MSG_MIN          512u
+
+static uint32_t trusty_ffa_version;
+static uint8_t trusty_tx_page[4096] __attribute__((aligned(4096)));
+static uint8_t trusty_rx_page[4096] __attribute__((aligned(4096)));
+static uint8_t trusty_descr2[4096] __attribute__((aligned(4096)));
+static uint8_t trusty_vq_mem[2][16384] __attribute__((aligned(4096)));
+static uint8_t trusty_rx_bufs[8][4096] __attribute__((aligned(4096)));
+static uint8_t trusty_tx_bufs[2][4096] __attribute__((aligned(4096)));
+static uint64_t trusty_rx_h[8], trusty_tx_h[2], trusty_descr_h, trusty_vq_h[2];
+static uint8_t *trusty_vdev;
+static uint32_t trusty_vdev_notify, trusty_msg_max;
+static struct { uint8_t *base; uint32_t num, align, notify, used_off; uint16_t avail_idx, last_used; }
+    trusty_vq[2];
+
+// The framework's own identification, as the working client does it: ask for
+// version 1.1 and remember which one comes back, because the memory
+// transaction's header differs.
+__attribute__((unused)) static int trusty_ffa_identify(void) {
+    uint64_t out[4];
+    tokay_smc8(SMC_FC_FFA_VERSION, TRUSTY_FFA_V1_1, 0, 0, out);
+    if ((uint32_t)out[0] >> 16 != 1) return 0;
+    trusty_ffa_version = (uint32_t)out[0] > TRUSTY_FFA_V1_1 ? TRUSTY_FFA_V1_1 : (uint32_t)out[0];
+    tokay_smc8(SMC_FC_FFA_FEATURES, SMC_FC_FFA_MEM_SHARE, 0, 0, out);
+    if (out[0] != SMC_FC_FFA_SUCCESS) return 0;
+    tokay_smc8(SMC_FC_FFA_ID_GET, 0, 0, 0, out);
+    if (out[0] != SMC_FC_FFA_SUCCESS) return 0;
+    ffa_local_id = (uint16_t)out[2];
+    return 1;
+}
+
+// This side's two message pages; a pair the bootloader left behind is unmapped
+// first when the framework says the map is denied.
+__attribute__((unused)) static int trusty_ffa_mailboxes(void) {
+    for (unsigned turn = 0; turn < 2; turn++) {
+        uint64_t out[4];
+        tokay_smc8(SMC_FC_FFA_RXTX_MAP, (uint64_t)(uintptr_t)trusty_tx_page,
+                   (uint64_t)(uintptr_t)trusty_rx_page, 1, out);
+        if (out[0] == SMC_FC_FFA_SUCCESS) return 1;
+        if (turn == 0 && out[0] == 0x84000060ul && (int32_t)(uint32_t)out[2] == -6) {
+            uint64_t u[4];
+            tokay_smc8(0x84000067ul, (uint64_t)ffa_local_id << 16, 0, 0, u);
+            continue;
+        }
+        return 0;
+    }
+    return 0;
+}
+
+// Share pages and return the handle, with the transaction laid out for the
+// version the framework answered with.
+__attribute__((unused)) static uint64_t trusty_ffa_share(uint64_t phys, uint32_t pages, uint8_t perm) {
+    const int v11 = trusty_ffa_version >= TRUSTY_FFA_V1_1;
+    const uint32_t receiver = v11 ? TRUSTY_FFA_HDR_1_1 : TRUSTY_FFA_HDR_1_0;
+    const uint32_t composite = receiver + TRUSTY_FFA_RECEIVER;
+    const uint32_t range0 = composite + TRUSTY_FFA_COMPOSITE;
+    uint8_t *m = trusty_tx_page;
+    for (uint32_t i = 0; i < 4096; i++) m[i] = 0;
+    *(uint16_t *)(m + 0) = ffa_local_id;
+    if (v11) {
+        *(uint16_t *)(m + 2) = 0x2fu;                 // normal write-back, inner shareable
+        *(uint32_t *)(m + 24) = TRUSTY_FFA_RECEIVER;
+        *(uint32_t *)(m + 28) = 1;
+        *(uint32_t *)(m + 32) = receiver;
+    } else {
+        m[2] = 0x2fu;
+        *(uint32_t *)(m + 28) = 1;
+    }
+    *(uint16_t *)(m + receiver) = FFA_REMOTE_ID;
+    m[receiver + 2] = perm;
+    *(uint32_t *)(m + receiver + 4) = composite;
+    *(uint32_t *)(m + composite) = pages;
+    *(uint32_t *)(m + composite + 4) = 1;
+    *(uint64_t *)(m + range0) = phys;
+    *(uint32_t *)(m + range0 + 8) = pages;
+    uint32_t total = range0 + TRUSTY_FFA_RANGE;
+    __asm__ volatile("dsb sy" ::: "memory");
+    uint64_t out[4];
+    tokay_smc8(SMC_FC_FFA_MEM_SHARE, total, total, 0, out);
+    if (out[0] != SMC_FC_FFA_SUCCESS) return 0;
+    return (out[2] & 0xfffffffful) | (out[3] << 32);
+}
+
+__attribute__((unused)) static void trusty_vq_add(unsigned q, uint16_t desc, uint64_t handle, uint32_t len,
+                                                  uint16_t flags) {
+    uint8_t *base = trusty_vq[q].base;
+    uint8_t *d = base + (uint32_t)desc * 16u;
+    uint8_t *avail = base + trusty_vq[q].num * 16u;
+    *(uint64_t *)(d + 0) = handle;
+    *(uint32_t *)(d + 8) = len;
+    *(uint16_t *)(d + 12) = flags;
+    *(uint16_t *)(d + 14) = 0;
+    *(uint16_t *)(avail + 4 + 2 * (trusty_vq[q].avail_idx % trusty_vq[q].num)) = desc;
+    __asm__ volatile("dsb sy" ::: "memory");
+    trusty_vq[q].avail_idx++;
+    *(uint16_t *)(avail + 2) = trusty_vq[q].avail_idx;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+__attribute__((unused)) static int trusty_vq_pop(unsigned q, uint32_t *id, uint32_t *len) {
+    uint8_t *used = trusty_vq[q].base + trusty_vq[q].used_off;
+    __asm__ volatile("dsb sy" ::: "memory");
+    uint16_t idx = *(uint16_t *)(used + 2);
+    if (trusty_vq[q].last_used == idx) return 0;
+    uint8_t *e = used + 4 + (uint32_t)(trusty_vq[q].last_used % trusty_vq[q].num) * 8u;
+    *id = *(uint32_t *)(e + 0);
+    *len = *(uint32_t *)(e + 4);
+    trusty_vq[q].last_used++;
+    return 1;
+}
+
+// The kick is a nop call whose first argument is the kick function.
+__attribute__((unused)) static void trusty_kick(unsigned q) {
+    trusty_std_call(SMC_SC_NOP, TRUSTY_NC_VDEV_KICK_VQ, trusty_vdev_notify, trusty_vq[q].notify);
+}
+
+// Bind one queue: read what Trusty says it is, share its memory and give the
+// handle back through the descriptor.
+__attribute__((unused)) static int trusty_bind_queue(unsigned q) {
+    uint8_t *e = trusty_vdev + TRUSTY_VDEV_QUEUE0 + q * TRUSTY_VDEV_QUEUE;
+    trusty_vq[q].align = *(uint32_t *)(e + 4);
+    trusty_vq[q].num = *(uint32_t *)(e + 8);
+    trusty_vq[q].notify = *(uint32_t *)(e + 12);
+    uint32_t num = trusty_vq[q].num, align = trusty_vq[q].align;
+    if (!num || num > 256 || (num & (num - 1)) || !align || (align & (align - 1)) || align > 65536) return 0;
+    trusty_vq[q].used_off = (num * 16u + 2u * (3u + num) + align - 1u) & ~(align - 1u);
+    uint32_t bytes = trusty_vq[q].used_off + 6u + 8u * num;
+    if (bytes > sizeof trusty_vq_mem[q]) return 0;
+    trusty_vq[q].base = trusty_vq_mem[q];
+    for (uint32_t i = 0; i < sizeof trusty_vq_mem[q]; i += 4)
+        *(uint32_t *)(trusty_vq_mem[q] + i) = 0;
+    trusty_vq[q].avail_idx = 0;
+    trusty_vq[q].last_used = 0;
+    uint32_t pages = (bytes + 4095u) / 4096u;
+    trusty_vq_h[q] = trusty_ffa_share((uint64_t)(uintptr_t)trusty_vq_mem[q], pages, FFA_MEM_PERM_RW);
+    if (!trusty_vq_h[q]) return 0;
+    *(uint32_t *)(e + 0) = (uint32_t)trusty_vq_h[q];
+    *(uint32_t *)(e + 16) = (uint32_t)(trusty_vq_h[q] >> 32);
+    return 1;
+}
+
+// Take whatever Trusty has finished with and look at it: the device online,
+// a connect answer, or a message for a channel.
+static int trusty_online, trusty_conn_answered, trusty_conn_status, trusty_conn_remote;
+static uint32_t trusty_conn_max_msg;
+static uint8_t trusty_box[1024];
+static uint32_t trusty_box_len;
+static int trusty_box_full;
+
+__attribute__((unused)) static void trusty_poll(void) {
+    uint32_t id = 0, len = 0;
+    unsigned n = 0;
+    while (n < 64 && trusty_vq_pop(0, &id, &len)) {
+        n++;
+        if (id >= 8 || len > trusty_msg_max) continue;
+        const uint8_t *b = trusty_rx_bufs[id];
+        if (len >= 16 && (uint32_t)(*(uint16_t *)(b + 12)) + 16u == len) {
+            uint32_t to = *(uint32_t *)(b + 4);
+            const uint8_t *body = b + 16;
+            uint32_t blen = len - 16u;
+            if (to == TIPC_CTRL_ADDR && blen >= 8) {
+                uint32_t type = *(uint32_t *)(body + 0);
+                if (type == TIPC_CTRL_MSGTYPE_GO_ONLINE) trusty_online = 1;
+                else if (type == TIPC_CTRL_MSGTYPE_CONN_RSP && blen >= 28) {
+                    trusty_conn_status = *(uint32_t *)(body + 12);
+                    trusty_conn_remote = *(uint32_t *)(body + 16);
+                    trusty_conn_max_msg = *(uint32_t *)(body + 20);
+                    trusty_conn_answered = 1;
+                }
+            } else if (blen <= sizeof trusty_box) {
+                for (uint32_t i = 0; i < blen; i++) trusty_box[i] = body[i];
+                trusty_box_len = blen;
+                trusty_box_full = 1;
+            }
+        }
+        trusty_vq_add(0, (uint16_t)id, trusty_rx_h[id], trusty_msg_max, 2u);
+    }
+    if (n) trusty_kick(0);
+    uint32_t tid = 0, tlen = 0;
+    while (trusty_vq_pop(1, &tid, &tlen)) { }
+}
+
+__attribute__((unused)) static int trusty_wait(const int *flag, uint32_t ms) {
+    uint64_t state[10];
+    read_cpu_state(state);
+    uint64_t hz = state[3] ? state[3] : 24576000ul;
+    uint64_t end = read_counter() + ((uint64_t)ms * hz) / 1000ul;
+    for (;;) {
+        trusty_poll();
+        if (*flag) return 1;
+        if (read_counter() >= end) return 0;
+        trusty_std_call(SMC_SC_NOP, 0, 0, 0);
+        trusty_poll();
+        if (*flag) return 1;
+    }
+}
+
+__attribute__((unused)) static int trusty_put(uint32_t from, uint32_t to, const uint8_t *data, uint32_t len) {
+    if (len > 0xffffu || len + 16u > trusty_msg_max) return 0;
+    unsigned t = (trusty_vq[1].avail_idx) % 2u;
+    uint8_t *b = trusty_tx_bufs[t];
+    *(uint32_t *)(b + 0) = from;
+    *(uint32_t *)(b + 4) = to;
+    *(uint32_t *)(b + 8) = 0;
+    *(uint16_t *)(b + 12) = (uint16_t)len;
+    *(uint16_t *)(b + 14) = 0;
+    for (uint32_t i = 0; i < len; i++) b[16 + i] = data[i];
+    trusty_vq_add(1, (uint16_t)t, trusty_tx_h[t], len + 16u, 0);
+    trusty_kick(1);
+    return 1;
+}
+
+// The whole way to a connected channel. Returns the ladder:
+//   0  the framework would not identify
+//   1  the message pages were refused
+//   2  the descriptor page could not be shared
+//   3  Trusty gave no device table
+//   4  the table has no message device
+//   5  the device's longest message is not usable
+//   6  a queue could not be bound
+//   7  a buffer could not be shared
+//   8  Trusty would not start its devices
+//   9  the device never came online
+//   10 the connect request got no answer
+//   11 the service refused
+//   12 connected
+__attribute__((unused)) static int trusty_link_open(uint32_t *remote_out) {
+    if (!trusty_ffa_identify()) return 0;
+    if (!trusty_ffa_mailboxes()) return 1;
+    trusty_descr_h = trusty_ffa_share((uint64_t)(uintptr_t)trusty_descr2, 1, FFA_MEM_PERM_RW);
+    if (!trusty_descr_h) return 2;
+    int32_t size = (int32_t)trusty_std_call(TRUSTY_SC_VIRTIO_DESCR, (uint32_t)trusty_descr_h,
+                                            (uint32_t)(trusty_descr_h >> 32), 4096);
+    if (size < 16 || (uint32_t)size > 4096) return 3;
+    uint32_t count = *(uint32_t *)(trusty_descr2 + 4);
+    uint32_t off = 0;
+    for (uint32_t i = 0; i < count && i < 16; i++) {
+        uint32_t o = *(uint32_t *)(trusty_descr2 + 16 + 4 * i);
+        if (o > (uint32_t)size || (uint32_t)size - o < 4 + TRUSTY_VDEV_SIZE) continue;
+        uint8_t *v = trusty_descr2 + o + 4;
+        if (*(uint32_t *)(trusty_descr2 + o) == RSC_VDEV && *(uint32_t *)(v + 0) == VIRTIO_ID_TRUSTY_IPC &&
+            v[TRUSTY_VDEV_QUEUES] == 2) { off = o + 4; break; }
+    }
+    if (!off) return 4;
+    trusty_vdev = trusty_descr2 + off;
+    trusty_vdev_notify = *(uint32_t *)(trusty_vdev + TRUSTY_VDEV_NOTIFY);
+    uint32_t config = *(uint32_t *)(trusty_vdev + TRUSTY_VDEV_CONFIG_LEN);
+    trusty_msg_max = config >= 4 ? *(uint32_t *)(trusty_vdev + TRUSTY_VDEV_SIZE) : 4096u;
+    if (trusty_msg_max < TRUSTY_MSG_MIN || trusty_msg_max > 4096u) return 5;
+    *(uint32_t *)(trusty_vdev + TRUSTY_VDEV_GFEATURES) = 0;   // no features asked for
+    if (!trusty_bind_queue(0) || !trusty_bind_queue(1)) return 6;
+    if (trusty_vq[0].num < 8u || trusty_vq[1].num < 2u) return 6;
+    for (unsigned i = 0; i < 8; i++) {
+        trusty_rx_h[i] = trusty_ffa_share((uint64_t)(uintptr_t)trusty_rx_bufs[i], 1, FFA_MEM_PERM_RW);
+        if (!trusty_rx_h[i]) return 7;
+        trusty_vq_add(0, (uint16_t)i, trusty_rx_h[i], trusty_msg_max, 2u);
+    }
+    for (unsigned i = 0; i < 2; i++) {
+        trusty_tx_h[i] = trusty_ffa_share((uint64_t)(uintptr_t)trusty_tx_bufs[i], 1, TRUSTY_FFA_RO);
+        if (!trusty_tx_h[i]) return 7;
+    }
+    trusty_std_call(SMC_SC_VDEV_RESET, trusty_vdev_notify, 0, 0);
+    trusty_vdev[TRUSTY_VDEV_STATUS] = TRUSTY_VDEV_OK;
+    __asm__ volatile("dsb sy" ::: "memory");
+    if (trusty_std_call(SMC_SC_VIRTIO_START, (uint32_t)trusty_descr_h, (uint32_t)(trusty_descr_h >> 32),
+                        (uint32_t)size) != 0) return 8;
+    if (!trusty_wait(&trusty_online, 3000)) return 9;
+    static uint8_t req[8 + 256];
+    for (uint32_t i = 0; i < sizeof req; i++) req[i] = 0;
+    *(uint32_t *)(req + 0) = TIPC_CTRL_MSGTYPE_CONN_REQ;
+    *(uint32_t *)(req + 4) = 256;
+    const char *name = "com.android.trusty.gsa.hwmgr.aoc";
+    for (uint32_t i = 0; name[i]; i++) req[8 + i] = (uint8_t)name[i];
+    if (!trusty_put(TIPC_LOCAL_ADDR, TIPC_CTRL_ADDR, req, sizeof req)) return 10;
+    if (!trusty_wait(&trusty_conn_answered, 5000)) return 10;
+    if (trusty_conn_status) return 11;
+    *remote_out = trusty_conn_remote;
+    return 12;
+}
+
 // ---- Trusty's IPC over the virtio device it offers -------------------------
 // The device descriptor names a virtio device with the IPC id and two rings.
 // Every buffer - the rings and the messages - is memory shared with Trusty
@@ -347,7 +662,7 @@ __attribute__((unused)) static void mmu_identity_off(void) {
 #define TIPC_CTRL_MSGTYPE_GO_ONLINE 1u
 #define TIPC_CTRL_MSGTYPE_CONN_REQ  3u
 #define TIPC_CTRL_MSGTYPE_CONN_RSP  4u
-#define HWMGR_CMD_STATE_CMD 2u
+#define HWMGR_CMD_STATE_CMD 1u   /* the enum's second value: reserved is 0, state is 1 */
 #define HWMGR_CMD_RESP (1u << 31)
 #define TIPC_RX_BUFFERS 16u
 #define TIPC_TX_BUFFERS 2u
@@ -829,6 +1144,7 @@ static int gsa_mbox_cmd(uint32_t cmd, const uint32_t *args, unsigned argc,
 #define AOC_REQ_STATUS 0x40u
 
 static uint32_t aoc_ipc_offset;   // where the loaded firmware's control block is
+static int aoc_load_only;         // load and parameterise, but leave the start to the channel
 
 #ifdef TOKAY_AOC_FW
 extern const uint8_t aoc_fw_start[];
@@ -957,6 +1273,11 @@ __attribute__((unused)) static int aoc_gsa_load_and_start(void) {
     cache_flush(at, 12 + count * 12);
     out_str("aoc: the parameters are at "); out_hex(at); out_char('\n');
 
+    if (aoc_load_only) {
+        // The coprocessor is started over Trusty's channel, not the mailbox.
+        out_str("aoc: the image is loaded and the parameters are written\n");
+        return 8;
+    }
     uint32_t start = GSA_AOC_START;
     rc = gsa_mbox_cmd(GSA_CMD_AOC_CMD, &start, 1, rsp, &argc, &err, 15);
     out_str("gsa: the start returned "); out_dec(rc); out_str(", err "); out_dec(err);
@@ -2906,6 +3227,174 @@ int tokay_aoc_efw(void) {
         if (on != 1) return 15;
         if (TOKAY_AOC_EFW_STAGE == 191) tipc_all_features = 1;
         return trusty_tipc_connect(&remote);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 200 || TOKAY_AOC_EFW_STAGE == 201
+    {
+        // The whole way to the coprocessor's management service, in the order a
+        // client that has brought this link up on a phone does it. Stage 201
+        // then sends the coprocessor's start command over the channel.
+        //   0-12 trusty_link_open()'s ladder
+        //   13   no answer to the command
+        //   14   the coprocessor is inactive
+        //   15   its firmware is loaded and it is in reset
+        //   16   it is running
+        //   17   this level has no mapping
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 17;
+        int step = trusty_link_open(&remote);
+        if (step != 12 || TOKAY_AOC_EFW_STAGE == 200) return step;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 13;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 13;
+        if (trusty_box_len < 12) return 13;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        out_str("hwmgr: the answer is err "); out_dec(err);
+        out_str(" state "); out_dec(state); out_char('\n');
+        if (err || state > 2) return 13;
+        return (int)(14 + state);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 202 || TOKAY_AOC_EFW_STAGE == 203
+    {
+        // The whole way: Trusty's link up, the coprocessor's management service
+        // connected, the signed image loaded through the GSA's mailbox and the
+        // firmware parameters written - and, in stage 203, the coprocessor
+        // started over the channel.
+        //   0-12 trusty_link_open()'s ladder
+        //   13   the image did not load, or the parameters did not write
+        //   14   no answer to the start command
+        //   15   the coprocessor is inactive
+        //   16   its firmware is loaded and it is in reset
+        //   17   it is running
+        //   18   this level has no mapping
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 18;
+        int step = trusty_link_open(&remote);
+        if (step != 12) return step;
+        aoc_load_only = 1;
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded != 8) return 13;
+        if (TOKAY_AOC_EFW_STAGE == 202) return 14;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 14;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 14;
+        out_str("hwmgr: an answer of "); out_dec(trusty_box_len); out_str(" bytes\n");
+        if (trusty_box_len < 12) return 14;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        out_str("hwmgr: err "); out_dec(err); out_str(" state "); out_dec(state); out_char('\n');
+        if (err || state > 2) return 14;
+        return (int)(15 + state);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 204
+    {
+        // The whole way and what the coprocessor's own table holds afterwards:
+        // the control block where the image said it would be, and the services
+        // in it.
+        //   0-14 the ladder of stages 202 and 203
+        //   15   running, and no control block
+        //   16   a control block, but no CHRE host service
+        //   17   the CHRE host service is in the table
+        //   18   and so are the three Bluetooth offload services
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        int step = trusty_link_open(&remote);
+        if (step != 12) return step;
+        aoc_load_only = 1;
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded != 8) return 13;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 14;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 14;
+        if (trusty_box_len < 12) return 14;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        if (err || state != 2) return 14;
+        uint64_t cpu[10];
+        read_cpu_state(cpu);
+        uint64_t hz = cpu[3] ? cpu[3] : 24576000ul;
+        uint64_t until = read_counter() + 3 * hz;
+        while (read_counter() < until) { }
+        uint32_t magic = 0;
+        aoc_ctrl = AOC_DRAM_BASE + aoc_ipc_offset;
+        if (rd32(aoc_ctrl, &magic) || magic != AOC_MAGIC) {
+            out_str("aoc: no control block after the start\n");
+            return 15;
+        }
+        unsigned bits = 0;
+        if (aoc_find_service("com.google.chre")) bits |= 1u;
+        if (aoc_find_service("chre_bt_offload_ctl")) bits |= 2u;
+        if (aoc_find_service("chre_bt_offload_data_tx")) bits |= 4u;
+        if (aoc_find_service("chre_bt_offload_data_rx")) bits |= 8u;
+        out_str("aoc: the services after the start are "); out_dec(bits); out_char('\n');
+        if (!(bits & 1u)) return 16;
+        return (bits == 15u) ? 18 : 17;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 205
+    {
+        // The same, but watching for the control block for six seconds instead
+        // of looking once after three: the coprocessor's own boot takes a while.
+        //   0-14 the ladder of stages 202 and 203
+        //   15   running, and no control block within six seconds
+        //   16   a control block, but no CHRE host service
+        //   17   the CHRE host service is in the table
+        //   18   and so are the three Bluetooth offload services
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        int step = trusty_link_open(&remote);
+        if (step != 12) return step;
+        aoc_load_only = 1;
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded != 8) return 13;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 14;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 14;
+        if (trusty_box_len < 12) return 14;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        if (err || state != 2) return 14;
+        uint64_t cpu[10];
+        read_cpu_state(cpu);
+        uint64_t hz = cpu[3] ? cpu[3] : 24576000ul;
+        uint64_t deadline = read_counter() + 6 * hz;
+        uint32_t magic = 0;
+        aoc_ctrl = AOC_DRAM_BASE + aoc_ipc_offset;
+        int found = 0;
+        while (read_counter() < deadline) {
+            if (!rd32(aoc_ctrl, &magic) && magic == AOC_MAGIC) { found = 1; break; }
+        }
+        if (!found) {
+            out_str("aoc: no control block within six seconds\n");
+            return 15;
+        }
+        unsigned bits = 0;
+        if (aoc_find_service("com.google.chre")) bits |= 1u;
+        if (aoc_find_service("chre_bt_offload_ctl")) bits |= 2u;
+        if (aoc_find_service("chre_bt_offload_data_tx")) bits |= 4u;
+        if (aoc_find_service("chre_bt_offload_data_rx")) bits |= 8u;
+        out_str("aoc: the services after the start are "); out_dec(bits); out_char('\n');
+        if (!(bits & 1u)) return 16;
+        return (bits == 15u) ? 18 : 17;
     }
 #endif
 #if TOKAY_AOC_EFW_STAGE == 131
