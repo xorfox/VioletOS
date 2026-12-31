@@ -1097,6 +1097,40 @@ int tokay_bt_pulse_sweep(void) {
 }
 #endif
 
+#ifdef TOKAY_AOC_SCAN
+// Is the coprocessor still running at handoff? Its IPC service table lives in
+// the reserved DRAM at 0x94000000, and one of its services is named
+// chre_bt_offload_ctl. This looks for that name in the region:
+//   0   the region does not read at all
+//   1   the region reads, and the name is not in it
+//   2..20  the name was found that many megabytes into the region
+int tokay_aoc_scan(void) {
+    static const char needle[] = "chre_bt_offload_ctl";
+    const unsigned n = (unsigned)sizeof needle - 1;
+    const uint64_t base = 0x94000000ul;
+    const uint64_t size = 8ul << 20;   // the service table sits near the front; a wider scan outlives the hold
+    uint32_t word = 0;
+    if (probe_read32(base, &word)) { out_str("aoc: the reserved DRAM does not read\n"); return 0; }
+    for (uint64_t off = 0; off + n <= size; off += 4) {
+        if (probe_read32(base + off, &word) || word != 0x65726863u) continue;   // "chre"
+        unsigned i = 4;
+        int match = 1;
+        while (i < n && match) {
+            if (probe_read32(base + off + i, &word)) { match = 0; break; }
+            for (unsigned b = 0; b < 4 && i < n; b++, i++)
+                if ((uint8_t)(word >> (8 * b)) != (uint8_t)needle[i]) { match = 0; break; }
+        }
+        if (match) {
+            uint64_t mb = off >> 20;
+            out_str("aoc: chre_bt_offload_ctl is at +"); out_dec(mb); out_str(" MiB\n");
+            return (int)(2 + (mb > 18 ? 18 : mb));
+        }
+    }
+    out_str("aoc: no chre_bt_offload_ctl service in the reserved DRAM\n");
+    return 1;
+}
+#endif
+
 #ifdef TOKAY_BT_PINS
 // What the Bluetooth pins read, and whether they stay the probe's: one bit
 // each, so a trial says whether the power sequence took, whether the controller

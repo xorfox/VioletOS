@@ -110,7 +110,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           wifi_bringup=False, wifi_stage=1, wifi_field=None,
           wifi_clocks=False, wifi_force_clocks=False, wifi_rc=False, wifi_stop_after=0,
           wifi_link_once=False, wifi_link_delay_us=50000, wifi_perst_delay_us=15000,
-          wifi_regon_delay_us=10000, wifi_endpoint_byte=None, bt_patch_first=False, bt_patch_probe=None, bt_pins=False):
+          wifi_regon_delay_us=10000, wifi_endpoint_byte=None, bt_patch_first=False, bt_patch_probe=None, bt_pins=False,
+          radio_unmasked=False, bt_after_wifi=False, aoc_scan=False):
     out.mkdir(parents=True, exist_ok=True)
     if usb and (qemu or stage):
         sys.exit("pixel-9: --usb currently supports only the on-handset probe")
@@ -128,7 +129,7 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         sys.exit("pixel-9: --report-const and --radio-report are alternatives")
     if bt_bringup and not radio_probe:
         sys.exit("pixel-9: --bt-bringup requires --radio-probe")
-    if bt_bringup and (radio_report or wifi_bringup):
+    if bt_bringup and (radio_report or (wifi_bringup and not bt_after_wifi)):
         sys.exit("pixel-9: --bt-bringup reports its own outcome; drop the other report options")
     # --report-const stays allowed with a bring-up: the loader runs the whole
     # path and then reports the constant, which is how a trial's own running
@@ -301,6 +302,12 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
             flags.append("-DTOKAY_BT_LINE")
         if bt_pulse_sweep:
             flags.append("-DTOKAY_BT_PULSE_SWEEP")
+        if radio_unmasked:
+            flags.append("-DTOKAY_RADIO_UNMASKED")
+        if bt_after_wifi:
+            flags.append("-DTOKAY_BT_AFTER_WIFI")
+        if aoc_scan:
+            flags.append("-DTOKAY_AOC_SCAN")
         if bt_dbo_old:
             flags.append("-DTOKAY_BT_DBO_OLD")
         if bt_patch_first:
@@ -551,6 +558,16 @@ def main():
                    help="with --bt-bringup, power the controller and report what the Bluetooth pins read before "
                         "and after: REG_ON, DEV_WAKE, the DBO flip-flop, host wake, the receive FIFO and whether "
                         "HCI Reset answered")
+    p.add_argument("--radio-unmasked", action="store_true",
+                   help="with --radio-probe, leave interrupts as the bootloader left them instead of masking them "
+                        "before the report: the trials that answered ran unmasked")
+    p.add_argument("--bt-after-wifi", action="store_true",
+                   help="with --bt-bringup and --wifi-bringup, power the Wi-Fi endpoint first and then speak to "
+                        "the Bluetooth controller: the two share a die and the Wi-Fi path owns its main enable")
+    p.add_argument("--aoc-scan", action="store_true",
+                   help="with --radio-probe, look for the coprocessor's chre_bt_offload_ctl service in the reserved "
+                        "DRAM at 0x94000000: 0 the region does not read, 1 no such service, 2..20 found that many "
+                        "megabytes in")
     p.add_argument("--bt-dbo-old", action="store_true",
                    help="with --bt-bringup, use the flip-flop pulse that ends high, which is the shape the probe "
                         "used when the controller first answered")
@@ -673,7 +690,8 @@ def main():
           args.wifi_bringup, args.wifi_stage, wifi_field, args.wifi_clocks, args.wifi_force_clocks,
           args.wifi_rc, args.wifi_stop_after, args.wifi_link_once, args.wifi_link_delay_us,
           args.wifi_perst_delay_us, args.wifi_regon_delay_us, args.wifi_endpoint_byte,
-          args.bt_patch_first, args.bt_patch_probe, args.bt_pins)
+          args.bt_patch_first, args.bt_patch_probe, args.bt_pins, args.radio_unmasked,
+          args.bt_after_wifi, args.aoc_scan)
 
 
 if __name__ == "__main__":

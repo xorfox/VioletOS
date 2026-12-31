@@ -566,7 +566,9 @@ void loader_main(u64 image, u64 image_end) {
     // exchange or the hold. The loader's vector table turns any exception into
     // a reset, which ended trials at a random point and read as a silent
     // controller. Nothing in the report path takes an interrupt.
+#ifndef TOKAY_RADIO_UNMASKED
     __asm__ volatile("msr daifset, #0xf" ::: "memory");
+#endif
 #ifdef TOKAY_RADIO_DISARM_WATCHDOG
     // Before anything long runs: the bootloader arms a watchdog of about
     // twenty-five seconds, and a patch download takes most of that.
@@ -587,7 +589,16 @@ void loader_main(u64 image, u64 image_end) {
         while (read_counter() < delay_until) { }
     }
 #endif
-#if defined(TOKAY_BT_BRINGUP)
+#if defined(TOKAY_AOC_SCAN)
+    int radio_report = tokay_aoc_scan();
+#elif defined(TOKAY_BT_BRINGUP) && defined(TOKAY_BT_AFTER_WIFI)
+    // The controller shares a die with the Wi-Fi endpoint, and the Wi-Fi path
+    // owns the chip's main enable: the stock driver turns WLAN on before it
+    // brings Bluetooth up. Power the endpoint first, then speak to the
+    // controller, and report what the controller said.
+    (void)tokay_wifi_bringup();
+    int radio_report = tokay_bt_bringup();
+#elif defined(TOKAY_BT_BRINGUP)
     // The Bluetooth bring-up's outcome code, or a nibble of a field it read,
     // reported through the same length of hold.
 #ifdef TOKAY_BT_STRAP_SWEEP

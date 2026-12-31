@@ -75,7 +75,7 @@ static int wifi_pin_output(unsigned pin, int level) {
 // function 0, mapped at the DTS's config window.
 #define WIFI_CFG_BASE 0x60ffe000ul
 #define WIFI_CFG_SIZE 0x2000u
-static int wifi_atu_cfg0(void) {
+__attribute__((unused)) static int wifi_atu_cfg0(void) {
     static const struct { uint32_t offset; uint32_t value; } atu[] = {
         { 0x300008, (uint32_t)WIFI_CFG_BASE },                          // lower base
         { 0x30000c, 0u },                                               // upper base
@@ -162,7 +162,7 @@ static int wifi_clock_gate_on(uint64_t address) {
     return (word & WIFI_CLK_CG_VAL) && (word & WIFI_CLK_MANUAL);
 }
 
-static unsigned wifi_clocks_enable(void) {
+__attribute__((unused)) static unsigned wifi_clocks_enable(void) {
     unsigned bits = 0;
     for (unsigned i = 0; i < WIFI_GATE_COUNT && i < 8; i++)
         if (wifi_clock_gate_on(wifi_gate_list[i])) bits |= 1u << i;

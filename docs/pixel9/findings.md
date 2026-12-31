@@ -641,6 +641,49 @@ does reach the Mac and a zero is a real zero.
   receive FIFO empty and HCI Reset unanswered. Nothing reclaims those pads, so the
   silence is not a pad the coprocessor takes back.
 
+- **The controller is the Wi-Fi endpoint's other half, and the Wi-Fi path owns
+  its power.** The chip is a BCM4390 combo: the stock Wi-Fi driver requests
+  `WL_REG_ON` (gph3-4, "GPIO 107", reported pulled up), the shared rail is
+  `VSYS_PWR_WLAN_BT`, and the Bluetooth HAL cannot start until it has turned
+  WLAN on (`wbrc_bt_dev_open: turn WLAN ON` … `WLAN is ON`). The AP-side nitrous
+  driver is inert on this handset: its rfkill stays blocked, `hal_config.json`
+  says `bt_power_controlled_by_lpp: true`, and the HAL's own check
+  (`AocPowerPinCtrlCheckEnable`) concludes the coprocessor owns the power pin.
+- **The coprocessor owns the power pin and proxies the HCI link.** Power is a
+  FlatBuffers `SetPower` sent through the offload transport (message 39, 800 ms),
+  wrapped in WBRC before/after commands to `/dev/wbrc`; the coprocessor firmware
+  carries `platform_bt_power_control.cc`, `platform_bt_uart_driver.cc`,
+  `power_control_manager.cc` and a Pigweed `btproxy` with `UART_MAP_BT`. The AP's
+  kernel never muxes the UART18 pads - `serial@155D0000` has no `pinctrl-0`, so
+  the `uart18-bus` group is never referenced - and the HAL's only touch of that
+  block is writing `'8'` to `uart_dbg` (`skip_suspend`) because the coprocessor
+  is using those pads.
+- **The offload protocol is mapped.** `chre_bt_offload_data_tx` carries a 17-byte
+  `ApTxHdr` (u64 timestamp, u32 payload size, u32 sequence, u8 ring type) after
+  the kernel's 4-byte channel index, and an HCI payload is selector 8 with a
+  flag byte and the H4 type; `_data_rx` carries a 30-byte `AocTxHdr` with
+  sequence, response sequence and type; `chre_bt_offload_ctl` carries 48-byte
+  messages - 0 sync, 1 paused, 3 synced with the ring sizes and header versions,
+  4 flow-control acknowledgement, 5 fatal error, 6 rewind, 7 resume - and the
+  link is only armed by the selector-39 start transaction. That is why a raw HCI
+  Reset written to `_data_tx` was accepted and answered nothing.
+- **The coprocessor's console is reachable from the application processor.**
+  Writing to `/dev/acd-debug` runs its CLI: `help` lists the commands, and
+  `dbg gpio -a 1` dumps all 128 of its pads. Exactly two pads follow Bluetooth -
+  86 and 96, both inputs, high only while the adapter is up - and pad 68 changes
+  when the AP asserts REG_ON through nitrous's rfkill.
+- **Forcing the AP UART path on stock reaches the chip but does not finish.**
+  With `bt_power_controlled_by_lpp: false`, or with `bluetooth.transport.fallback`
+  set, the HAL opens `/dev/ttySAC18` (raw, CRTSCTS, 115200, 50 ms) and walks to
+  FirmwareReady with "Low power mode setup succeeded" - and then fails, because
+  the plain UART transport has no firmware configuration ("No active firmware
+  configuration selected") and because even the UART transports call the
+  coprocessor first to hand the controller over.
+- **Powering the endpoint first does not by itself wake the controller.** An
+  image that runs the Wi-Fi bring-up and then the Bluetooth bring-up reports 0
+  twice when the endpoint is only powered, and its trial outlives the hold when
+  the PCIe link is brought up as well.
+
 ## What remains outside this milestone
 
 - Secondary CPU startup is not implemented; the Pixel image runs on one core. Storage, Wi-Fi, cellular, audio, camera, fingerprint, power management and USB diagnostics remain drivers to port, not claims of a complete daily-phone feature set.
