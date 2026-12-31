@@ -709,6 +709,19 @@ does reach the Mac and a zero is a real zero.
   handoff, even when Bluetooth was on in Android and the HAL was killed before
   the reboot. The offload services exist while Android runs and are gone by the
   time the bootloader hands off.
+- **What the coprocessor has at handoff, measured.** The control block the
+  loader finds lists thirty-odd services, not the ninety-four a running
+  coprocessor has: `control`, `com.google.chre`, `chre_ctl` and `chre_data_tx`
+  are in it, and `chre_data_rx`, `com.google.chre.non_wake_up` and the three
+  Bluetooth offload services are not. So the coprocessor is up and its CHRE core
+  is reachable, and what is missing is the Bluetooth side of CHRE.
+- **The Bluetooth side is a nanoapp the application processor loads.**
+  `/vendor/etc/chre/` holds thirty nanoapps, and one of them is `blue.so`
+  (340,864 bytes) with a forty-byte `blue.napp_header` that carries the magic
+  `NANO` and two Google application ids. The coprocessor's own console shows
+  CHRE running. Loading and starting that nanoapp over the CHRE host channels
+  that are present at handoff is what would create `chre_bt_offload_ctl`,
+  `_data_tx` and `_data_rx`.
 - **Every earlier reading of these stages was wrong.** `--aoc-efw` and
   `--aoc-scan` did not define the report path, so the loader fell back to the
   plain radio probe and the client never ran; the "the read faulted" readings

@@ -482,6 +482,29 @@ int tokay_aoc_efw(void) {
         return (int)bits;
     }
 #endif
+#if TOKAY_AOC_EFW_STAGE == 8
+    // The rest of the CHRE side: the host channels the loader could use to ask
+    // the coprocessor for the Bluetooth offload.
+    {
+        unsigned bits = 0;
+        if (aoc_find_service("chre_ctl")) bits |= 1u;
+        if (aoc_find_service("chre_data_tx")) bits |= 2u;
+        if (aoc_find_service("chre_data_rx")) bits |= 4u;
+        if (aoc_find_service("com.google.chre.non_wake_up")) bits |= 8u;
+        out_str("aoc: chre bits "); out_dec(bits); out_char('\n');
+        return (int)bits;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 10
+    // How many services the block lists, coarsely: 9 means ninety or more, which
+    // is the table a running coprocessor has.
+    {
+        uint32_t count = 0;
+        rd32(aoc_ctrl + AOC_CTRL_SERVICES, &count);
+        out_str("aoc: the control block lists "); out_dec(count); out_str(" services\n");
+        return (int)(count >= 90 ? 9 : count / 10);
+    }
+#endif
     aoc_svc_ctl = aoc_find_service("chre_bt_offload_ctl");
     aoc_svc_tx = aoc_find_service("chre_bt_offload_data_tx");
     aoc_svc_rx = aoc_find_service("chre_bt_offload_data_rx");
