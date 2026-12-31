@@ -729,6 +729,17 @@ does reach the Mac and a zero is a real zero.
   index in the first four bytes of every message. The loader now does both
   itself. The three Bluetooth offload services are not in the driver's channel
   list, so they stay plain byte pipes.
+- **Real host messages are still in the coprocessor's memory, and can be read
+  back.** A `MessageContainer` is easy to find: its vtable is ten bytes - the
+  vtable size, the table size and three slots - immediately before the table.
+  The loader scans for it and reports what it finds: a container with union type
+  3 (HubInfoResponse), and a `LoadNanoappRequest` whose application id's low
+  nibble is 3, the same as the loader's. The request's vtable hash (the ten slot
+  offsets weighted by position) is 3 for the real message and 3 for the
+  loader's, so the layout agrees. The hash over the four scalar fields is not
+  (3 against 2), and the real message's version, target API and flags all read
+  13 through the offsets the loader assumes - which suggests those offsets are
+  not where the real message keeps them.
 - **The loader now loads the nanoapp, and the coprocessor does not answer.**
   The CHRE host protocol is FlatBuffers (`platform/shared/idl/host_messages.fbs`):
   the root is a `MessageContainer` whose `message` field is a union, and the

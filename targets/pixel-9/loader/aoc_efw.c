@@ -467,6 +467,43 @@ __attribute__((unused)) static int chre_load_nanoapp(uint64_t app_id, uint32_t a
 #endif
 }
 
+// ---- finding a real host message in the coprocessor's memory ----------------
+// The Context Hub service's last messages are still in the shared memory, and a
+// MessageContainer is easy to spot: its vtable is ten bytes - the vtable size,
+// the table size and three slots - immediately before the table it describes.
+//   stage 12  the union type of the first container found (0 when there is none)
+//   stage 13  the low nibble of the application id of the first
+//             LoadNanoappRequest found (0 when there is none)
+__attribute__((unused)) static uint64_t chre_find_container(void) {
+    for (uint64_t off = 0; off + 64 <= AOC_DRAM_SIZE; off += 4) {
+        uint32_t head = 0, slots = 0;
+#ifdef TOKAY_AOC_EFW_FAST_SCAN
+        const volatile uint32_t *words = (const volatile uint32_t *)(uintptr_t)AOC_DRAM_BASE;
+        head = words[off / 4];
+        slots = words[off / 4 + 1];
+#else
+        if (rd32(AOC_DRAM_BASE + off, &head) || rd32(AOC_DRAM_BASE + off + 4, &slots)) continue;
+#endif
+        // vtable size 10, table size 14 or 16, then the union type, the union
+        // offset and the host address at 4, 8 and 12.
+        if ((head & 0xffffu) != 10u) continue;
+        if (((head >> 16) & 0xffffu) != 14u && ((head >> 16) & 0xffffu) != 16u) continue;
+        if (slots != 0x00080004u) continue;
+        uint64_t table = AOC_DRAM_BASE + off + 12;
+        uint32_t soffset = 0;
+        if (rd32(table, &soffset)) continue;
+        if (soffset != 12) continue;
+        return table;
+    }
+    return 0;
+}
+
+__attribute__((unused)) static uint32_t chre_container_union(uint64_t table) {
+    uint32_t type = 0;
+    if (rd32(table + 4, &type)) return 0;
+    return type & 0xffu;
+}
+
 // ---- EFW ------------------------------------------------------------------
 static int efw_ctl_send(uint8_t type, const uint8_t *params, unsigned count) {
     uint8_t msg[EFW_CTL_MSG];
@@ -682,6 +719,131 @@ int tokay_aoc_efw(void) {
         if (aoc_find_service("com.google.chre.non_wake_up")) bits |= 8u;
         out_str("aoc: chre bits "); out_dec(bits); out_char('\n');
         return (int)bits;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 12
+    {
+        uint64_t table = chre_find_container();
+        if (!table) { out_str("aoc: no host message in the coprocessor's memory\n"); return 0; }
+        uint32_t type = chre_container_union(table);
+        out_str("aoc: a container with union type "); out_dec(type); out_char('\n');
+        return (int)(type > 10 ? 10 : type);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 13
+    {
+        uint64_t table = chre_find_container();
+        if (!table) return 0;
+        if (chre_container_union(table) != CHRE_UNION_LOAD_NANOAPP) return 0;
+        uint32_t delta = 0;
+        if (rd32(table + 8, &delta)) return 0;
+        uint64_t request = table + 8 + delta;
+        uint32_t id_low = 0;
+        if (rd32(request + 8, &id_low)) return 0;
+        out_str("aoc: a load request for "); out_hex(id_low); out_char('\n');
+        return (int)(id_low & 0xfu);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 14
+    {
+        // The vtable of a real request, as a nibble: the slots weighted by their
+        // position. The loader's own message has to produce the same nibble.
+        uint64_t table = chre_find_container();
+        if (!table) return 0;
+        if (chre_container_union(table) != CHRE_UNION_LOAD_NANOAPP) return 0;
+        uint32_t delta = 0;
+        if (rd32(table + 8, &delta)) return 0;
+        uint64_t request = table + 8 + delta;
+        uint32_t soffset = 0;
+        if (rd32(request, &soffset)) return 0;
+        uint64_t vtable = request - soffset;
+        uint32_t sum = 0;
+        for (unsigned i = 0; i < 10; i++) {
+            uint32_t slot = 0;
+            if (rd32(vtable + 4 + (i / 2) * 4, &slot)) return 0;
+            uint32_t half = (i & 1) ? (slot >> 16) : (slot & 0xffffu);
+            sum += half * (i + 1);
+        }
+        out_str("aoc: a request vtable hash "); out_dec(sum & 0xfu); out_char('\n');
+        return (int)(sum & 0xfu);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 15
+    {
+        // The same for the loader's own message, built the way stage 11 builds
+        // it: the two nibbles have to agree.
+        static struct fb_buf mine;
+        static const uint8_t chunk[4] = { 1, 2, 3, 4 };
+        chre_build_load(&mine, chunk, sizeof chunk, 1, 4, 0x476f6f676c001013ull,
+                        0x0007000eu, 0x00070d01u, 1u, 0);
+        // The request table is the union's target.
+        uint32_t box = (uint32_t)mine.data[0] | ((uint32_t)mine.data[1] << 8) |
+                       ((uint32_t)mine.data[2] << 16) | ((uint32_t)mine.data[3] << 24);
+        uint32_t delta = 0;
+        for (unsigned i = 0; i < 4; i++) delta |= (uint32_t)mine.data[box + 8 + i] << (8 * i);
+        uint32_t req = box + 8 + delta;
+        uint32_t soffset = 0;
+        for (unsigned i = 0; i < 4; i++) soffset |= (uint32_t)mine.data[req + i] << (8 * i);
+        uint32_t vt = req - soffset;
+        uint32_t sum = 0;
+        for (unsigned i = 0; i < 10; i++) {
+            uint32_t slot = (uint32_t)mine.data[vt + 4 + i * 2] |
+                            ((uint32_t)mine.data[vt + 5 + i * 2] << 8);
+            sum += slot * (i + 1);
+        }
+        out_str("aoc: my vtable hash "); out_dec(sum & 0xfu); out_char('\n');
+        return (int)(sum & 0xfu);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 16
+    {
+        // A hash of a real request's four scalar fields, as a nibble.
+        uint64_t table = chre_find_container();
+        if (!table) return 0;
+        if (chre_container_union(table) != CHRE_UNION_LOAD_NANOAPP) return 0;
+        uint32_t delta = 0;
+        if (rd32(table + 8, &delta)) return 0;
+        uint64_t request = table + 8 + delta;
+        uint32_t id_lo = 0, id_hi = 0, version = 0, api = 0, flags = 0;
+        if (rd32(request + 8, &id_lo) || rd32(request + 12, &id_hi) ||
+            rd32(request + 16, &version) || rd32(request + 20, &api) ||
+            rd32(request + 36, &flags)) return 0;
+        uint32_t sum = id_lo + id_hi + version + api + flags;
+        out_str("aoc: a real request's fields hash "); out_dec(sum & 0xfu);
+        out_str(" id "); out_hex(((uint64_t)id_hi << 32) | id_lo);
+        out_str(" version "); out_hex(version);
+        out_str(" api "); out_hex(api);
+        out_str(" flags "); out_hex(flags); out_char('\n');
+        return (int)(sum & 0xfu);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 17
+    {
+        // The same hash over the values the loader sends.
+        uint32_t id_lo = 0x6c001013u, id_hi = 0x476f6f67u, version = 0x0007000eu,
+                 api = 0x00070d01u, flags = 1u;
+        uint32_t sum = id_lo + id_hi + version + api + flags;
+        out_str("aoc: my fields hash "); out_dec(sum & 0xfu); out_char('\n');
+        return (int)(sum & 0xfu);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE >= 18 && TOKAY_AOC_EFW_STAGE <= 20
+    {
+        // One nibble of a real request's version, target API or flags.
+        uint64_t table = chre_find_container();
+        if (!table) return 0;
+        if (chre_container_union(table) != CHRE_UNION_LOAD_NANOAPP) return 0;
+        uint32_t delta = 0;
+        if (rd32(table + 8, &delta)) return 0;
+        uint64_t request = table + 8 + delta;
+        uint32_t value = 0;
+        unsigned shift = 0;
+        if (TOKAY_AOC_EFW_STAGE == 18) { if (rd32(request + 16, &value)) return 0; shift = 0; }
+        else if (TOKAY_AOC_EFW_STAGE == 19) { if (rd32(request + 20, &value)) return 0; shift = 0; }
+        else { if (rd32(request + 36, &value)) return 0; shift = 0; }
+        out_str("aoc: a real request's field "); out_dec(TOKAY_AOC_EFW_STAGE - 18);
+        out_str(" is "); out_hex(value); out_char('\n');
+        return (int)((value >> shift) & 0xfu);
     }
 #endif
 #if TOKAY_AOC_EFW_STAGE == 11
