@@ -116,6 +116,10 @@ static uint64_t aoc_svc_ctl;   // chre_bt_offload_ctl
 static uint64_t aoc_svc_tx;    // chre_bt_offload_data_tx
 static uint64_t aoc_svc_rx;    // chre_bt_offload_data_rx
 static uint32_t efw_ap_seq;
+// The receive path's scratch: one frame at a time, shared by everything that
+// reads the receive service, so no stage needs buffers of its own.
+static uint8_t efw_scratch[2048];
+
 static uint32_t efw_aoc_hdr = 30;
 
 static void aoc_delay_us(uint64_t us) {
@@ -2387,12 +2391,12 @@ __attribute__((unused)) static int efw_decode_reply(const uint8_t *fb, uint32_t 
 // one: 0 uninitialized, 1 recoverable, 2 unrecoverable. Returns -1 when no such
 // reply comes within the wait.
 __attribute__((unused)) static int efw_offload_state(uint64_t hz, uint32_t wait_ms) {
-    static uint8_t buf[2048];
+    uint8_t *buf = efw_scratch;
     uint32_t header = efw_aoc_hdr ? efw_aoc_hdr : 30u;
     uint64_t deadline = read_counter() + (hz / 1000) * wait_ms;
     while (read_counter() < deadline) {
         uint32_t got = 0;
-        if (!aoc_svc_read(aoc_svc_rx, buf, sizeof buf, &got)) {
+        if (!aoc_svc_read(aoc_svc_rx, buf, sizeof efw_scratch, &got)) {
             efw_credit_flush();
             aoc_delay_us(2000);
             continue;
@@ -2413,11 +2417,11 @@ static int efw_recv_hci(uint8_t *out, uint32_t max, uint32_t *len) {
     // payload size is at offset 16, its sequence at 20, the sequence it replies
     // to at 24 and its kind at 28 - 0 a normal message, 1 a reply, 2 an echo,
     // 3 statistics. A normal message's payload starts with its message type.
-    static uint8_t buf[2048];
+    uint8_t *buf = efw_scratch;
     uint32_t header = efw_aoc_hdr ? efw_aoc_hdr : 30u;
     for (int attempt = 0; attempt < 8; attempt++) {
         uint32_t got = 0;
-        if (!aoc_svc_read(aoc_svc_rx, buf, sizeof buf, &got)) { efw_credit_flush(); return 0; }
+        if (!aoc_svc_read(aoc_svc_rx, buf, sizeof efw_scratch, &got)) { efw_credit_flush(); return 0; }
         efw_credit_flush();
         if (got < header) return 0;
         uint32_t size = (uint32_t)buf[16] | ((uint32_t)buf[17] << 8) |
@@ -7078,14 +7082,13 @@ int tokay_aoc_efw(void) {
         if (!synced) return 19;
         if (!efw_bringup(0)) return 20;
         uint32_t header = efw_aoc_hdr ? efw_aoc_hdr : 30u;
-        static uint8_t buf[2048];
-        static uint8_t reply[512];
+        uint8_t *buf = efw_scratch;
         uint32_t reply_len = 0;
         int have_reply = 0, saw_frame = 0;
         deadline = read_counter() + 8 * hz;
         while (read_counter() < deadline && !have_reply) {
             uint32_t got = 0;
-            if (!aoc_svc_read(aoc_svc_rx, buf, sizeof buf, &got)) {
+            if (!aoc_svc_read(aoc_svc_rx, buf, sizeof efw_scratch, &got)) {
                 efw_credit_flush();
                 aoc_delay_us(2000);
                 continue;
@@ -7097,12 +7100,12 @@ int tokay_aoc_efw(void) {
             out_str("aoc: a frame of kind "); out_dec(buf[28]);
             out_str(" with a payload of "); out_dec(size); out_str(" bytes\n");
             if (buf[28] != EFW_KIND_REPLY) continue;
-            if (size < 12 || header + size > got || size > sizeof reply) continue;
-            for (uint32_t i = 0; i < size; i++) reply[i] = buf[header + i];
+            if (size < 12 || header + size > got) continue;
             reply_len = size;
             have_reply = 1;
         }
         if (!have_reply) return saw_frame ? 25 : 20;
+        uint8_t *reply = buf + header;      // the reply's own FlatBuffer
         uint32_t root_off = efw_le32(reply);
         if (root_off > reply_len - 4) return 20;
         int32_t voff = (int32_t)efw_le32(reply + root_off);
@@ -7123,17 +7126,13 @@ int tokay_aoc_efw(void) {
         if (!efw_send_hci(0x01, reset, sizeof reset)) return 20;
         static uint8_t event[256];
         uint32_t got = 0;
-        int have = 0, saw_any = 0;
+        int have = 0;
         deadline = read_counter() + 5 * hz;
         while (read_counter() < deadline && !have) {
-            if (aoc_ring_peek(aoc_svc_rx, buf, sizeof buf)) saw_any = 1;
             if (efw_recv_hci(event, sizeof event, &got)) have = 1;
             else aoc_delay_us(2000);
         }
-        if (!have) {
-            if (!saw_any) return 20;
-            return (after > 0) ? 22 : 21;
-        }
+        if (!have) return (after > 0) ? 22 : 21;
         out_str("aoc: an HCI event of "); out_dec(got); out_str(" bytes\n");
         if (got >= 6 && event[0] == 0x0e && event[3] == 0x03 && event[4] == 0x0c) {
             out_str("aoc: HCI Reset answered with status "); out_dec(event[5]);

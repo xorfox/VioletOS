@@ -830,6 +830,21 @@ does reach the Mac and a zero is a real zero.
   unit at `0x190c0000` reads zero in its control register, as it did before the
   start. The kernel's IOMMU driver is what writes the domain's page-table base
   into `+0x8404` and sets the enable bit; nothing here has done that.
+- **Echoing the reply back is not enough.** With the bring-up done, the reply to
+  the state query is sent back under union type 8 and the offload's state stays
+  0. The HAL's builder does not copy the reply: it writes six fields of its own
+  - three bytes, a word, a byte and a word - so the values are chosen, not
+  echoed.
+- **The HAL's configuration is a public schema, and it says who powers the
+  controller.** `hal_config.proto` in
+  `hardware/interfaces/bluetooth/bluetooth_hal/config/proto` (AOSP, mirrored in
+  LineageOS) carries `bt_power_controlled_by_lpp` - "whether the Bluetooth power
+  pin is controlled by the Low Power Processor" - and
+  `hw_stages_without_lpp_control_bt_power_pin`, the stages where it is not. The
+  loader is `hal_config_loader.cc` in the same tree and reads a JSON file. So
+  whether the coprocessor can power the controller at all is a configuration
+  question, and the six values the second preparation message carries are most
+  likely drawn from it.
 - **The HAL's second preparation message is built out of the reply to the
   first.** Its builder `0x229e00` takes the reply's buffer and its length: it
   validates the reply's FlatBuffer - the root offset, the table's offset back to
