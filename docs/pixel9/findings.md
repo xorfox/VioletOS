@@ -747,6 +747,16 @@ does reach the Mac and a zero is a real zero.
   this coprocessor 8 is the large request, not the AOSP schema's 6. The slots
   the loader derives from that message still read uniformly, so the table it
   derives is not the message's own vtable.
+- **Starting the coprocessor needs the GSA, not just a copy.** `aoc.bin` is a
+  signed image: at offset 1024 it carries the auth-header magic `0x00434F41`
+  and generation 2, and its length field is the whole 29,076,224 bytes. The
+  kernel does not copy it - `gsa_load_aoc_fw_image()` hands the auth header and
+  the destination in the reserved DRAM to the GSA, which authenticates and loads
+  the image. Only after that does the driver write the reset trampoline (the
+  firmware's own bootloader, copied to the start of the coprocessor's SRAM),
+  configure its IOMMU from the firmware's table and release it from reset by
+  setting bit 0 of the PCU register. The GSA is a separate crypto subsystem
+  reached over a mailbox, and its driver is not part of the coprocessor module.
 - **At handoff the coprocessor is not fully started.** A chunked search whose
   report fits its hold finds, in every one of the six eight-megabyte chunks, a
   control block whose table names `control` - and in none of them, across up to
