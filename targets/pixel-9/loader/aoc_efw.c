@@ -279,7 +279,8 @@ static uint32_t tipc_vdev_notifyid;
 static uint32_t tipc_change[2];      // the kilobyte of each ring that changed
 static int tipc_descr_changed;
 static uint32_t tipc_change_at[2];   // the first changed word's offset, in bytes
-static uint32_t tipc_ring_num, tipc_ring_align, tipc_ring_size;
+static uint32_t tipc_change_val[2];  // and what it now holds
+static uint32_t tipc_ring_num, tipc_ring_align, tipc_ring_size, tipc_ring_notify;
 static int tipc_share_uncached;   // share the rings and the buffers uncached
 static int tipc_start_first;      // start the framework's device before the handshake
 static int tipc_id_kind;          // 0 the framework handle, 1 an old-style id, 2 the address
@@ -414,13 +415,19 @@ static uint8_t *tipc_wait_rx(uint32_t *len_out) {
     uint64_t state[10];
     read_cpu_state(state);
     uint64_t hz = state[3] ? state[3] : 24576000ul;
-    uint64_t deadline = read_counter() + 3 * hz;
+    uint64_t deadline = read_counter() + 5 * hz;
+    uint64_t next_kick = read_counter() + hz;
     while (read_counter() < deadline) {
         uint32_t id = 0, len = 0;
         if (vring_take(&tipc_rings[0], &id, &len)) {
             if (id >= TIPC_RX_BUFFERS) return 0;
             *len_out = len;
             return tipc_rx_buf[id];
+        }
+        // Trusty does not always answer the first kick, so kick again each second.
+        if (read_counter() >= next_kick) {
+            vring_kick(&tipc_rings[0], 0);
+            next_kick += hz;
         }
     }
     return 0;
@@ -511,7 +518,12 @@ __attribute__((unused)) static int trusty_tipc_connect(uint32_t *remote_out) {
         tipc_rings[r].base = mem;
         tipc_rings[r].num = vnum;
         tipc_rings[r].align = valign;
-        if (r == 0) { tipc_ring_num = vnum; tipc_ring_align = valign; tipc_ring_size = size; }
+        if (r == 0) {
+            tipc_ring_num = vnum;
+            tipc_ring_align = valign;
+            tipc_ring_size = size;
+            tipc_ring_notify = *(uint32_t *)(vr + 12);
+        }
         tipc_rings[r].notifyid = *(uint32_t *)(vr + 12);
         tipc_rings[r].last_used = 0;
         cache_flush((uint64_t)(uintptr_t)trusty_descr, 4096);
@@ -578,6 +590,10 @@ __attribute__((unused)) static int trusty_tipc_connect(uint32_t *remote_out) {
         uint16_t used_idx = *(uint16_t *)(used + 2);
         tipc_change_at[0] = tipc_first_change(tipc_rings[0].base, snapshot[0]) * 64u;
         tipc_change_at[1] = tipc_first_change(tipc_rings[1].base, snapshot[1]) * 64u;
+        if (tipc_change_at[0] != 0xffffffc0u)
+            tipc_change_val[0] = *(const uint32_t *)(tipc_rings[0].base + tipc_change_at[0]);
+        if (tipc_change_at[1] != 0xffffffc0u)
+            tipc_change_val[1] = *(const uint32_t *)(tipc_rings[1].base + tipc_change_at[1]);
         tipc_change[0] = tipc_change_at[0] / 1024u;
         tipc_change[1] = tipc_change_at[1] / 1024u;
         tipc_descr_changed = tipc_first_change(trusty_descr, descr_snapshot) != 0xffffffffu;
@@ -2584,6 +2600,50 @@ int tokay_aoc_efw(void) {
         if (at == 0xffffffffu * 64u || at < 15360u) return 0;
         uint32_t units = (at - 15360u) / 64u;
         return (int)(units > 15 ? 15 : units);
+#endif
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 175 || TOKAY_AOC_EFW_STAGE == 176 || TOKAY_AOC_EFW_STAGE == 177
+    {
+        // The vring descriptor's own words and the exact place Trusty wrote:
+        // stage 175 the word this side reads as the queue size, in units of
+        // four; stage 176 the word after it, capped; stage 177 the first
+        // changed word's offset beyond fifteen kilobytes, in 64-byte units.
+        uint32_t remote = 0;
+        int step = trusty_tipc_connect(&remote);
+        if (step != 8 && step != 9 && step != 10) return step;
+#if TOKAY_AOC_EFW_STAGE == 175
+        return (int)((tipc_ring_num / 4u) > 15 ? 15 : (tipc_ring_num / 4u));
+#elif TOKAY_AOC_EFW_STAGE == 176
+        uint8_t *vdev = 0;
+        (void)vdev;
+        return (int)(tipc_ring_notify > 15 ? 15 : tipc_ring_notify);
+#else
+        uint32_t at = tipc_change_at[0];
+        if (at == 0xffffffc0u || at < 15360u) return 0;
+        uint32_t units = (at - 15360u) / 64u;
+        return (int)(units > 15 ? 15 : units);
+#endif
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 178 || TOKAY_AOC_EFW_STAGE == 179
+    {
+        // What Trusty wrote and how big the queue really is, with the ladder's
+        // own answers kept out of the way: 12 when the ladder failed before the
+        // ring, 13 when the rings never changed.
+        //   0-11 the measurement (stage 178: the changed word's low four bits;
+        //        stage 179: the queue size in units of sixteen)
+        //   12   the ladder failed before the ring
+        //   13   the rings never changed
+        uint32_t remote = 0;
+        int step = trusty_tipc_connect(&remote);
+        if (step != 8 && step != 9 && step != 10) return 12;
+#if TOKAY_AOC_EFW_STAGE == 178
+        if (tipc_change_at[0] == 0xffffffc0u) return 13;
+        return (int)(tipc_change_val[0] & 0xfu);
+#else
+        if (tipc_change_at[0] == 0xffffffc0u && tipc_change_at[1] == 0xffffffc0u) return 13;
+        return (int)((tipc_ring_num / 16u) > 11 ? 11 : (tipc_ring_num / 16u));
 #endif
     }
 #endif
