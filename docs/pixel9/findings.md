@@ -830,6 +830,16 @@ does reach the Mac and a zero is a real zero.
   unit at `0x190c0000` reads zero in its control register, as it did before the
   start. The kernel's IOMMU driver is what writes the domain's page-table base
   into `+0x8404` and sets the enable bit; nothing here has done that.
+- **The second preparation message's fields are byte vectors, not scalars.**
+  The builder's first field write takes the reply's buffer and its length
+  (`ldp x21, x26, [x1]` at `0x229ff0`, then the grow at `0x22a034` by that
+  length and the write at `0x22a044` of that pointer and length), and the five
+  that follow take theirs the same way, as a {length, pointer} pair each, from
+  registers the function loads in turn. So the six fields are six byte vectors,
+  which fits the configuration's string fields - `uart_device_port`,
+  `bqr_event_mask`, `ldac_quality_mode`, the three `lpm_*_proc_node` fields,
+  `rfkill_folder_prefix`, `rfkill_type_bluetooth` and the two stage lists -
+  rather than its bools and words.
 - **Echoing the reply back is not enough.** With the bring-up done, the reply to
   the state query is sent back under union type 8 and the offload's state stays
   0. The HAL's builder does not copy the reply: it writes six fields of its own
