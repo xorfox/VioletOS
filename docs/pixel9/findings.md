@@ -830,6 +830,20 @@ does reach the Mac and a zero is a real zero.
   unit at `0x190c0000` reads zero in its control register, as it did before the
   start. The kernel's IOMMU driver is what writes the domain's page-table base
   into `+0x8404` and sets the enable bit; nothing here has done that.
+- **The offload is uninitialized, and the receive ring's credit was missing.**
+  The reply to the `QueryState` the bring-up ends with is a FlatBuffer of union
+  type 1 carrying the coprocessor's offload state, and on the handset that state
+  is 0 - uninitialized. The reference transport also gives the coprocessor back
+  the room this side makes in the receive ring, as a control message of type 4
+  with the byte count at offset 1 and the ring at offset 5; the loader never
+  did, and now does. In EFW mode with the coprocessor's own power control the
+  reference drives no power lines of its own - the coprocessor's controller
+  drives the regulator over its own mailbox in answer to `SetPower(1, 1)`, which
+  the loader sends.
+- **ConfigUART silences the coprocessor.** With `ConfigUART(115200, 1)` in the
+  bring-up nothing at all comes back on the receive ring; without it every
+  message is answered. The reference transport's own default is to leave the
+  serial port alone, and the loader now does the same.
 - **There is an open-source EFW transport, and it settles the framing.**
   `drivers/bluetooth/hci_lga_aoc.c` in `omamobile/linux-omamobile` (PR 423,
   clean-room, MIT/GPL) speaks the same protocol to the same three services. It
