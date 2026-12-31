@@ -81,9 +81,31 @@ uint64_t stage_translate(uint64_t va);
 #define AOC_SYSMMU_BASE  0x19090000ul
 
 // ---- EFW ------------------------------------------------------------------
+// The framing is the one the open-source Laguna EFW transport
+// (drivers/bluetooth/hci_lga_aoc.c in omamobile/linux-omamobile) and the stock
+// HAL both speak: a 17-byte transmit header, then a four-byte message type and
+// the body, the whole message rounded up to 32 bytes.
 #define EFW_CTL_MSG      48u
 #define EFW_AP_HDR       17u
 #define EFW_SELECTOR_HCI 8u
+
+// The message type the payload's first word carries.
+#define EFW_MSG_HCI        8u
+#define EFW_MSG_FLATBUFFER 39u
+
+// The FlatBuffer union types the coprocessor's bring-up uses.
+#define EFW_FB_ENABLE_HW   2u
+#define EFW_FB_SET_POWER   3u
+#define EFW_FB_QUERY_STATE 7u
+
+// The transmit header's byte at offset 16: a normal message, or one that asks
+// for a reply.
+#define EFW_FLAG_NORMAL       0u
+#define EFW_FLAG_EXPECT_REPLY 1u
+
+// The coprocessor's byte at offset 28: what kind of message it is.
+#define EFW_KIND_NORMAL 0u
+#define EFW_KIND_REPLY  1u
 
 static uint64_t aoc_ctrl;      // the control block, once it is found
 static uint64_t aoc_svc_ctl;   // chre_bt_offload_ctl
@@ -1706,7 +1728,6 @@ static int aoc_svc_read(uint64_t svc, uint8_t *out, uint32_t max, uint32_t *len)
     if (have < header) return 0;
     uint32_t size = (uint32_t)out[16] | ((uint32_t)out[17] << 8) |
                     ((uint32_t)out[18] << 16) | ((uint32_t)out[19] << 24);
-    if (!size) return 0;
     uint32_t total = (header + size + 31u) & ~31u;
     if (total > have) return 0;
     aoc_ring_consume(svc, total);
@@ -2133,84 +2154,139 @@ __attribute__((unused)) static int efw_handshake(void) {
 
 // One HCI command: the 17-byte header and a selector-8 payload, padded to a
 // multiple of 32 bytes in the ring.
-// The type byte at offset 16 of the transmit header: 0 is the HAL's queued
-// path, 1 its direct one, and the HAL sends HCI down the direct path whenever
-// the transport is ready.
-static uint32_t efw_ap_type = 1;
-
-// What the HAL puts in the header's first eight bytes: elapsed nanoseconds.
-static uint64_t efw_now_ns(void) {
-    uint64_t cpu[10];
-    read_cpu_state(cpu);
-    uint64_t hz = cpu[3] ? cpu[3] : 24576000ul;
-    uint64_t now = read_counter();
-    return (now / hz) * 1000000000ull + ((now % hz) * 1000000000ull) / hz;
-}
-
 // One HCI command, exactly as the HAL's SendHci builds it: a 17-byte header -
 // a timestamp, the payload size, the sequence and the type byte - then a
 // six-byte payload head - the selector 8, a flag and the H4 type - then the
 // packet. The whole message is rounded up to a multiple of 32 bytes.
-__attribute__((unused)) static int efw_send_hci(uint8_t h4, const uint8_t *hci, uint32_t len) {
+// The type byte at offset 16 of the transmit header: 0 a normal message, 1 one
+// that asks for a reply.
+static uint32_t efw_ap_type = EFW_FLAG_NORMAL;
+
+static void efw_put16(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+}
+
+static void efw_put32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+// One message on the transmit service: the 17-byte header - a timestamp the
+// reference driver leaves zero, the payload size, the sequence and the flags -
+// then the four-byte message type, the prefix and the body. The whole message
+// is rounded up to a multiple of 32 bytes.
+static int efw_send_frame(uint32_t type, uint32_t flags, const uint8_t *prefix, uint32_t prefix_len,
+                          const uint8_t *body, uint32_t body_len) {
     uint8_t msg[512];
-    uint32_t payload = 4 + 2 + len;
+    uint32_t payload = 4 + prefix_len + body_len;
     uint32_t total = EFW_AP_HDR + payload;
     uint32_t padded = (total + 31u) & ~31u;
     if (padded > sizeof msg) return 0;
     for (uint32_t i = 0; i < padded; i++) msg[i] = 0;
-    uint64_t now = efw_now_ns();
-    for (unsigned i = 0; i < 8; i++) msg[i] = (uint8_t)(now >> (8 * i));
-    msg[8] = (uint8_t)payload; msg[9] = (uint8_t)(payload >> 8);
-    msg[10] = (uint8_t)(payload >> 16); msg[11] = (uint8_t)(payload >> 24);
-    msg[12] = (uint8_t)efw_ap_seq; msg[13] = (uint8_t)(efw_ap_seq >> 8);
-    msg[14] = (uint8_t)(efw_ap_seq >> 16); msg[15] = (uint8_t)(efw_ap_seq >> 24);
-    msg[16] = (uint8_t)efw_ap_type;
-    msg[17] = EFW_SELECTOR_HCI; msg[18] = 0; msg[19] = 0; msg[20] = 0;
-    msg[21] = 0;
-    msg[22] = h4;
-    for (uint32_t i = 0; i < len; i++) msg[23 + i] = hci[i];
+    efw_put32(msg + 8, payload);
+    efw_put32(msg + 12, efw_ap_seq);
+    msg[16] = (uint8_t)flags;
+    efw_put32(msg + EFW_AP_HDR, type);
+    for (uint32_t i = 0; i < prefix_len; i++) msg[EFW_AP_HDR + 4 + i] = prefix[i];
+    for (uint32_t i = 0; i < body_len; i++) msg[EFW_AP_HDR + 4 + prefix_len + i] = body[i];
     efw_ap_seq++;
     return aoc_svc_write(aoc_svc_tx, msg, padded);
+}
+
+// One HCI packet: message type 8, then a two-byte prefix - 1 for a command and
+// 0 for data, and the H4 type - then the packet itself.
+__attribute__((unused)) static int efw_send_hci(uint8_t h4, const uint8_t *hci, uint32_t len) {
+    uint8_t prefix[2];
+    prefix[0] = (h4 == 0x01) ? 1 : 0;
+    prefix[1] = h4;
+    return efw_send_frame(EFW_MSG_HCI, EFW_FLAG_NORMAL, prefix, sizeof prefix, hci, len);
+}
+
+// The bring-up the HAL runs before any HCI, and the reference driver after it:
+// a FlatBuffer message whose union table carries two bytes.
+static int efw_send_fb_u8_2(uint32_t union_type, uint8_t field4, uint8_t field6) {
+    uint8_t fb[40];
+    for (unsigned i = 0; i < sizeof fb; i++) fb[i] = 0;
+    efw_put32(fb + 0, 12);          // the root table's offset
+    efw_put16(fb + 4, 8);           // the root vtable's size
+    efw_put16(fb + 6, 12);          // the root table's size
+    efw_put16(fb + 8, 4);           // the union type's field offset
+    efw_put16(fb + 10, 8);          // the union table's field offset
+    efw_put32(fb + 12, 8);          // back to the vtable
+    fb[16] = (uint8_t)union_type;
+    efw_put32(fb + 20, 12);         // the subtable, at 32
+    efw_put16(fb + 24, 8);          // the subtable vtable's size
+    efw_put16(fb + 26, 8);          // the subtable's size
+    efw_put16(fb + 28, 4);          // the first field
+    efw_put16(fb + 30, 6);          // the second field
+    efw_put32(fb + 32, 8);          // back to the vtable
+    fb[36] = field4;
+    fb[38] = field6;
+    return efw_send_frame(EFW_MSG_FLATBUFFER, EFW_FLAG_NORMAL, 0, 0, fb, sizeof fb);
+}
+
+// A FlatBuffer message whose union table is empty.
+static int efw_send_fb_empty(uint32_t union_type, uint32_t flags) {
+    uint8_t fb[32];
+    for (unsigned i = 0; i < sizeof fb; i++) fb[i] = 0;
+    efw_put32(fb + 0, 12);
+    efw_put16(fb + 4, 8);
+    efw_put16(fb + 6, 12);
+    efw_put16(fb + 8, 4);
+    efw_put16(fb + 10, 8);
+    efw_put32(fb + 12, 8);
+    fb[16] = (uint8_t)union_type;
+    efw_put32(fb + 20, 8);          // the subtable, at 28
+    efw_put16(fb + 24, 4);          // its empty vtable, at 24
+    efw_put16(fb + 26, 4);
+    efw_put32(fb + 28, 4);          // back to the vtable
+    return efw_send_frame(EFW_MSG_FLATBUFFER, flags, 0, 0, fb, sizeof fb);
+}
+
+// The sequence the coprocessor needs before it will carry HCI: enable its
+// hardware interface, cycle the controller's power so the regulator gets a
+// clean edge, and ask it what state it is in.
+__attribute__((unused)) static int efw_bringup(void) {
+    if (!efw_send_fb_u8_2(EFW_FB_ENABLE_HW, 1, 0)) return 0;
+    if (!efw_send_fb_u8_2(EFW_FB_SET_POWER, 0, 1)) return 0;
+    aoc_delay_us(30000);
+    if (!efw_send_fb_u8_2(EFW_FB_SET_POWER, 1, 1)) return 0;
+    aoc_delay_us(150000);
+    return efw_send_fb_empty(EFW_FB_QUERY_STATE, EFW_FLAG_EXPECT_REPLY);
 }
 
 // Read whatever the coprocessor has queued and pull the HCI event out of it.
 // The header is efw_aoc_hdr bytes; some builds put a four-byte channel index in
 // front of it, so both layouts are tried and the one whose size fits wins.
 static int efw_recv_hci(uint8_t *out, uint32_t max, uint32_t *len) {
-    // The coprocessor's header is thirty bytes for versions one to six and
-    // twenty-four for version none: its payload size is at offset 16, its
-    // sequence at 20, its message id at 24 and its kind at 28, and the payload
-    // starts at the header's size.
+    // The coprocessor's header is thirty bytes for versions one to six: its
+    // payload size is at offset 16, its sequence at 20, the sequence it replies
+    // to at 24 and its kind at 28 - 0 a normal message, 1 a reply, 2 an echo,
+    // 3 statistics. A normal message's payload starts with its message type.
     static uint8_t buf[2048];
-    uint32_t got = 0;
-    if (!aoc_svc_read(aoc_svc_rx, buf, sizeof buf, &got)) return 0;
     uint32_t header = efw_aoc_hdr ? efw_aoc_hdr : 30u;
-    if (got < header) { out_str("aoc: a short data message\n"); return 0; }
-    uint32_t size = (uint32_t)buf[16] | ((uint32_t)buf[17] << 8) |
-                    ((uint32_t)buf[18] << 16) | ((uint32_t)buf[19] << 24);
-    uint32_t id = (uint32_t)buf[24] | ((uint32_t)buf[25] << 8) |
-                  ((uint32_t)buf[26] << 16) | ((uint32_t)buf[27] << 24);
-    if (!size || header + size > got) {
-        out_str("aoc: a data message of "); out_dec(got);
-        out_str(" bytes with a size of "); out_dec(size); out_char('\n');
-        return 0;
+    for (int attempt = 0; attempt < 8; attempt++) {
+        uint32_t got = 0;
+        if (!aoc_svc_read(aoc_svc_rx, buf, sizeof buf, &got)) return 0;
+        if (got < header) return 0;
+        uint32_t size = (uint32_t)buf[16] | ((uint32_t)buf[17] << 8) |
+                        ((uint32_t)buf[18] << 16) | ((uint32_t)buf[19] << 24);
+        if (buf[28] != EFW_KIND_NORMAL) continue;          // a reply, an echo, statistics
+        if (size < 4 || header + size > got) continue;
+        const uint8_t *payload = buf + header;
+        uint32_t type = (uint32_t)payload[0] | ((uint32_t)payload[1] << 8) |
+                        ((uint32_t)payload[2] << 16) | ((uint32_t)payload[3] << 24);
+        if (type != EFW_MSG_HCI) continue;
+        uint32_t take = size - 4;
+        if (take > max) take = max;
+        for (uint32_t i = 0; i < take; i++) out[i] = payload[4 + i];
+        *len = take;
+        return 1;
     }
-    const uint8_t *payload = buf + header;
-    uint32_t take = size;
-    // The selector travels in the payload on some builds and in the header's
-    // id on others; either way it is followed by a flag and the H4 type.
-    uint32_t selector = take >= 4 ? ((uint32_t)payload[0] | ((uint32_t)payload[1] << 8) |
-                                    ((uint32_t)payload[2] << 16) | ((uint32_t)payload[3] << 24)) : 0;
-    if (selector == EFW_SELECTOR_HCI) { payload += 6; take -= 6; }
-    else if (id == EFW_SELECTOR_HCI) { payload += 2; take -= 2; }
-    else {
-        out_str("aoc: a data message that is not HCI, id "); out_dec(id); out_char('\n');
-        return 0;
-    }
-    if (take > max) take = max;
-    for (uint32_t i = 0; i < take; i++) out[i] = payload[i];
-    *len = take;
-    return 1;
+    return 0;
 }
 
 // Wait for a Command Complete for `opcode`; returns the status, -1 when nothing
@@ -5944,6 +6020,384 @@ int tokay_aoc_efw(void) {
             return (i <= 48) ? 26 : 27;
         }
         return 21;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 240
+    {
+        // What the coprocessor puts on the control queue after the HCI Reset:
+        // stage 236 showed the queue holds a message this side never reads, and
+        // the HAL answers several types - 4 an acknowledgement, 7 a resume.
+        //   0-19 the ladder of stage 226
+        //   20   nothing on the control queue
+        //   21-27 the first message's type, from 21
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        int step = trusty_link_open(&remote);
+        if (step != 12) return step;
+        aoc_load_only = 1;
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded != 8) return 13;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 14;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 14;
+        if (trusty_box_len < 12) return 14;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        if (err || state != 2) return 14;
+        uint64_t cpu[10];
+        read_cpu_state(cpu);
+        uint64_t hz = cpu[3] ? cpu[3] : 24576000ul;
+        uint64_t deadline = read_counter() + 6 * hz;
+        uint32_t magic = 0;
+        aoc_ctrl = AOC_DRAM_BASE + aoc_ipc_offset;
+        int found = 0;
+        while (read_counter() < deadline) {
+            cache_sync(aoc_ctrl, 64);
+            if (!rd32(aoc_ctrl, &magic) && magic == AOC_MAGIC) { found = 1; break; }
+        }
+        if (!found) return 15;
+        cache_sync(aoc_ctrl, 4096);
+        if (!aoc_find_service("com.google.chre")) return 16;
+        chre_load_nanoapp(0x4761726d, 1, 0x10000, 0);
+        cache_sync(aoc_ctrl, 4096);
+        aoc_svc_ctl = aoc_find_service("chre_bt_offload_ctl");
+        aoc_svc_tx = aoc_find_service("chre_bt_offload_data_tx");
+        aoc_svc_rx = aoc_find_service("chre_bt_offload_data_rx");
+        if (!aoc_svc_ctl || !aoc_svc_tx || !aoc_svc_rx) return 17;
+        efw_ctl_send(0, 0, 0);
+        static uint8_t msg[512];
+        uint32_t len = 0;
+        int paused = 0, synced = 0, sent2 = 0;
+        deadline = read_counter() + 8 * hz;
+        while (read_counter() < deadline && !synced) {
+            if (!aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &len)) continue;
+            if (msg[0] == 1) {
+                paused = 1;
+                aoc_svc_drain(aoc_svc_rx);
+                if (!sent2) {
+                    static uint8_t request[EFW_CTL_MSG];
+                    for (unsigned i = 0; i < EFW_CTL_MSG; i++) request[i] = 0;
+                    request[0] = 2;
+                    request[1] = EFW_AP_HDR; request[2] = 0; request[3] = 0; request[4] = 0;
+                    request[5] = 1; request[6] = 3; request[7] = 0;
+                    aoc_queue_write(aoc_svc_ctl, request, EFW_CTL_MSG);
+                    sent2 = 1;
+                }
+            }
+            if (msg[0] == 3) synced = 1;
+        }
+        if (!paused) return 18;
+        if (!synced) return 19;
+        efw_ap_type = 1;
+        static const uint8_t reset[] = { 0x03, 0x0c, 0x00 };
+        efw_send_hci(0x01, reset, sizeof reset);
+        uint32_t ctl_len = 0;
+        int have = 0;
+        deadline = read_counter() + 3 * hz;
+        while (read_counter() < deadline && !have) {
+            if (aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &ctl_len)) have = 1;
+        }
+        if (!have) return 20;
+        out_str("aoc: the control message after the Reset is type ");
+        out_dec(msg[0]); out_str(" and "); out_dec(ctl_len); out_str(" bytes\n");
+        for (uint32_t i = 0; i < ctl_len && i < 16; i++) {
+            out_hex(msg[i]); out_char(' ');
+        }
+        out_char('\n');
+        return (int)(21 + (msg[0] > 6 ? 6 : msg[0]));
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 241
+    {
+        // What kind of message the coprocessor puts on the receive ring after
+        // the HCI Reset: its payload size is zero, so it is either an
+        // acknowledgement or a message this side does not recognise.
+        //   0-19 the ladder of stage 226
+        //   20   nothing on the ring
+        //   21   kind 1, id 0
+        //   22   kind 1, id 8
+        //   23   kind 1, another id
+        //   24   another kind, id 0
+        //   25   another kind, id 8
+        //   26   another kind, another id
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        int step = trusty_link_open(&remote);
+        if (step != 12) return step;
+        aoc_load_only = 1;
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded != 8) return 13;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 14;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 14;
+        if (trusty_box_len < 12) return 14;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        if (err || state != 2) return 14;
+        uint64_t cpu[10];
+        read_cpu_state(cpu);
+        uint64_t hz = cpu[3] ? cpu[3] : 24576000ul;
+        uint64_t deadline = read_counter() + 6 * hz;
+        uint32_t magic = 0;
+        aoc_ctrl = AOC_DRAM_BASE + aoc_ipc_offset;
+        int found = 0;
+        while (read_counter() < deadline) {
+            cache_sync(aoc_ctrl, 64);
+            if (!rd32(aoc_ctrl, &magic) && magic == AOC_MAGIC) { found = 1; break; }
+        }
+        if (!found) return 15;
+        cache_sync(aoc_ctrl, 4096);
+        if (!aoc_find_service("com.google.chre")) return 16;
+        chre_load_nanoapp(0x4761726d, 1, 0x10000, 0);
+        cache_sync(aoc_ctrl, 4096);
+        aoc_svc_ctl = aoc_find_service("chre_bt_offload_ctl");
+        aoc_svc_tx = aoc_find_service("chre_bt_offload_data_tx");
+        aoc_svc_rx = aoc_find_service("chre_bt_offload_data_rx");
+        if (!aoc_svc_ctl || !aoc_svc_tx || !aoc_svc_rx) return 17;
+        efw_ctl_send(0, 0, 0);
+        static uint8_t msg[512];
+        uint32_t len = 0;
+        int paused = 0, synced = 0, sent2 = 0;
+        deadline = read_counter() + 8 * hz;
+        while (read_counter() < deadline && !synced) {
+            if (!aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &len)) continue;
+            if (msg[0] == 1) {
+                paused = 1;
+                aoc_svc_drain(aoc_svc_rx);
+                if (!sent2) {
+                    static uint8_t request[EFW_CTL_MSG];
+                    for (unsigned i = 0; i < EFW_CTL_MSG; i++) request[i] = 0;
+                    request[0] = 2;
+                    request[1] = EFW_AP_HDR; request[2] = 0; request[3] = 0; request[4] = 0;
+                    request[5] = 1; request[6] = 3; request[7] = 0;
+                    aoc_queue_write(aoc_svc_ctl, request, EFW_CTL_MSG);
+                    sent2 = 1;
+                }
+            }
+            if (msg[0] == 3) synced = 1;
+        }
+        if (!paused) return 18;
+        if (!synced) return 19;
+        efw_ap_type = 1;
+        static const uint8_t reset[] = { 0x03, 0x0c, 0x00 };
+        efw_send_hci(0x01, reset, sizeof reset);
+        static uint8_t buf[2048];
+        uint32_t have = 0;
+        deadline = read_counter() + 3 * hz;
+        while (read_counter() < deadline) {
+            have = aoc_ring_peek(aoc_svc_rx, buf, sizeof buf);
+            if (have) break;
+        }
+        if (!have) return 20;
+        uint32_t id = (uint32_t)buf[24] | ((uint32_t)buf[25] << 8) |
+                      ((uint32_t)buf[26] << 16) | ((uint32_t)buf[27] << 24);
+        uint32_t kind = buf[28];
+        out_str("aoc: the ring holds "); out_dec(have); out_str(" bytes, id ");
+        out_dec(id); out_str(" kind "); out_dec(kind); out_char('\n');
+        for (uint32_t i = 0; i < have && i < 32; i++) { out_hex(buf[i]); out_char(' '); }
+        out_char('\n');
+        if (kind == 1) return (id == 0) ? 21 : (id == EFW_SELECTOR_HCI ? 22 : 23);
+        return (id == 0) ? 24 : (id == EFW_SELECTOR_HCI ? 25 : 26);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 242
+    {
+        // The whole sequence the HAL and the open-source Laguna transport run:
+        // the control handshake, the FlatBuffer bring-up that enables the
+        // coprocessor's hardware interface and cycles the controller's power,
+        // then HCI Reset with the two prefix bytes its message type 8 carries.
+        //   0-19 the ladder of stage 226
+        //   20   nothing came back at all
+        //   21   a reply came back and no HCI event did
+        //   22   an HCI event came back that is not the Command Complete
+        //   23   the Command Complete came back with a nonzero status
+        //   24   HCI Reset was answered with status 0
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        int step = trusty_link_open(&remote);
+        if (step != 12) return step;
+        aoc_load_only = 1;
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded != 8) return 13;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 14;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 14;
+        if (trusty_box_len < 12) return 14;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        if (err || state != 2) return 14;
+        uint64_t cpu[10];
+        read_cpu_state(cpu);
+        uint64_t hz = cpu[3] ? cpu[3] : 24576000ul;
+        uint64_t deadline = read_counter() + 6 * hz;
+        uint32_t magic = 0;
+        aoc_ctrl = AOC_DRAM_BASE + aoc_ipc_offset;
+        int found = 0;
+        while (read_counter() < deadline) {
+            cache_sync(aoc_ctrl, 64);
+            if (!rd32(aoc_ctrl, &magic) && magic == AOC_MAGIC) { found = 1; break; }
+        }
+        if (!found) return 15;
+        cache_sync(aoc_ctrl, 4096);
+        if (!aoc_find_service("com.google.chre")) return 16;
+        chre_load_nanoapp(0x4761726d, 1, 0x10000, 0);
+        cache_sync(aoc_ctrl, 4096);
+        aoc_svc_ctl = aoc_find_service("chre_bt_offload_ctl");
+        aoc_svc_tx = aoc_find_service("chre_bt_offload_data_tx");
+        aoc_svc_rx = aoc_find_service("chre_bt_offload_data_rx");
+        if (!aoc_svc_ctl || !aoc_svc_tx || !aoc_svc_rx) return 17;
+        efw_ctl_send(0, 0, 0);
+        static uint8_t msg[512];
+        uint32_t len = 0;
+        int paused = 0, synced = 0, sent2 = 0;
+        deadline = read_counter() + 8 * hz;
+        while (read_counter() < deadline && !synced) {
+            if (!aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &len)) continue;
+            if (msg[0] == 1) {
+                paused = 1;
+                aoc_svc_drain(aoc_svc_rx);
+                if (!sent2) {
+                    static uint8_t request[EFW_CTL_MSG];
+                    for (unsigned i = 0; i < EFW_CTL_MSG; i++) request[i] = 0;
+                    request[0] = 2;
+                    request[1] = EFW_AP_HDR; request[2] = 0; request[3] = 0; request[4] = 0;
+                    request[5] = 1; request[6] = 3; request[7] = 0;
+                    aoc_queue_write(aoc_svc_ctl, request, EFW_CTL_MSG);
+                    sent2 = 1;
+                }
+            }
+            if (msg[0] == 3) synced = 1;
+        }
+        if (!paused) return 18;
+        if (!synced) return 19;
+        if (!efw_bringup()) { out_str("aoc: the bring-up did not go out\n"); return 20; }
+        static const uint8_t reset[] = { 0x03, 0x0c, 0x00 };
+        if (!efw_send_hci(0x01, reset, sizeof reset)) return 20;
+        static uint8_t event[256];
+        uint32_t got = 0;
+        int have = 0;
+        deadline = read_counter() + 3 * hz;
+        while (read_counter() < deadline && !have) {
+            if (efw_recv_hci(event, sizeof event, &got)) have = 1;
+            else aoc_delay_us(2000);
+        }
+        if (!have) return 21;
+        out_str("aoc: an HCI event of "); out_dec(got); out_str(" bytes\n");
+        if (got >= 6 && event[0] == 0x0e && event[3] == 0x03 && event[4] == 0x0c) {
+            out_str("aoc: HCI Reset answered with status "); out_dec(event[5]);
+            out_char('\n');
+            return event[5] ? 23 : 24;
+        }
+        return 22;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 243
+    {
+        // The same sequence with a longer wait, and a look at whether anything
+        // at all comes back on the receive ring: the controller needs time to
+        // come up after its power is cycled.
+        //   0-19 the ladder of stage 226
+        //   20   nothing came back on the ring at all
+        //   21   only replies came back
+        //   22   an HCI event came back that is not the Command Complete
+        //   23   the Command Complete came back with a nonzero status
+        //   24   HCI Reset was answered with status 0
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        int step = trusty_link_open(&remote);
+        if (step != 12) return step;
+        aoc_load_only = 1;
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded != 8) return 13;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 14;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 14;
+        if (trusty_box_len < 12) return 14;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        if (err || state != 2) return 14;
+        uint64_t cpu[10];
+        read_cpu_state(cpu);
+        uint64_t hz = cpu[3] ? cpu[3] : 24576000ul;
+        uint64_t deadline = read_counter() + 6 * hz;
+        uint32_t magic = 0;
+        aoc_ctrl = AOC_DRAM_BASE + aoc_ipc_offset;
+        int found = 0;
+        while (read_counter() < deadline) {
+            cache_sync(aoc_ctrl, 64);
+            if (!rd32(aoc_ctrl, &magic) && magic == AOC_MAGIC) { found = 1; break; }
+        }
+        if (!found) return 15;
+        cache_sync(aoc_ctrl, 4096);
+        if (!aoc_find_service("com.google.chre")) return 16;
+        chre_load_nanoapp(0x4761726d, 1, 0x10000, 0);
+        cache_sync(aoc_ctrl, 4096);
+        aoc_svc_ctl = aoc_find_service("chre_bt_offload_ctl");
+        aoc_svc_tx = aoc_find_service("chre_bt_offload_data_tx");
+        aoc_svc_rx = aoc_find_service("chre_bt_offload_data_rx");
+        if (!aoc_svc_ctl || !aoc_svc_tx || !aoc_svc_rx) return 17;
+        efw_ctl_send(0, 0, 0);
+        static uint8_t msg[512];
+        uint32_t len = 0;
+        int paused = 0, synced = 0, sent2 = 0;
+        deadline = read_counter() + 8 * hz;
+        while (read_counter() < deadline && !synced) {
+            if (!aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &len)) continue;
+            if (msg[0] == 1) {
+                paused = 1;
+                aoc_svc_drain(aoc_svc_rx);
+                if (!sent2) {
+                    static uint8_t request[EFW_CTL_MSG];
+                    for (unsigned i = 0; i < EFW_CTL_MSG; i++) request[i] = 0;
+                    request[0] = 2;
+                    request[1] = EFW_AP_HDR; request[2] = 0; request[3] = 0; request[4] = 0;
+                    request[5] = 1; request[6] = 3; request[7] = 0;
+                    aoc_queue_write(aoc_svc_ctl, request, EFW_CTL_MSG);
+                    sent2 = 1;
+                }
+            }
+            if (msg[0] == 3) synced = 1;
+        }
+        if (!paused) return 18;
+        if (!synced) return 19;
+        if (!efw_bringup()) return 20;
+        static const uint8_t reset[] = { 0x03, 0x0c, 0x00 };
+        if (!efw_send_hci(0x01, reset, sizeof reset)) return 20;
+        static uint8_t buf[2048];
+        static uint8_t event[256];
+        uint32_t got = 0;
+        int saw_any = 0, have = 0;
+        deadline = read_counter() + 8 * hz;
+        while (read_counter() < deadline && !have) {
+            uint32_t peeked = aoc_ring_peek(aoc_svc_rx, buf, sizeof buf);
+            if (peeked) saw_any = 1;
+            if (efw_recv_hci(event, sizeof event, &got)) have = 1;
+            else aoc_delay_us(2000);
+        }
+        if (!have) return saw_any ? 21 : 20;
+        out_str("aoc: an HCI event of "); out_dec(got); out_str(" bytes\n");
+        if (got >= 6 && event[0] == 0x0e && event[3] == 0x03 && event[4] == 0x0c) {
+            out_str("aoc: HCI Reset answered with status "); out_dec(event[5]);
+            out_char('\n');
+            return event[5] ? 23 : 24;
+        }
+        return 22;
     }
 #endif
 #if TOKAY_AOC_EFW_STAGE == 131

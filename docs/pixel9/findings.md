@@ -830,6 +830,26 @@ does reach the Mac and a zero is a real zero.
   unit at `0x190c0000` reads zero in its control register, as it did before the
   start. The kernel's IOMMU driver is what writes the domain's page-table base
   into `+0x8404` and sets the enable bit; nothing here has done that.
+- **There is an open-source EFW transport, and it settles the framing.**
+  `drivers/bluetooth/hci_lga_aoc.c` in `omamobile/linux-omamobile` (PR 423,
+  clean-room, MIT/GPL) speaks the same protocol to the same three services. It
+  confirms the 17-byte transmit header (a timestamp it leaves zero, the payload
+  size at 8, the sequence at 12, a flags byte at 16), the four-byte message type
+  at 17 and the 32-byte alignment - and it names the two bytes this side had
+  wrong: the flags byte is 0 for a normal message and 1 for one that expects a
+  reply, and the byte after the message type is 1 for an HCI command and 0 for
+  data. It also names the coprocessor's header: the payload size at 16, the
+  sequence at 20, **the sequence it replies to at 24** and a kind byte at 28 -
+  0 a normal message, 1 a reply, 2 an echo, 3 statistics.
+- **The bring-up the HAL runs before any HCI is a FlatBuffer message.** Message
+  type 39 carries a FlatBuffer whose union type is 2 EnableHWInterface, 3
+  SetPower, 4 SetLpm, 5 ConfigUART, 6 DumpDebug or 7 QueryState. The reference
+  driver sends `EnableHW(1, 0)`, `SetPower(0, 1)`, waits 30 ms, `SetPower(1, 1)`,
+  waits 150 ms and then `QueryState` with the reply flag set. The loader now
+  sends that sequence and its messages are answered: every message the loader
+  sends comes back as a reply frame. Still no normal frame carrying an HCI event
+  arrives, even eight seconds after the Reset, so the controller does not answer
+  yet.
 - **The data services are rings, and writing them as queues is what the fatal
   error was about.** A service's flags carry its type in bits 16-18: 0 a queue
   of fixed slots, 1 a ring of bytes, 2 a buffer. On the handset the control

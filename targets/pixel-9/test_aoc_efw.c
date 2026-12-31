@@ -171,17 +171,16 @@ static void coprocessor_data(void) {
     unsigned o = 0;
     memset(out, 0, sizeof out);
     // The coprocessor's thirty-byte header: the payload size at 16, the
-    // sequence at 20, the kind at 28, and the payload at the header's size.
-    uint32_t pl = 4 + 2 + e;
+    // sequence at 20, the sequence it replies to at 24 and the kind at 28 -
+    // 0 a normal message. The payload is the message type and the event.
+    uint32_t pl = 4 + e;
     memcpy(out + 16, &pl, 4);
     uint32_t seq = 1;
     memcpy(out + 20, &seq, 4);
-    out[28] = 1;
+    out[28] = 0;
     o = 30;
     uint32_t sel = 8;
     memcpy(out + o, &sel, 4); o += 4;
-    out[o++] = 0;                                          // flag
-    out[o++] = 0x04;                                       // H4 event
     memcpy(out + o, event, e); o += e;
     ring_append(svc_rx, 0, out, (o + 31u) & ~31u);
 }
