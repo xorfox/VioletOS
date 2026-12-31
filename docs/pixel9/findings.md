@@ -757,6 +757,16 @@ does reach the Mac and a zero is a real zero.
   configure its IOMMU from the firmware's table and release it from reset by
   setting bit 0 of the PCU register. The GSA is a separate crypto subsystem
   reached over a mailbox, and its driver is not part of the coprocessor module.
+- **The GSA answers, and it says the coprocessor has no firmware at handoff.**
+  The GSA's non-secure mailbox at `0x16490000` is reachable from the loader, and
+  it accepts the coprocessor-management command (`GSA_MB_CMD_AOC_CMD`, 91) with
+  `GSA_AOC_GET_STATE`: sixteen shared registers carry the command, its argument
+  count and its arguments, the host raises the request interrupt in the second
+  interrupt set (`+0x40`) and the GSA answers by raising the response interrupt
+  in the first (`+0x30` masked status). The exchange returned an answer with one
+  argument, and that argument was `0` - `GSA_AOC_STATE_INACTIVE`: no firmware is
+  loaded and the coprocessor is held in reset. The same build reporting a known
+  constant decoded to exactly that constant, so the reading is exact.
 - **At handoff the coprocessor is not fully started.** A chunked search whose
   report fits its hold finds, in every one of the six eight-megabyte chunks, a
   control block whose table names `control` - and in none of them, across up to

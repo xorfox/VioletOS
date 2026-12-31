@@ -91,6 +91,83 @@ static void aoc_delay_us(uint64_t us) {
 static int rd32(uint64_t addr, uint32_t *out) { return probe_read32(addr, out); }
 static int wr32(uint64_t addr, uint32_t value) { return probe_write32(addr, value); }
 
+void read_cpu_state(uint64_t out[10]);
+
+// ---- the GSA's non-secure mailbox -----------------------------------------
+// google-modules/soc/gs/drivers/soc/google/gsa/gsa_mbox.c: sixteen shared
+// registers carry the command, its argument count and its arguments; the host
+// raises the request interrupt in the second interrupt set, and the GSA
+// answers by raising the response interrupt in the first. The coprocessor's
+// firmware is signed and the driver hands it to the GSA, which authenticates
+// it, locks the memory it was loaded into and starts the coprocessor - so
+// whether the coprocessor is running at all is the GSA's answer to give.
+#define GSA_MBOX_BASE    0x16490000ul
+#define GSA_MBOX_MCUCTLR 0x00u
+#define GSA_MBOX_INTCR0  0x24u
+#define GSA_MBOX_INTMR0  0x28u
+#define GSA_MBOX_INTSR0  0x2cu
+#define GSA_MBOX_INTMSR0 0x30u
+#define GSA_MBOX_INTGR1  0x40u
+#define GSA_MBOX_SR(n)   (0x80u + 4u * (n))
+#define GSA_MBOX_RSP     (1u << 31)
+#define GSA_CMD_AOC_CMD  91u
+#define GSA_AOC_GET_STATE 0u
+#define GSA_AOC_START     1u
+
+// The coprocessor's own blocks: blk_aoc is its SRAM, and pcu-base inside it is
+// the power control unit whose first register holds the reset release the
+// driver writes when it starts the coprocessor itself.
+#define AOC_SRAM_BASE 0x17000000ul
+#define AOC_PCU_BASE  0x1400000ul
+#define AOC_PCU_RESET_CONTROL 0x0u
+#define AOC_PCU_REVISION      0xf000u
+
+// One mailbox exchange. Returns 0 when the mailbox cannot be reached, 1 when
+// the GSA did not answer within two seconds, 2 when the answer is for another
+// command, 3 when the GSA reported an error and 4 when it answered; the
+// arguments it sent back are then in rsp.
+__attribute__((unused)) static int gsa_mbox_cmd(uint32_t cmd, const uint32_t *args, unsigned argc,
+                                                uint32_t *rsp, unsigned *rsp_argc, uint32_t *rsp_err) {
+    uint32_t mask = 0;
+    // Everything masked while the request is written: whatever ran before this
+    // image left the mailbox in its own state.
+    if (wr32(GSA_MBOX_BASE + GSA_MBOX_INTMR0, 0xffffu)) return 0;
+    if (wr32(GSA_MBOX_BASE + GSA_MBOX_SR(0), cmd)) return 0;
+    if (wr32(GSA_MBOX_BASE + GSA_MBOX_SR(1), argc)) return 0;
+    for (unsigned i = 0; i < argc; i++)
+        if (wr32(GSA_MBOX_BASE + GSA_MBOX_SR(2 + i), args[i])) return 0;
+    if (wr32(GSA_MBOX_BASE + GSA_MBOX_INTCR0, 1u)) return 0;    // drop an old response
+    if (rd32(GSA_MBOX_BASE + GSA_MBOX_INTMR0, &mask)) return 0;
+    if (wr32(GSA_MBOX_BASE + GSA_MBOX_INTMR0, mask & ~1u)) return 0;
+    if (wr32(GSA_MBOX_BASE + GSA_MBOX_INTGR1, 1u)) return 0;    // raise the request
+
+    uint64_t state[10];
+    read_cpu_state(state);
+    uint64_t hz = state[3] ? state[3] : 24576000ul;
+    uint64_t deadline = read_counter() + 2 * hz;
+    uint32_t status = 0;
+    int answered = 0;
+    while (read_counter() < deadline) {
+        if (rd32(GSA_MBOX_BASE + GSA_MBOX_INTMSR0, &status)) return 0;
+        if (status & 1u) { answered = 1; break; }
+    }
+    uint32_t rcmd = 0, rerr = 0, rargc = 0;
+    if (rd32(GSA_MBOX_BASE + GSA_MBOX_SR(0), &rcmd) ||
+        rd32(GSA_MBOX_BASE + GSA_MBOX_SR(1), &rerr) ||
+        rd32(GSA_MBOX_BASE + GSA_MBOX_SR(2), &rargc)) return 0;
+    // Clear and mask the response interrupt again, as the driver does.
+    wr32(GSA_MBOX_BASE + GSA_MBOX_INTCR0, 1u);
+    wr32(GSA_MBOX_BASE + GSA_MBOX_INTMR0, mask | 1u);
+    *rsp_err = rerr;
+    *rsp_argc = rargc;
+    if (!answered) return 1;
+    if (rcmd != (cmd | GSA_MBOX_RSP)) return 2;
+    if (rerr) return 3;
+    for (unsigned i = 0; i < rargc && i < 8; i++)
+        if (rd32(GSA_MBOX_BASE + GSA_MBOX_SR(3 + i), &rsp[i])) return 0;
+    return 4;
+}
+
 static int region_read(uint64_t svc, unsigned dir, unsigned field, uint32_t *out) {
     return rd32(svc + AOC_SVC_REGIONS + dir * AOC_REGION_SIZE + field, out);
 }
@@ -792,6 +869,88 @@ __attribute__((unused)) static int efw_call(uint16_t opcode, uint8_t *params, ui
 //   7  the transport is configured
 //   8  HCI Reset was answered through the coprocessor
 int tokay_aoc_efw(void) {
+#if TOKAY_AOC_EFW_STAGE == 100
+    {
+        // What the GSA says the coprocessor's state is: 0 inactive (no
+        // firmware, held in reset), 1 loaded (firmware in place, still in
+        // reset), 2 running. The driver asks over the trusted channel; the
+        // non-secure mailbox carries the same command id, so this asks there.
+        //   0  the mailbox cannot be reached
+        //   1  the GSA did not answer
+        //   2  the answer is for another command
+        //   3  the GSA reported an error
+        //   4  the coprocessor is inactive
+        //   5  its firmware is loaded and it is still in reset
+        //   6  it is running
+        //   7  the GSA answered with no state
+        //   8  a state this driver does not know
+        uint32_t arg = GSA_AOC_GET_STATE, rsp[8] = {0}, err = 0, argc = 0;
+        int rc = gsa_mbox_cmd(GSA_CMD_AOC_CMD, &arg, 1, rsp, &argc, &err);
+        out_str("gsa: the exchange returned "); out_dec(rc);
+        out_str(", err "); out_dec(err); out_str(", argc "); out_dec(argc);
+        if (argc) { out_str(", first argument "); out_hex(rsp[0]); }
+        out_char('\n');
+        if (rc != 4) return rc;
+        if (!argc) return 7;
+        if (rsp[0] > 2) return 8;
+        return (int)(4 + rsp[0]);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 101
+    {
+        // The mailbox's own registers, so that "cannot be reached" and "did not
+        // answer" can be told apart, and so a mailbox left in a strange state
+        // is visible.
+        //   0  a read faulted
+        //   1  every register reads as all ones: the mailbox is not there
+        //   2  the mailbox reads and nothing is pending
+        //   3  a response is pending
+        //   4  the control register is not zero
+        uint32_t v[5] = {0, 0, 0, 0, 0};
+        if (rd32(GSA_MBOX_BASE + GSA_MBOX_MCUCTLR, &v[0]) ||
+            rd32(GSA_MBOX_BASE + GSA_MBOX_INTSR0, &v[1]) ||
+            rd32(GSA_MBOX_BASE + GSA_MBOX_INTMSR0, &v[2]) ||
+            rd32(GSA_MBOX_BASE + GSA_MBOX_INTMR0, &v[3]) ||
+            rd32(GSA_MBOX_BASE + GSA_MBOX_SR(0), &v[4])) {
+            out_str("gsa: the mailbox does not read\n");
+            return 0;
+        }
+        out_str("gsa: control "); out_hex(v[0]); out_str(" status "); out_hex(v[1]);
+        out_str(" masked "); out_hex(v[2]); out_str(" mask "); out_hex(v[3]);
+        out_str(" sr0 "); out_hex(v[4]); out_char('\n');
+        if (v[0] == 0xffffffffu && v[1] == 0xffffffffu && v[3] == 0xffffffffu) return 1;
+        if (v[1] & 1u) return 3;
+        if (v[0]) return 4;
+        return 2;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 102
+    {
+        // The coprocessor's own reset control, read from the application
+        // processor: bit 0 is the release the driver writes when it starts the
+        // coprocessor itself. The window needs the same bypass as the reserved
+        // DRAM.
+        //   0  the read faulted
+        //   1  the register reads as all ones
+        //   2  the coprocessor is out of reset
+        //   3  it is held in reset
+        for (unsigned n = 0; n <= 32; n++) {
+            if (n == 31) continue;
+            wr32(AOC_SSMT_BASE + 0x4000u + 4u * n, 0x80000000u);
+            wr32(AOC_SSMT_BASE + 0x4200u + 4u * n, 0x80000000u);
+        }
+        uint32_t reset = 0, revision = 0;
+        if (rd32(AOC_SRAM_BASE + AOC_PCU_BASE + AOC_PCU_RESET_CONTROL, &reset) ||
+            rd32(AOC_SRAM_BASE + AOC_PCU_BASE + AOC_PCU_REVISION, &revision)) {
+            out_str("aoc: the power control unit does not read\n");
+            return 0;
+        }
+        out_str("aoc: the reset control is "); out_hex(reset);
+        out_str(" revision "); out_hex(revision); out_char('\n');
+        if (reset == 0xffffffffu) return 1;
+        return (reset & 1u) ? 2 : 3;
+    }
+#endif
 #if TOKAY_AOC_EFW_STAGE == 9
     // The control: the same call path, returning a known value and touching
     // nothing at all.
