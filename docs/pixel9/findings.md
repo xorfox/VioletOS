@@ -830,6 +830,12 @@ does reach the Mac and a zero is a real zero.
   unit at `0x190c0000` reads zero in its control register, as it did before the
   start. The kernel's IOMMU driver is what writes the domain's page-table base
   into `+0x8404` and sets the enable bit; nothing here has done that.
+- **The coprocessor answers the HCI Reset with a fatal error.** The answer does
+  not come on the data queue at all: it comes on the control queue as a type 5
+  message, which the HAL logs as "fatal error (%hhu) notification from AOC side",
+  and the code in its second byte is 5. So the transport is configured and the
+  command reaches the coprocessor, and what this side puts in the transmit
+  header is wrong enough that the coprocessor gives up on the exchange.
 - **The coprocessor takes the HCI Reset, and the answer is not being read.** With
   the Reset on the transmit queue, the queue's read index moves - the coprocessor
   consumes it - and both the receive queue and the control queue hold something
