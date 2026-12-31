@@ -1691,6 +1691,7 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
         ("tokay_bt_probe_patch_first", ["targets/pixel-9/test_bt_probe.c"], "build/tests/tokay-bt-probe-patch-first", [*wlan_c_flags, "-Werror", "-DTOKAY_BT_PATCH", "-DTOKAY_BT_PATCH_FIRST", "-DTOKAY_BT_PATCH_BAUD=2000000ull"]),
         ("tokay_bt_probe_patch_probe", ["targets/pixel-9/test_bt_probe.c"], "build/tests/tokay-bt-probe-patch-probe", [*wlan_c_flags, "-Werror", "-DTOKAY_BT_PATCH", "-DTOKAY_BT_PATCH_PROBE=8", "-DTOKAY_BT_PATCH_BAUD=2000000ull"]),
         ("tokay_bt_probe_pins", ["targets/pixel-9/test_bt_probe.c"], "build/tests/tokay-bt-probe-pins", [*wlan_c_flags, "-Werror", "-DTOKAY_BT_PINS"]),
+        ("tokay_aoc_efw", ["targets/pixel-9/test_aoc_efw.c"], "build/tests/tokay-aoc-efw", [*wlan_c_flags, "-Werror", "-DTOKAY_AOC_EFW_STAGE=4", "-DTOKAY_AOC_EFW_SCAN=262144ul"]),
         ("tokay_bt_probe_oldpins", ["targets/pixel-9/test_bt_probe.c"], "build/tests/tokay-bt-probe-oldpins", [*wlan_c_flags, "-Werror", "-DTOKAY_BT_OLD_PINS"]),
         ("tokay_wifi_probe", ["targets/pixel-9/test_wifi_probe.c"], "build/tests/tokay-wifi-probe", [*wlan_c_flags, "-Werror"]),
         ("tokay_wifi_probe_stage2", ["targets/pixel-9/test_wifi_probe.c"], "build/tests/tokay-wifi-probe-stage2", [*wlan_c_flags, "-Werror", "-DTOKAY_WIFI_STAGE=2"]),

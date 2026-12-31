@@ -64,6 +64,11 @@ uint64_t stage_translate(uint64_t va);
 #define AOC_MBOX_STRIDE 0x20000ul
 #define AOC_MBOX_INTGR0 0x20u
 
+// The coprocessor's own blocks, from the device tree's reg-names: ssmt_aoc and
+// aoc_s2mpu.
+#define AOC_SSMT_BASE    0x19060000ul
+#define AOC_S2MPU_BASE   0x190c0000ul
+
 // ---- EFW ------------------------------------------------------------------
 #define EFW_CTL_MSG      48u
 #define EFW_AP_HDR       17u
@@ -325,21 +330,27 @@ __attribute__((unused)) static int efw_send_hci(uint8_t h4, const uint8_t *hci, 
 // The header is efw_aoc_hdr bytes; some builds put a four-byte channel index in
 // front of it, so both layouts are tried and the one whose size fits wins.
 static int efw_recv_hci(uint8_t *out, uint32_t max, uint32_t *len) {
+    // The coprocessor's header is thirty bytes, and in the ring it can be
+    // preceded by a four-byte channel index: the payload size then sits at 16
+    // or 20 and the payload at 30 or 34. Both are tried and the one whose
+    // selector and size fit the message wins.
+    static const unsigned layouts[2][2] = { { 16u, 30u }, { 20u, 34u } };
     uint8_t buf[512];
     uint32_t got = aoc_ring_read(aoc_svc_rx, buf, sizeof buf);
     if (!got) return 0;
-    for (unsigned skip = 0; skip <= 4; skip += 4) {
-        if (got < skip + efw_aoc_hdr) continue;
-        uint32_t size = (uint32_t)buf[skip + 20] | ((uint32_t)buf[skip + 21] << 8) |
-                        ((uint32_t)buf[skip + 22] << 16) | ((uint32_t)buf[skip + 23] << 24);
-        uint32_t start = skip + efw_aoc_hdr;
-        if (size + start > got || size < 6) continue;
-        if ((uint32_t)buf[start] | ((uint32_t)buf[start + 1] << 8) |
-            ((uint32_t)buf[start + 2] << 16) | ((uint32_t)buf[start + 3] << 24) != EFW_SELECTOR_HCI) continue;
+    for (unsigned l = 0; l < 2; l++) {
+        unsigned size_at = layouts[l][0], payload_at = layouts[l][1];
+        if (got < payload_at + 6) continue;
+        uint32_t size = (uint32_t)buf[size_at] | ((uint32_t)buf[size_at + 1] << 8) |
+                        ((uint32_t)buf[size_at + 2] << 16) | ((uint32_t)buf[size_at + 3] << 24);
+        if (size < 6 || payload_at + size > got) continue;
+        uint32_t selector = (uint32_t)buf[payload_at] | ((uint32_t)buf[payload_at + 1] << 8) |
+                            ((uint32_t)buf[payload_at + 2] << 16) | ((uint32_t)buf[payload_at + 3] << 24);
+        if (selector != EFW_SELECTOR_HCI) continue;
         // selector, flag, H4 type, then the packet
         uint32_t n = size - 6;
         if (n > max) n = max;
-        for (uint32_t i = 0; i < n; i++) out[i] = buf[start + 6 + i];
+        for (uint32_t i = 0; i < n; i++) out[i] = buf[payload_at + 6 + i];
         *len = n;
         return 1;
     }
@@ -354,14 +365,17 @@ __attribute__((unused)) static int efw_call(uint16_t opcode, uint8_t *params, ui
     for (int attempt = 0; attempt < 40; attempt++) {
         uint32_t n = 0;
         if (!efw_recv_hci(event, sizeof event, &n)) { aoc_delay_us(5000); continue; }
-        if (n < 4 || event[0] != 0x04 || event[1] != 0x0e) return -2;
+        // The H4 type byte is not part of what the selector-8 payload carries:
+        // the event starts with its code, then the length, the number of
+        // commands the controller can take, the opcode and its parameters.
+        if (n < 6 || event[0] != 0x0e) return -2;
         uint16_t echoed = (uint16_t)event[3] | ((uint16_t)event[4] << 8);
         if (echoed != opcode) continue;
         uint32_t returned = n - 5;
         if (returned > max) returned = max;
         for (uint32_t i = 0; i < returned; i++) params[i] = event[5 + i];
         if (plen) *plen = returned;
-        return event[2];
+        return event[5];
     }
     return -1;
 }
@@ -402,6 +416,20 @@ int tokay_aoc_efw(void) {
     if (TOKAY_AOC_EFW_STAGE < 1) return 1;
 #endif
 
+    // The driver opens the coprocessor's memory window before it touches it:
+    // aoc_configure_ssmt() writes the bypass value into the non-secure read
+    // and write PID registers of every stream id in the ssmt_aoc block. Without
+    // it the address translates and the access still faults.
+    for (unsigned n = 0; n <= 32; n++) {
+        if (n == 31) continue;
+        wr32(AOC_SSMT_BASE + 0x4000u + 4u * n, 0x80000000u);
+        wr32(AOC_SSMT_BASE + 0x4200u + 4u * n, 0x80000000u);
+    }
+#ifdef TOKAY_AOC_EFW_S2MPU
+    // The protection unit in front of the window, cleared the way the Wi-Fi
+    // probe clears the one in front of its port.
+    wr32(AOC_S2MPU_BASE + 0x54u, 0xffu);
+#endif
     uint32_t word = 0;
     if (rd32(AOC_DRAM_BASE, &word)) { out_str("aoc: the read faulted\n"); return 2; }
     out_str("aoc: the first word is "); out_hex(word); out_char('\n');

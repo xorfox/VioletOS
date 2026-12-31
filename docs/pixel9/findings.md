@@ -684,6 +684,28 @@ does reach the Mac and a zero is a real zero.
   twice when the endpoint is only powered, and its trial outlives the hold when
   the PCIe link is brought up as well.
 
+- **The offload transport is implemented in the loader.** `aoc_efw.c` finds the
+  coprocessor's control block in the reserved DRAM (magic `0xA0C00A0C`, then
+  `services`, `service_size` and `services_offset`), binds `chre_bt_offload_ctl`,
+  `_data_tx` and `_data_rx` by name, writes the queue messages and the ring
+  bytes the way `google-modules/aoc_ipc` does, rings the mailbox the driver
+  rings, and speaks the EFW framing: the 48-byte control messages (sync, paused,
+  synced with the ring sizes and header versions), the 17-byte ApTxHdr, the
+  30-byte AocTxHdr in both of its layouts, and selector-8 HCI payloads. A host
+  test drives it against a model of the coprocessor built from that protocol and
+  gets the whole ladder - no control block, no answer, handshake without HCI,
+  and Reset, Read Local Version and the chip-id command all answered.
+- **The framing is checked against the live coprocessor.** From userspace, with
+  the HAL stopped, a 48-byte MsgSync written to `/dev/acd-chre_bt_offload_ctl`
+  is answered by a 48-byte MsgPaused whose type byte is at offset 0 - the char
+  driver adds no channel index - and a 32-byte padded ApTxHdr message is
+  accepted on `_data_tx`.
+- **The loader cannot yet read the coprocessor's DRAM.** The address translates
+  in the loader's tables, and a guarded read of it faults, with and without the
+  SSMT bypass the driver writes (`0x80000000` into the non-secure read and write
+  PID registers of every stream id in `ssmt_aoc`). Until that window opens the
+  rings cannot be bound, so the offload path stops at the first read.
+
 ## What remains outside this milestone
 
 - Secondary CPU startup is not implemented; the Pixel image runs on one core. Storage, Wi-Fi, cellular, audio, camera, fingerprint, power management and USB diagnostics remain drivers to port, not claims of a complete daily-phone feature set.

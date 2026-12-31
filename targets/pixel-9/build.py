@@ -112,7 +112,7 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           wifi_link_once=False, wifi_link_delay_us=50000, wifi_perst_delay_us=15000,
           wifi_regon_delay_us=10000, wifi_endpoint_byte=None, bt_patch_first=False, bt_patch_probe=None, bt_pins=False,
           radio_unmasked=False, bt_after_wifi=False, aoc_scan=False, aoc_efw=False, aoc_efw_stage=4, aoc_efw_scan=262144,
-          aoc_efw_no_translate=False):
+          aoc_efw_no_translate=False, aoc_efw_s2mpu=False):
     out.mkdir(parents=True, exist_ok=True)
     if usb and (qemu or stage):
         sys.exit("pixel-9: --usb currently supports only the on-handset probe")
@@ -240,6 +240,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
             flags.append(f"-DTOKAY_AOC_EFW_SCAN={aoc_efw_scan}ul")
             if aoc_efw_no_translate:
                 flags.append("-DTOKAY_AOC_EFW_NO_TRANSLATE")
+            if aoc_efw_s2mpu:
+                flags.append("-DTOKAY_AOC_EFW_S2MPU")
     if radio_probe_pcie:
         flags.append("-DTOKAY_RADIO_PCIE")
     if radio_report:
@@ -587,6 +589,9 @@ def main():
     p.add_argument("--aoc-efw-no-translate", action="store_true",
                    help="with --aoc-efw, skip the translation check: the control for whether asking the "
                         "translation unit is what ends the trial")
+    p.add_argument("--aoc-efw-s2mpu", action="store_true",
+                   help="with --aoc-efw, also clear the coprocessor's own memory protection unit before reading "
+                        "its DRAM")
     p.add_argument("--aoc-scan", action="store_true",
                    help="with --radio-probe, look for the coprocessor's chre_bt_offload_ctl service in the reserved "
                         "DRAM at 0x94000000: 0 the region does not read, 1 no such service, 2..20 found that many "
@@ -715,7 +720,7 @@ def main():
           args.wifi_perst_delay_us, args.wifi_regon_delay_us, args.wifi_endpoint_byte,
           args.bt_patch_first, args.bt_patch_probe, args.bt_pins, args.radio_unmasked,
           args.bt_after_wifi, args.aoc_scan, args.aoc_efw, args.aoc_efw_stage,
-          args.aoc_efw_scan, args.aoc_efw_no_translate)
+          args.aoc_efw_scan, args.aoc_efw_no_translate, args.aoc_efw_s2mpu)
 
 
 if __name__ == "__main__":
