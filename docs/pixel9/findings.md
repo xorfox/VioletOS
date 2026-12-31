@@ -830,6 +830,19 @@ does reach the Mac and a zero is a real zero.
   unit at `0x190c0000` reads zero in its control register, as it did before the
   start. The kernel's IOMMU driver is what writes the domain's page-table base
   into `+0x8404` and sets the enable bit; nothing here has done that.
+- **The stock HAL's transport preparation sends two FlatBuffers, and the second
+  one is what the loader lacked.** `PrepareTransportInternal` sends a QueryState
+  (union type 7, the reply expected) and then, once it has read the reply, a
+  second message whose builder is `0x229e00` in `bcmbtlinux.dis` and which
+  writes the union type **8**; its subtable has six fields, written in the order
+  a byte, a byte, a byte, a word, a byte, a word. The reference transport's
+  union types stop at 7 and the loader never sent this one. The loader now sends
+  it with every field zero, in the HAL's order, and the offload's state stays 0 -
+  so the six values matter. The HAL builds them out of the reply and out of its
+  own configuration, which is a protobuf (`bluetooth_hal.config.proto.HalConfig`)
+  carrying `uart_device_port`, `hw_stages_without_lpp_control`, `bt_power_pin`,
+  `unsupported_hw_stages`, `bqr_event_mask`, `ldac_quality_mode`, the three
+  `lpm_*_proc_mode` fields, `rfkill_folder_prefix` and `rfkill_type_bluetooth`.
 - **The offload is uninitialized, and the receive ring's credit was missing.**
   The reply to the `QueryState` the bring-up ends with is a FlatBuffer of union
   type 1 carrying the coprocessor's offload state, and on the handset that state
