@@ -830,6 +830,12 @@ does reach the Mac and a zero is a real zero.
   unit at `0x190c0000` reads zero in its control register, as it did before the
   start. The kernel's IOMMU driver is what writes the domain's page-table base
   into `+0x8404` and sets the enable bit; nothing here has done that.
+- **The data services are queues, not rings.** Both the transmit service's down
+  region and the receive service's up region carry slots, and the transmit
+  region's size is the one the synced message reports - so the loader was
+  writing the data path with ring indices into a queue. It now writes and reads
+  it as a queue, and the host test's model was rebuilt the same way. On the
+  handset HCI Reset still goes unanswered.
 - **The coprocessor's receive header is known, and HCI Reset still goes
   unanswered.** The HAL's table gives the AOC header's size by version - 24 for
   version 0 and 30 for versions 1 to 6 - and its parse reads the payload size at

@@ -43,6 +43,8 @@ static void out_dec(uint64_t v) {
 #define QUEUE_SIZE 64u
 #define QUEUE_SLOTS 16u
 #define RING_SIZE 1024u
+#define DATA_QUEUE_SIZE 2048u
+#define DATA_QUEUE_SLOTS 8u
 
 #define MBOX_BASE 0x15200000ul
 
@@ -68,7 +70,8 @@ static uint32_t ctl_down_rx, tx_down_rx;
 static void queue_append(uint64_t svc, uint32_t region_off, const uint8_t *msg, uint32_t len) {
     uint64_t region = svc + 0x24 + region_off;
     uint32_t offset = get32(region + 0x00), size = get32(region + 0x04), slots = get32(region + 0x08);
-    uint64_t slot = ctrl + offset + (uint64_t)size * (ctl_up_tx % slots);
+    uint32_t tx = get32(region + 0x0c);
+    uint64_t slot = ctrl + offset + (uint64_t)size * (tx % slots);
     set32(slot, len);
     set32(slot + 4, 0);
     for (uint32_t i = 0; i < len; i += 4) {
@@ -76,12 +79,11 @@ static void queue_append(uint64_t svc, uint32_t region_off, const uint8_t *msg, 
         for (unsigned b = 0; b < 4 && i + b < len; b++) w |= (uint32_t)msg[i + b] << (8 * b);
         set32(slot + 8 + i, w);
     }
-    ctl_up_tx++;
-    set32(region + 0x0c, ctl_up_tx);                    // tx
+    set32(region + 0x0c, tx + 1);                      // tx
     set32(region + 0x14, (get32(region + 0x14) + 1) % size);   // wp
 }
 
-static void ring_append(uint64_t svc, uint32_t region_off, const uint8_t *data, uint32_t len) {
+__attribute__((unused)) static void ring_append(uint64_t svc, uint32_t region_off, const uint8_t *data, uint32_t len) {
     uint64_t region = svc + 0x24 + region_off;
     uint32_t offset = get32(region + 0x00), size = get32(region + 0x04);
     uint32_t wp = get32(region + 0x14);
@@ -133,20 +135,26 @@ static void coprocessor_ctl(void) {
 }
 
 static void coprocessor_data(void) {
-    uint64_t region = svc_tx + 0x24 + REGION;             // the down ring the loader writes
-    uint32_t offset = get32(region + 0x00), size = get32(region + 0x04);
-    uint32_t tx = get32(region + 0x0c), rp = get32(region + 0x18);
-    uint32_t available = (tx - tx_down_rx) % size;
-    if (tx < tx_down_rx) available = tx + size - tx_down_rx;
+    uint64_t region = svc_tx + 0x24 + REGION;             // the down queue the loader writes
+    uint32_t offset = get32(region + 0x00), size = get32(region + 0x04), slots = get32(region + 0x08);
+    uint32_t tx = get32(region + 0x0c);
     uint8_t buf[512];
-    uint32_t n = available < sizeof buf ? available : (uint32_t)sizeof buf;
-    for (uint32_t i = 0; i < n; i++) {
-        uint64_t at = ctrl + offset + ((rp + i) % size);
-        buf[i] = (uint8_t)(get32(at) >> (8 * ((rp + i) % 4)));
+    uint32_t n = 0;
+    int took = 0;
+    while (tx_down_rx != tx && !took) {
+        uint64_t slot = ctrl + offset + (uint64_t)size * (tx_down_rx % slots);
+        n = get32(slot) & 0xffffu;
+        if (n > sizeof buf) n = (uint32_t)sizeof buf;
+        for (uint32_t i = 0; i < n; i += 4) {
+            uint32_t w = get32(slot + 8 + i);
+            for (unsigned b = 0; b < 4 && i + b < n; b++) buf[i + b] = (uint8_t)(w >> (8 * b));
+        }
+        tx_down_rx++;
+        set32(region + 0x10, tx_down_rx);
+        set32(region + 0x18, (get32(region + 0x18) + 1) % size);
+        took = 1;
     }
-    tx_down_rx += n;
-    set32(region + 0x10, tx_down_rx);
-    set32(region + 0x18, (rp + n) % size);
+    if (!took) return;
     if (!coprocessor_replies_hci || n < 23) return;
     // ApTxHdr, then the selector-8 payload: the flag, the H4 type, the command.
     uint32_t payload = (uint32_t)buf[8] | ((uint32_t)buf[9] << 8) | ((uint32_t)buf[10] << 16) | ((uint32_t)buf[11] << 24);
@@ -165,24 +173,23 @@ static void coprocessor_data(void) {
     if (opcode == 0x1001) { event[1] = 9; for (unsigned i = 0; i < 4; i++) event[e++] = 0x11; }
     if (opcode == 0xfc79) { event[1] = 6; event[e++] = 0x55; event[e++] = 0x00; }
 
-    uint8_t out[128];
+    uint8_t out[256];
     unsigned o = 0;
     memset(out, 0, sizeof out);
-    // The coprocessor's header in the ring: a four-byte channel index in front
-    // of the thirty-byte header, so the payload size sits at 20 and the payload
-    // at 34.
+    // The coprocessor's thirty-byte header: the payload size at 16, the
+    // sequence at 20, the kind at 28, and the payload at the header's size.
     uint32_t pl = 4 + 2 + e;
-    memcpy(out + 20, &pl, 4);
+    memcpy(out + 16, &pl, 4);
     uint32_t seq = 1;
-    memcpy(out + 24, &seq, 4);
-    out[32] = 0;                                           // plain data
-    o = 34;
+    memcpy(out + 20, &seq, 4);
+    out[28] = 1;
+    o = 30;
     uint32_t sel = 8;
     memcpy(out + o, &sel, 4); o += 4;
     out[o++] = 0;                                          // flag
     out[o++] = 0x04;                                       // H4 event
     memcpy(out + o, event, e); o += e;
-    ring_append(svc_rx, 0, out, (o + 31u) & ~31u);
+    queue_append(svc_rx, 0, out, (o + 31u) & ~31u);
 }
 
 // ---- the loader's edges ----------------------------------------------------
@@ -252,10 +259,10 @@ static void build_model(int with_control_block) {
     svc_rx = service(2, "chre_bt_offload_data_rx", (1u << 16) | (2u << 19));
     region(svc_ctl, 0, CTL_UP_OFF, QUEUE_SIZE, QUEUE_SLOTS);
     region(svc_ctl, 1, CTL_DOWN_OFF, QUEUE_SIZE, QUEUE_SLOTS);
-    region(svc_tx, 0, TX_UP_OFF, RING_SIZE, 1);
-    region(svc_tx, 1, TX_DOWN_OFF, RING_SIZE, 1);
-    region(svc_rx, 0, RX_UP_OFF, RING_SIZE, 1);
-    region(svc_rx, 1, RX_DOWN_OFF, RING_SIZE, 1);
+    region(svc_tx, 0, TX_UP_OFF, DATA_QUEUE_SIZE, DATA_QUEUE_SLOTS);
+    region(svc_tx, 1, TX_DOWN_OFF, DATA_QUEUE_SIZE, DATA_QUEUE_SLOTS);
+    region(svc_rx, 0, RX_UP_OFF, DATA_QUEUE_SIZE, DATA_QUEUE_SLOTS);
+    region(svc_rx, 1, RX_DOWN_OFF, DATA_QUEUE_SIZE, DATA_QUEUE_SLOTS);
 }
 
 static int has(const char *needle) { return strstr(log_buf, needle) != 0; }
@@ -284,6 +291,7 @@ int main(void) {
     int full = tokay_aoc_efw();
     CHECK(full == 8);                     // HCI Reset was answered
     CHECK(has("the controller answered through the coprocessor"));
+    if (full != 8) { printf("--- the loader's log ---\n%s\n--- end ---\n", log_buf); }
 
     if (failures) {
         printf("%d EFW check(s) failed\n", failures);

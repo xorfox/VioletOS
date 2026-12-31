@@ -1618,7 +1618,7 @@ static int aoc_queue_read(uint64_t svc, uint8_t *out, uint32_t max, uint32_t *le
 }
 
 // A ring: a byte stream that wraps at the region's size.
-static int aoc_ring_write(uint64_t svc, const uint8_t *data, uint32_t len) {
+__attribute__((unused)) static int aoc_ring_write(uint64_t svc, const uint8_t *data, uint32_t len) {
     uint32_t size = 0, wp = 0, tx = 0, offset = 0;
     if (region_read(svc, AOC_DOWN, AOC_REG_SIZE, &size) ||
         region_read(svc, AOC_DOWN, AOC_REG_WP, &wp) ||
@@ -2098,39 +2098,43 @@ __attribute__((unused)) static int efw_send_hci(uint8_t h4, const uint8_t *hci, 
     msg[22] = h4;
     for (uint32_t i = 0; i < len; i++) msg[23 + i] = hci[i];
     efw_ap_seq++;
-    return aoc_ring_write(aoc_svc_tx, msg, padded);
+    // The data services are queues like the control one: each message has an
+    // eight-byte header and its own slot.
+    return aoc_queue_write(aoc_svc_tx, msg, padded);
 }
 
 // Read whatever the coprocessor has queued and pull the HCI event out of it.
 // The header is efw_aoc_hdr bytes; some builds put a four-byte channel index in
 // front of it, so both layouts are tried and the one whose size fits wins.
 static int efw_recv_hci(uint8_t *out, uint32_t max, uint32_t *len) {
-    // The coprocessor's header is thirty bytes, and in the ring it can be
-    // preceded by a four-byte channel index: the payload size then sits at 16
-    // or 20 and the payload at 30 or 34. Both are tried and the one whose
-    // selector and size fit the message wins.
-    static const unsigned layouts[2][2] = { { 16u, 30u }, { 20u, 34u } };
-    uint8_t buf[512];
-    uint32_t got = aoc_ring_read(aoc_svc_rx, buf, sizeof buf);
-    if (!got) return 0;
-    for (unsigned l = 0; l < 2; l++) {
-        unsigned size_at = layouts[l][0], payload_at = layouts[l][1];
-        if (got < payload_at + 6) continue;
-        uint32_t size = (uint32_t)buf[size_at] | ((uint32_t)buf[size_at + 1] << 8) |
-                        ((uint32_t)buf[size_at + 2] << 16) | ((uint32_t)buf[size_at + 3] << 24);
-        if (size < 6 || payload_at + size > got) continue;
-        uint32_t selector = (uint32_t)buf[payload_at] | ((uint32_t)buf[payload_at + 1] << 8) |
-                            ((uint32_t)buf[payload_at + 2] << 16) | ((uint32_t)buf[payload_at + 3] << 24);
-        if (selector != EFW_SELECTOR_HCI) continue;
-        // selector, flag, H4 type, then the packet
-        uint32_t n = size - 6;
-        if (n > max) n = max;
-        for (uint32_t i = 0; i < n; i++) out[i] = buf[payload_at + 6 + i];
-        *len = n;
-        return 1;
+    // The coprocessor's header is thirty bytes for versions one to six and
+    // twenty-four for version none: its payload size is at offset 16, its
+    // sequence at 20 and its kind at 28, and the payload starts at the header's
+    // size. The data service is a queue, so each message arrives whole.
+    static uint8_t buf[2048];
+    uint32_t got = 0;
+    if (!aoc_queue_read(aoc_svc_rx, buf, sizeof buf, &got)) return 0;
+    uint32_t header = efw_aoc_hdr ? efw_aoc_hdr : 30u;
+    if (got < header) { out_str("aoc: a short data message\n"); return 0; }
+    uint32_t size = (uint32_t)buf[16] | ((uint32_t)buf[17] << 8) |
+                    ((uint32_t)buf[18] << 16) | ((uint32_t)buf[19] << 24);
+    if (!size || header + size > got) {
+        out_str("aoc: a data message of "); out_dec(got);
+        out_str(" bytes with a size of "); out_dec(size); out_char('\n');
+        return 0;
     }
-    out_str("aoc: a ring message that is not HCI, "); out_dec(got); out_str(" bytes\n");
-    return 0;
+    const uint8_t *payload = buf + header;
+    uint32_t take = size;
+    // Some builds put a selector and a flag in front of the packet.
+    if (take >= 6) {
+        uint32_t selector = (uint32_t)payload[0] | ((uint32_t)payload[1] << 8) |
+                            ((uint32_t)payload[2] << 16) | ((uint32_t)payload[3] << 24);
+        if (selector == EFW_SELECTOR_HCI) { payload += 6; take -= 6; }
+    }
+    if (take > max) take = max;
+    for (uint32_t i = 0; i < take; i++) out[i] = payload[i];
+    *len = take;
+    return 1;
 }
 
 // Wait for a Command Complete for `opcode`; returns the status, -1 when nothing
@@ -4694,6 +4698,102 @@ int tokay_aoc_efw(void) {
         out_str("aoc: the data ring gave "); out_dec(got); out_str(" bytes\n");
         if (got < 29) return 22;
         return (ring[28] == 1) ? 21 : 22;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 228
+    {
+        // The two data services' regions, once the transport is configured: a
+        // queue has slots, a ring does not, and the synced message says how
+        // large the transmit ring is.
+        //   0-19 the ladder of stage 226
+        //   20   a bit field: 1 the transmit service's down region has slots,
+        //        2 the receive service's up region has slots, 4 the transmit
+        //        region's size is the one the synced message reported
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        int step = trusty_link_open(&remote);
+        if (step != 12) return step;
+        aoc_load_only = 1;
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded != 8) return 13;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 14;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 14;
+        if (trusty_box_len < 12) return 14;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        if (err || state != 2) return 14;
+        uint64_t cpu[10];
+        read_cpu_state(cpu);
+        uint64_t hz = cpu[3] ? cpu[3] : 24576000ul;
+        uint64_t deadline = read_counter() + 6 * hz;
+        uint32_t magic = 0;
+        aoc_ctrl = AOC_DRAM_BASE + aoc_ipc_offset;
+        int found = 0;
+        while (read_counter() < deadline) {
+            cache_sync(aoc_ctrl, 64);
+            if (!rd32(aoc_ctrl, &magic) && magic == AOC_MAGIC) { found = 1; break; }
+        }
+        if (!found) return 15;
+        cache_sync(aoc_ctrl, 4096);
+        if (!aoc_find_service("com.google.chre")) return 16;
+        chre_load_nanoapp(0x4761726d, 1, 0x10000, 0);
+        cache_sync(aoc_ctrl, 4096);
+        aoc_svc_ctl = aoc_find_service("chre_bt_offload_ctl");
+        aoc_svc_tx = aoc_find_service("chre_bt_offload_data_tx");
+        aoc_svc_rx = aoc_find_service("chre_bt_offload_data_rx");
+        if (!aoc_svc_ctl || !aoc_svc_tx || !aoc_svc_rx) return 17;
+        efw_ctl_send(0, 0, 0);
+        static uint8_t msg[512];
+        uint32_t len = 0;
+        int paused = 0, synced = 0, sent2 = 0;
+        uint32_t ring_size = 0;
+        deadline = read_counter() + 8 * hz;
+        while (read_counter() < deadline && !synced) {
+            if (!aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &len)) continue;
+            if (msg[0] == 1) {
+                paused = 1;
+                uint8_t drain[512];
+                while (aoc_ring_read(aoc_svc_rx, drain, sizeof drain)) { }
+                if (!sent2) {
+                    static uint8_t request[EFW_CTL_MSG];
+                    for (unsigned i = 0; i < EFW_CTL_MSG; i++) request[i] = 0;
+                    request[0] = 2;
+                    request[1] = EFW_AP_HDR; request[2] = 0; request[3] = 0; request[4] = 0;
+                    request[5] = 1; request[6] = 3; request[7] = 0;
+                    aoc_queue_write(aoc_svc_ctl, request, EFW_CTL_MSG);
+                    sent2 = 1;
+                }
+            }
+            if (msg[0] == 3) {
+                synced = 1;
+                if (len >= 5) {
+                    ring_size = (uint32_t)msg[1] | ((uint32_t)msg[2] << 8) |
+                                ((uint32_t)msg[3] << 16) | ((uint32_t)msg[4] << 24);
+                }
+            }
+        }
+        if (!paused) return 18;
+        if (!synced) return 19;
+        uint32_t tx_slots = 0, rx_slots = 0, tx_size = 0, rx_size = 0;
+        region_read(aoc_svc_tx, AOC_DOWN, AOC_REG_SLOTS, &tx_slots);
+        region_read(aoc_svc_rx, AOC_UP, AOC_REG_SLOTS, &rx_slots);
+        region_read(aoc_svc_tx, AOC_DOWN, AOC_REG_SIZE, &tx_size);
+        region_read(aoc_svc_rx, AOC_UP, AOC_REG_SIZE, &rx_size);
+        out_str("aoc: the transmit region has "); out_dec(tx_slots);
+        out_str(" slots and is "); out_dec(tx_size);
+        out_str(" bytes; the receive region has "); out_dec(rx_slots);
+        out_str(" slots and is "); out_dec(rx_size);
+        out_str(" bytes; the synced message said "); out_dec(ring_size); out_char('\n');
+        unsigned bits = 0;
+        if (tx_slots) bits |= 1u;
+        if (rx_slots) bits |= 2u;
+        if (tx_size == ring_size) bits |= 4u;
+        return (int)(20 + (bits > 7 ? 7 : bits));
     }
 #endif
 #if TOKAY_AOC_EFW_STAGE == 131
