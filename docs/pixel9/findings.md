@@ -722,6 +722,13 @@ does reach the Mac and a zero is a real zero.
   CHRE running. Loading and starting that nanoapp over the CHRE host channels
   that are present at handoff is what would create `chre_bt_offload_ctl`,
   `_data_tx` and `_data_rx`.
+- **com.google.chre is a channel service, not a byte pipe.** Writing 904 bytes to
+  `/dev/acd-com.google.chre` returns 908: `aoc_channel_dev` gives every open file
+  a channel index, tells the coprocessor about it with a twelve-byte open
+  command (`{channel_index 0, AOCC_CMD_OPEN_CHANNEL, channel}`) and puts the
+  index in the first four bytes of every message. The loader now does both
+  itself. The three Bluetooth offload services are not in the driver's channel
+  list, so they stay plain byte pipes.
 - **The loader now loads the nanoapp, and the coprocessor does not answer.**
   The CHRE host protocol is FlatBuffers (`platform/shared/idl/host_messages.fbs`):
   the root is a `MessageContainer` whose `message` field is a union, and the

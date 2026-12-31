@@ -278,6 +278,36 @@ static uint32_t aoc_ring_read(uint64_t svc, uint8_t *out, uint32_t max) {
     return n;
 }
 
+// ---- the channel services ---------------------------------------------------
+// com.google.chre is not a plain byte pipe: aoc_channel_dev gives every open
+// file a channel index, tells the coprocessor about it with an open command,
+// and puts the index in the first four bytes of every message. The kernel does
+// both for the Context Hub service; the loader has to do it itself.
+#define AOCC_CMD_OPEN_CHANNEL 0u
+
+static void put32le(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+__attribute__((unused)) static int aoc_channel_open(uint64_t svc, uint32_t index) {
+    uint8_t msg[12];
+    put32le(msg + 0, 0);                      // a command message always carries index 0
+    put32le(msg + 4, AOCC_CMD_OPEN_CHANNEL);
+    put32le(msg + 8, index);
+    return aoc_queue_write(svc, msg, sizeof msg);
+}
+
+__attribute__((unused)) static int aoc_channel_write(uint64_t svc, uint32_t index, const uint8_t *payload, uint32_t len) {
+    uint8_t msg[1024];
+    if (len + 4 > sizeof msg) return 0;
+    put32le(msg, index);
+    for (uint32_t i = 0; i < len; i++) msg[4 + i] = payload[i];
+    return aoc_queue_write(svc, msg, len + 4);
+}
+
 // ---- the CHRE host protocol: load a nanoapp --------------------------------
 // The coprocessor's Bluetooth side is a CHRE nanoapp the application processor
 // loads: /vendor/etc/chre/blue.so, whose forty-byte header carries the NANO
@@ -393,6 +423,8 @@ __attribute__((unused)) static int chre_load_nanoapp(uint64_t app_id, uint32_t a
 #ifdef TOKAY_AOC_NANOAPP
     uint64_t host = aoc_find_service("com.google.chre");
     if (!host) { out_str("aoc: no com.google.chre service\n"); return 2; }
+    const uint32_t channel = 1;
+    if (!aoc_channel_open(host, channel)) { out_str("aoc: the channel did not open\n"); return 2; }
     static struct fb_buf buf;
     uint32_t total = aoc_nanoapp_size;
     uint32_t fragment = 0;
@@ -400,7 +432,7 @@ __attribute__((unused)) static int chre_load_nanoapp(uint64_t app_id, uint32_t a
         uint32_t n = total - off < CHRE_FRAGMENT_MAX ? total - off : CHRE_FRAGMENT_MAX;
         unsigned len = chre_build_load(&buf, aoc_nanoapp_start + off, n, ++fragment, total,
                                        app_id, app_version, target_api, flags, 0);
-        if (!aoc_queue_write(host, buf.data, len)) {
+        if (!aoc_channel_write(host, channel, buf.data, len)) {
             out_str("aoc: a fragment did not go out\n");
             return 3;
         }
