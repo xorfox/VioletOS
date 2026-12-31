@@ -830,6 +830,13 @@ does reach the Mac and a zero is a real zero.
   unit at `0x190c0000` reads zero in its control register, as it did before the
   start. The kernel's IOMMU driver is what writes the domain's page-table base
   into `+0x8404` and sets the enable bit; nothing here has done that.
+- **The coprocessor takes the HCI Reset, and the answer is not being read.** With
+  the Reset on the transmit queue, the queue's read index moves - the coprocessor
+  consumes it - and both the receive queue and the control queue hold something
+  afterwards. The drain after the pause was reading the receive service with ring
+  indices, which moved the queue's read index past what it should be; it now
+  drains it as the queue it is. HCI Reset is still reported unanswered, so what
+  comes back is not yet being parsed.
 - **The data services are queues, not rings.** Both the transmit service's down
   region and the receive service's up region carry slots, and the transmit
   region's size is the one the synced message reports - so the loader was

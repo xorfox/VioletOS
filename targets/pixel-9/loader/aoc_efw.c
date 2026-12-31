@@ -1641,7 +1641,7 @@ __attribute__((unused)) static int aoc_ring_write(uint64_t svc, const uint8_t *d
     return 1;
 }
 
-static uint32_t aoc_ring_read(uint64_t svc, uint8_t *out, uint32_t max) {
+__attribute__((unused)) static uint32_t aoc_ring_read(uint64_t svc, uint8_t *out, uint32_t max) {
     uint32_t size = 0, tx = 0, rx = 0, wp = 0, rp = 0, offset = 0;
     if (region_read(svc, AOC_UP, AOC_REG_SIZE, &size) ||
         region_read(svc, AOC_UP, AOC_REG_TX, &tx) ||
@@ -2047,9 +2047,10 @@ __attribute__((unused)) static int efw_handshake(void) {
         out_str("aoc: ctl type "); out_dec(msg[0]); out_char('\n');
         if (msg[0] == 1) {
             paused = 1;
-            // The drain is bounded: a ring that keeps answering would take the
+            // The drain is bounded: a queue that keeps answering would take the
             // whole window with it.
-            for (int d = 0; d < 32 && aoc_ring_read(aoc_svc_rx, drain, sizeof drain); d++) { }
+            uint32_t dlen = 0;
+            for (int d = 0; d < 32 && aoc_queue_read(aoc_svc_rx, drain, sizeof drain, &dlen); d++) { }
             // The coprocessor stops at the pause and says nothing more until
             // this side answers with type 2; the synced message follows it. It
             // is sent once: the pause can arrive again, and a second answer
@@ -4193,7 +4194,8 @@ int tokay_aoc_efw(void) {
             else bits |= 16u;
             if (msg[0] == 1) {
                 uint8_t drain[512];
-                while (aoc_ring_read(aoc_svc_rx, drain, sizeof drain)) { }
+                uint32_t dlen = 0;
+                while (aoc_queue_read(aoc_svc_rx, drain, sizeof drain, &dlen)) { }
             }
         }
         if (!seen) return 18;
@@ -4262,7 +4264,8 @@ int tokay_aoc_efw(void) {
             else bits |= 16u;
             if (msg[0] == 1) {
                 uint8_t drain[512];
-                while (aoc_ring_read(aoc_svc_rx, drain, sizeof drain)) { }
+                uint32_t dlen = 0;
+                while (aoc_queue_read(aoc_svc_rx, drain, sizeof drain, &dlen)) { }
                 if (!sent2) { efw_ctl_send(2, 0, 0); sent2 = 1; }
             }
         }
@@ -4411,7 +4414,8 @@ int tokay_aoc_efw(void) {
             else bits |= 16u;
             if (msg[0] == 1) {
                 uint8_t drain[512];
-                while (aoc_ring_read(aoc_svc_rx, drain, sizeof drain)) { }
+                uint32_t dlen = 0;
+                while (aoc_queue_read(aoc_svc_rx, drain, sizeof drain, &dlen)) { }
                 if (!sent2) { efw_ctl_send(2, 0, 0); sent2 = 1; }
             }
         }
@@ -4487,7 +4491,8 @@ int tokay_aoc_efw(void) {
             if (msg[0] == 1) {
                 paused = 1;
                 uint8_t drain[512];
-                while (aoc_ring_read(aoc_svc_rx, drain, sizeof drain)) { }
+                uint32_t dlen = 0;
+                while (aoc_queue_read(aoc_svc_rx, drain, sizeof drain, &dlen)) { }
                 if (!sent2) {
                     static uint8_t answer[EFW_CTL_MSG];
                     for (unsigned i = 0; i < EFW_CTL_MSG; i++) answer[i] = 0;
@@ -4573,7 +4578,8 @@ int tokay_aoc_efw(void) {
             if (msg[0] == 1) {
                 paused = 1;
                 uint8_t drain[512];
-                while (aoc_ring_read(aoc_svc_rx, drain, sizeof drain)) { }
+                uint32_t dlen = 0;
+                while (aoc_queue_read(aoc_svc_rx, drain, sizeof drain, &dlen)) { }
                 if (!sent2) {
                     static uint8_t request[EFW_CTL_MSG];
                     for (unsigned i = 0; i < EFW_CTL_MSG; i++) request[i] = 0;
@@ -4660,7 +4666,8 @@ int tokay_aoc_efw(void) {
             if (msg[0] == 1) {
                 paused = 1;
                 uint8_t drain[512];
-                while (aoc_ring_read(aoc_svc_rx, drain, sizeof drain)) { }
+                uint32_t dlen = 0;
+                while (aoc_queue_read(aoc_svc_rx, drain, sizeof drain, &dlen)) { }
                 if (!sent2) {
                     static uint8_t request[EFW_CTL_MSG];
                     for (unsigned i = 0; i < EFW_CTL_MSG; i++) request[i] = 0;
@@ -4758,7 +4765,8 @@ int tokay_aoc_efw(void) {
             if (msg[0] == 1) {
                 paused = 1;
                 uint8_t drain[512];
-                while (aoc_ring_read(aoc_svc_rx, drain, sizeof drain)) { }
+                uint32_t dlen = 0;
+                while (aoc_queue_read(aoc_svc_rx, drain, sizeof drain, &dlen)) { }
                 if (!sent2) {
                     static uint8_t request[EFW_CTL_MSG];
                     for (unsigned i = 0; i < EFW_CTL_MSG; i++) request[i] = 0;
@@ -4794,6 +4802,197 @@ int tokay_aoc_efw(void) {
         if (rx_slots) bits |= 2u;
         if (tx_size == ring_size) bits |= 4u;
         return (int)(20 + (bits > 7 ? 7 : bits));
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 229
+    {
+        // Whether the coprocessor takes the HCI Reset off the transmit queue at
+        // all, and where an answer appears if it does: the transmit queue's read
+        // index, the receive queue, or the control queue.
+        //   0-19 the ladder of stage 226
+        //   20   a bit field: 1 the coprocessor consumed the message, 2 something
+        //        is queued on the receive service, 4 something is queued on the
+        //        control service, 8 the transmit index moved
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        int step = trusty_link_open(&remote);
+        if (step != 12) return step;
+        aoc_load_only = 1;
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded != 8) return 13;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 14;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 14;
+        if (trusty_box_len < 12) return 14;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        if (err || state != 2) return 14;
+        uint64_t cpu[10];
+        read_cpu_state(cpu);
+        uint64_t hz = cpu[3] ? cpu[3] : 24576000ul;
+        uint64_t deadline = read_counter() + 6 * hz;
+        uint32_t magic = 0;
+        aoc_ctrl = AOC_DRAM_BASE + aoc_ipc_offset;
+        int found = 0;
+        while (read_counter() < deadline) {
+            cache_sync(aoc_ctrl, 64);
+            if (!rd32(aoc_ctrl, &magic) && magic == AOC_MAGIC) { found = 1; break; }
+        }
+        if (!found) return 15;
+        cache_sync(aoc_ctrl, 4096);
+        if (!aoc_find_service("com.google.chre")) return 16;
+        chre_load_nanoapp(0x4761726d, 1, 0x10000, 0);
+        cache_sync(aoc_ctrl, 4096);
+        aoc_svc_ctl = aoc_find_service("chre_bt_offload_ctl");
+        aoc_svc_tx = aoc_find_service("chre_bt_offload_data_tx");
+        aoc_svc_rx = aoc_find_service("chre_bt_offload_data_rx");
+        if (!aoc_svc_ctl || !aoc_svc_tx || !aoc_svc_rx) return 17;
+        efw_ctl_send(0, 0, 0);
+        static uint8_t msg[512];
+        uint32_t len = 0;
+        int paused = 0, synced = 0, sent2 = 0;
+        deadline = read_counter() + 8 * hz;
+        while (read_counter() < deadline && !synced) {
+            if (!aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &len)) continue;
+            if (msg[0] == 1) {
+                paused = 1;
+                uint8_t drain[512];
+                uint32_t dlen = 0;
+                while (aoc_queue_read(aoc_svc_rx, drain, sizeof drain, &dlen)) { }
+                if (!sent2) {
+                    static uint8_t request[EFW_CTL_MSG];
+                    for (unsigned i = 0; i < EFW_CTL_MSG; i++) request[i] = 0;
+                    request[0] = 2;
+                    request[1] = EFW_AP_HDR; request[2] = 0; request[3] = 0; request[4] = 0;
+                    request[5] = 1; request[6] = 3; request[7] = 0;
+                    aoc_queue_write(aoc_svc_ctl, request, EFW_CTL_MSG);
+                    sent2 = 1;
+                }
+            }
+            if (msg[0] == 3) synced = 1;
+        }
+        if (!paused) return 18;
+        if (!synced) return 19;
+        uint32_t tx_before = 0, rx_before = 0;
+        region_read(aoc_svc_tx, AOC_DOWN, AOC_REG_TX, &tx_before);
+        region_read(aoc_svc_tx, AOC_DOWN, AOC_REG_RX, &rx_before);
+        static const uint8_t reset[] = { 0x03, 0x0c, 0x00 };
+        efw_send_hci(0x01, reset, sizeof reset);
+        uint32_t tx_after = 0, rx_after = 0;
+        uint64_t until = read_counter() + 2 * hz;
+        while (read_counter() < until) { }
+        region_read(aoc_svc_tx, AOC_DOWN, AOC_REG_TX, &tx_after);
+        region_read(aoc_svc_tx, AOC_DOWN, AOC_REG_RX, &rx_after);
+        uint32_t up_tx = 0, up_rx = 0, ctl_tx = 0, ctl_rx = 0;
+        region_read(aoc_svc_rx, AOC_UP, AOC_REG_TX, &up_tx);
+        region_read(aoc_svc_rx, AOC_UP, AOC_REG_RX, &up_rx);
+        region_read(aoc_svc_ctl, AOC_UP, AOC_REG_TX, &ctl_tx);
+        region_read(aoc_svc_ctl, AOC_UP, AOC_REG_RX, &ctl_rx);
+        out_str("aoc: the transmit queue went "); out_dec(tx_before); out_str(" to ");
+        out_dec(tx_after); out_str(", its read index "); out_dec(rx_before);
+        out_str(" to "); out_dec(rx_after);
+        out_str("; the receive queue holds "); out_dec(up_tx - up_rx);
+        out_str(" and the control queue "); out_dec(ctl_tx - ctl_rx); out_char('\n');
+        unsigned bits = 0;
+        if (rx_after != rx_before) bits |= 1u;
+        if (up_tx != up_rx) bits |= 2u;
+        if (ctl_tx != ctl_rx) bits |= 4u;
+        if (tx_after != tx_before) bits |= 8u;
+        return (int)(20 + (bits > 7 ? 7 : bits));
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 230
+    {
+        // What the coprocessor puts on the receive queue after the HCI Reset:
+        // stage 229 showed it answers, so the size its header carries at offset
+        // 16 is what says whether this side's parse can read it.
+        //   0-19 the ladder of stage 226
+        //   20   nothing arrived
+        //   21-35 the payload size the header reports, capped at fifteen
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        int step = trusty_link_open(&remote);
+        if (step != 12) return step;
+        aoc_load_only = 1;
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded != 8) return 13;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 14;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 14;
+        if (trusty_box_len < 12) return 14;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        if (err || state != 2) return 14;
+        uint64_t cpu[10];
+        read_cpu_state(cpu);
+        uint64_t hz = cpu[3] ? cpu[3] : 24576000ul;
+        uint64_t deadline = read_counter() + 6 * hz;
+        uint32_t magic = 0;
+        aoc_ctrl = AOC_DRAM_BASE + aoc_ipc_offset;
+        int found = 0;
+        while (read_counter() < deadline) {
+            cache_sync(aoc_ctrl, 64);
+            if (!rd32(aoc_ctrl, &magic) && magic == AOC_MAGIC) { found = 1; break; }
+        }
+        if (!found) return 15;
+        cache_sync(aoc_ctrl, 4096);
+        if (!aoc_find_service("com.google.chre")) return 16;
+        chre_load_nanoapp(0x4761726d, 1, 0x10000, 0);
+        cache_sync(aoc_ctrl, 4096);
+        aoc_svc_ctl = aoc_find_service("chre_bt_offload_ctl");
+        aoc_svc_tx = aoc_find_service("chre_bt_offload_data_tx");
+        aoc_svc_rx = aoc_find_service("chre_bt_offload_data_rx");
+        if (!aoc_svc_ctl || !aoc_svc_tx || !aoc_svc_rx) return 17;
+        efw_ctl_send(0, 0, 0);
+        static uint8_t msg[512];
+        uint32_t len = 0;
+        int paused = 0, synced = 0, sent2 = 0;
+        deadline = read_counter() + 8 * hz;
+        while (read_counter() < deadline && !synced) {
+            if (!aoc_queue_read(aoc_svc_ctl, msg, sizeof msg, &len)) continue;
+            if (msg[0] == 1) {
+                paused = 1;
+                uint8_t drain[512];
+                uint32_t dlen = 0;
+                while (aoc_queue_read(aoc_svc_rx, drain, sizeof drain, &dlen)) { }
+                if (!sent2) {
+                    static uint8_t request[EFW_CTL_MSG];
+                    for (unsigned i = 0; i < EFW_CTL_MSG; i++) request[i] = 0;
+                    request[0] = 2;
+                    request[1] = EFW_AP_HDR; request[2] = 0; request[3] = 0; request[4] = 0;
+                    request[5] = 1; request[6] = 3; request[7] = 0;
+                    aoc_queue_write(aoc_svc_ctl, request, EFW_CTL_MSG);
+                    sent2 = 1;
+                }
+            }
+            if (msg[0] == 3) synced = 1;
+        }
+        if (!paused) return 18;
+        if (!synced) return 19;
+        static const uint8_t reset[] = { 0x03, 0x0c, 0x00 };
+        efw_send_hci(0x01, reset, sizeof reset);
+        static uint8_t buf[2048];
+        uint32_t got = 0;
+        deadline = read_counter() + 3 * hz;
+        while (read_counter() < deadline) {
+            if (aoc_queue_read(aoc_svc_rx, buf, sizeof buf, &got)) break;
+        }
+        if (!got) return 20;
+        out_str("aoc: a data message of "); out_dec(got); out_str(" bytes\n");
+        if (got < 20) return 21;
+        uint32_t size = (uint32_t)buf[16] | ((uint32_t)buf[17] << 8) |
+                        ((uint32_t)buf[18] << 16) | ((uint32_t)buf[19] << 24);
+        out_str("aoc: its header says a payload of "); out_dec(size);
+        out_str(" and a kind of "); out_dec(buf[28]); out_char('\n');
+        return (int)(21 + (size > 15 ? 15 : size));
     }
 #endif
 #if TOKAY_AOC_EFW_STAGE == 131
