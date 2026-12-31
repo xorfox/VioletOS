@@ -1125,6 +1125,120 @@ static int wr32(uint64_t addr, uint32_t value) { return probe_write32(addr, valu
 static int gsa_mbox_cmd(uint32_t cmd, const uint32_t *args, unsigned argc,
                         uint32_t *rsp, unsigned *rsp_argc, uint32_t *rsp_err, unsigned seconds);
 
+// ---- the coprocessor's IOMMU, from the image's own table -------------------
+// The image carries the mappings its IOMMU needs: in the authentication
+// header's image configuration, at iommu_offset, iommu_size bytes of 64-bit
+// entries - twenty bits of virtual page number, twenty-four of physical, and
+// twenty of size in pages. The driver's own (non-GSA) path maps each one into
+// the coprocessor's IOMMU; the GSA does it for a signed image, and this side
+// can do the same, because the IOMMU's non-secure alias takes a write.
+//
+// The unit is a sysmmu v9: a first-level table of 65536 32-bit entries indexed
+// by the address's megabyte, each either a one-megabyte section or a pointer to
+// a second-level table of 256 four-kilobyte pages; the page-table base register
+// holds the table's address shifted right by twelve, and the enable bit is bit
+// zero of the VM's control register.
+#define AOC_IOMMU_LV1_ENTRIES 65536u
+#define AOC_IOMMU_SECT_FLAG    2u
+#define AOC_IOMMU_LV2_FLAG     1u
+#define AOC_IOMMU_SPAGE_FLAG   2u
+#define AOC_IOMMU_FLPD_AP      ((1u << 4) | (1u << 5))
+#define AOC_IOMMU_FLPD_SHARE   (1u << 6)
+#define AOC_IOMMU_SLPD_AP      ((1u << 2) | (1u << 3))
+#define AOC_IOMMU_SLPD_SHARE   (1u << 4)
+#define AOC_IOMMU_SECT_MASK    ~0xffffu          /* a megabyte, shifted right by four */
+#define AOC_IOMMU_SPAGE_MASK   ~0xffu            /* a page, shifted right by four */
+#define AOC_IOMMU_CFG_USE_AP   (1u << 2)
+#define AOC_IOMMU_CFG_PT_NC    (0x2u << 16)
+
+#ifdef TOKAY_AOC_FW
+extern const uint8_t aoc_fw_start[];
+extern const unsigned aoc_fw_size;
+#endif
+
+static uint32_t aoc_iommu_lv1[AOC_IOMMU_LV1_ENTRIES] __attribute__((aligned(4096)));
+static uint32_t aoc_iommu_lv2[64][256] __attribute__((aligned(4096)));
+static unsigned aoc_iommu_lv2_used;
+
+// Map one megabyte as a section, or as a second-level table of pages when the
+// addresses are not megabyte aligned.
+__attribute__((unused)) static int aoc_iommu_map(uint64_t vaddr, uint64_t paddr, uint64_t size) {
+    for (uint64_t off = 0; off < size; ) {
+        uint64_t va = vaddr + off, pa = paddr + off;
+        uint32_t index = (uint32_t)(va >> 20);
+        if (index >= AOC_IOMMU_LV1_ENTRIES) return 0;
+        uint64_t left = size - off;
+        if (((va | pa) & 0xfffffu) == 0 && left >= (1u << 20)) {
+            aoc_iommu_lv1[index] = (uint32_t)((pa >> 4) & AOC_IOMMU_SECT_MASK) |
+                                   AOC_IOMMU_FLPD_AP | AOC_IOMMU_FLPD_SHARE | AOC_IOMMU_SECT_FLAG;
+            off += 1u << 20;
+            continue;
+        }
+        uint32_t *lv2;
+        if (aoc_iommu_lv1[index] & AOC_IOMMU_LV2_FLAG) {
+            lv2 = (uint32_t *)(uintptr_t)((uint64_t)(aoc_iommu_lv1[index] & ~0x3fu) << 4);
+        } else {
+            if (aoc_iommu_lv2_used >= 64) return 0;
+            lv2 = aoc_iommu_lv2[aoc_iommu_lv2_used++];
+            for (unsigned i = 0; i < 256; i++) lv2[i] = 0;
+            aoc_iommu_lv1[index] = (uint32_t)(((uint64_t)(uintptr_t)lv2 >> 4) & ~0x3fu) | AOC_IOMMU_LV2_FLAG;
+        }
+        uint64_t chunk = 1u << 20;
+        if (chunk > left) chunk = left;
+        for (uint64_t p = 0; p < chunk; p += 4096) {
+            uint32_t slot = (uint32_t)(((va + p) & 0xfffffu) >> 12);
+            lv2[slot] = (uint32_t)(((pa + p) >> 4) & AOC_IOMMU_SPAGE_MASK) |
+                        AOC_IOMMU_SLPD_AP | AOC_IOMMU_SLPD_SHARE | AOC_IOMMU_SPAGE_FLAG;
+        }
+        off += chunk;
+    }
+    return 1;
+}
+
+// Read the image's table, build the page table, and hand it to the IOMMU.
+// Returns the number of entries mapped, or -1.
+#ifdef TOKAY_AOC_FW
+__attribute__((unused)) static int aoc_iommu_configure(void) {
+    if (!aoc_fw_size) return -1;
+    // the authentication header's image configuration, at 1408 for generation 2
+    uint32_t generation = 0, config = 1408u;
+    __builtin_memcpy(&generation, aoc_fw_start + 1024u + 4u, 4);
+    if (generation == 1) config = 1024u + 4u + 4u + 4u + 4u + 16u + 32u + 32u + 256u;
+    uint16_t iommu_offset = 0, iommu_size = 0;
+    __builtin_memcpy(&iommu_offset, aoc_fw_start + config + 20u, 2);
+    __builtin_memcpy(&iommu_size, aoc_fw_start + config + 22u, 2);
+    if (!iommu_size || iommu_size % 8u || iommu_offset + iommu_size > 256u) return -1;
+    for (unsigned i = 0; i < AOC_IOMMU_LV1_ENTRIES; i++) aoc_iommu_lv1[i] = 0;
+    aoc_iommu_lv2_used = 0;
+    int mapped = 0;
+    for (uint32_t i = 0; i < iommu_size / 8u; i++) {
+        uint64_t value = 0;
+        __builtin_memcpy(&value, aoc_fw_start + config + iommu_offset + i * 8u, 8);
+        uint64_t vaddr = (value & 0xfffffu) << 12;
+        uint64_t paddr = ((value >> 20) & 0xffffffu) << 12;
+        uint64_t size = ((value >> 44) & 0xfffffu) << 12;
+        if (!size) continue;
+        out_str("aoc: the image maps "); out_hex(vaddr); out_str(" to ");
+        out_hex(paddr); out_str(" for "); out_hex(size); out_char('\n');
+        if (!aoc_iommu_map(vaddr, paddr, size)) return -1;
+        mapped++;
+    }
+    cache_flush((uint64_t)(uintptr_t)aoc_iommu_lv1, sizeof aoc_iommu_lv1);
+    cache_flush((uint64_t)(uintptr_t)aoc_iommu_lv2, sizeof aoc_iommu_lv2);
+    uint32_t cfg = 0;
+    rd32(AOC_SYSMMU_BASE + 0x8408u, &cfg);
+    cfg &= ~(0xfu << 16);
+    cfg |= AOC_IOMMU_CFG_PT_NC | AOC_IOMMU_CFG_USE_AP;
+    wr32(AOC_SYSMMU_BASE + 0x8408u, cfg);
+    wr32(AOC_SYSMMU_BASE + 0x8404u, (uint32_t)((uint64_t)(uintptr_t)aoc_iommu_lv1 >> 12));
+    uint32_t ctrl = 0;
+    rd32(AOC_SYSMMU_BASE + 0x8000u, &ctrl);
+    wr32(AOC_SYSMMU_BASE + 0x8000u, ctrl | 1u);
+    wr32(AOC_SYSMMU_BASE + 0x8010u, 1u);   // invalidate everything
+    return mapped;
+}
+#endif
+
 // ---- the coprocessor's firmware -------------------------------------------
 // aoc.bin: a four-kilobyte authentication header, then the image body. The
 // driver copies the body to the start of the reserved DRAM, hands the header
@@ -3535,6 +3649,102 @@ int tokay_aoc_efw(void) {
         if (!found) { out_str("aoc: no control block anywhere after the image\n"); return 15; }
         out_str("aoc: a control block at "); out_hex(found); out_char('\n');
         return (found == AOC_DRAM_BASE + aoc_ipc_offset) ? 16 : 17;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 213
+    {
+        // Whether this side may configure the coprocessor's memory path at all:
+        // write a value into the IOMMU's first-VM page-table base and into the
+        // protection unit's control, read both back, and put back what was
+        // there. A unit the secure side owns will not keep the write.
+        //   0-14 the ladder of stages 202 and 203
+        //   15   a unit does not read
+        //   otherwise a bit field: 1 the IOMMU's page-table base kept a write,
+        //   2 the protection unit's control kept a write
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        int step = trusty_link_open(&remote);
+        if (step != 12) return step;
+        aoc_load_only = 1;
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded != 8) return 13;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 14;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 14;
+        if (trusty_box_len < 12) return 14;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        if (err || state != 2) return 14;
+        uint32_t base = 0, back = 0, s2 = 0, s2back = 0;
+        if (rd32(AOC_SYSMMU_BASE + 0x8404u, &base) || rd32(AOC_S2MPU_BASE + 0x0u, &s2)) return 15;
+        unsigned bits = 0;
+        if (!wr32(AOC_SYSMMU_BASE + 0x8404u, base ^ 0x5a5a5u) && !rd32(AOC_SYSMMU_BASE + 0x8404u, &back)) {
+            if (back == (base ^ 0x5a5a5u)) bits |= 1u;
+            wr32(AOC_SYSMMU_BASE + 0x8404u, base);
+        }
+        if (!wr32(AOC_S2MPU_BASE + 0x0u, s2 ^ 0x5a5a5u) && !rd32(AOC_S2MPU_BASE + 0x0u, &s2back)) {
+            if (s2back == (s2 ^ 0x5a5a5u)) bits |= 2u;
+            wr32(AOC_S2MPU_BASE + 0x0u, s2);
+        }
+        out_str("aoc: the IOMMU's page-table base was "); out_hex(base);
+        out_str(" and read back "); out_hex(back);
+        out_str("; the protection unit's control was "); out_hex(s2);
+        out_str(" and read back "); out_hex(s2back); out_char('\n');
+        return (int)bits;
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 214
+    {
+        // The whole way, and then the coprocessor's IOMMU given the mappings its
+        // own image carries - which is what the driver's other path does, and
+        // what the GSA does for a signed image.
+        //   0-14 the ladder of stages 202 and 203
+        //   15   the image's table could not be read or built
+        //   16   the IOMMU is configured, and no control block within six seconds
+        //   17   a control block, but no CHRE host service
+        //   18   the CHRE host service is in the table
+        //   19   and so are the three Bluetooth offload services
+        uint32_t remote = 0;
+        int on = mmu_identity_on();
+        if (on != 1) return 15;
+        int step = trusty_link_open(&remote);
+        if (step != 12) return step;
+        aoc_load_only = 1;
+        int loaded = aoc_gsa_load_and_start();
+        if (loaded != 8) return 13;
+        static uint8_t cmd[8];
+        *(uint32_t *)(cmd + 0) = HWMGR_CMD_STATE_CMD;
+        *(uint32_t *)(cmd + 4) = GSA_AOC_START;
+        trusty_box_full = 0;
+        if (!trusty_put(TIPC_LOCAL_ADDR, remote, cmd, sizeof cmd)) return 14;
+        if (!trusty_wait(&trusty_box_full, 5000)) return 14;
+        if (trusty_box_len < 12) return 14;
+        uint32_t err = *(uint32_t *)(trusty_box + 4);
+        uint32_t state = *(uint32_t *)(trusty_box + 8);
+        if (err || state != 2) return 14;
+        if (aoc_iommu_configure() < 0) return 15;
+        uint64_t cpu[10];
+        read_cpu_state(cpu);
+        uint64_t hz = cpu[3] ? cpu[3] : 24576000ul;
+        uint64_t deadline = read_counter() + 6 * hz;
+        uint32_t magic = 0;
+        aoc_ctrl = AOC_DRAM_BASE + aoc_ipc_offset;
+        int found = 0;
+        while (read_counter() < deadline) {
+            if (!rd32(aoc_ctrl, &magic) && magic == AOC_MAGIC) { found = 1; break; }
+        }
+        if (!found) return 16;
+        unsigned bits = 0;
+        if (aoc_find_service("com.google.chre")) bits |= 1u;
+        if (aoc_find_service("chre_bt_offload_ctl")) bits |= 2u;
+        if (aoc_find_service("chre_bt_offload_data_tx")) bits |= 4u;
+        if (aoc_find_service("chre_bt_offload_data_rx")) bits |= 8u;
+        if (!(bits & 1u)) return 17;
+        return (bits == 15u) ? 19 : 18;
     }
 #endif
 #if TOKAY_AOC_EFW_STAGE == 131

@@ -830,6 +830,15 @@ does reach the Mac and a zero is a real zero.
   unit at `0x190c0000` reads zero in its control register, as it did before the
   start. The kernel's IOMMU driver is what writes the domain's page-table base
   into `+0x8404` and sets the enable bit; nothing here has done that.
+- **The coprocessor's IOMMU is writable from this side, and its image carries
+  its mappings.** A write into the first VM's page-table base at `+0x8404`
+  reads back, so the non-secure alias is this side's; the stage-2 protection
+  unit's control register does not keep a write, so that one is not. The image's
+  authentication header carries the IOMMU's table - seven 64-bit entries of
+  twenty bits of virtual page number, twenty-four of physical and twenty of
+  size - and this loader now builds a sysmmu v9 page table from them, writes its
+  base into `+0x8404`, sets the enable bit and invalidates. With that done the
+  coprocessor still writes no control block within six seconds.
 - **Running, the coprocessor still writes no control block.** A search of the
   whole twenty-one megabytes after the image body finds no control block
   anywhere, three seconds after the start. With the start
