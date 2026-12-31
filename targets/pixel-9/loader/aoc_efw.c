@@ -563,6 +563,54 @@ __attribute__((unused)) static uint64_t chre_find_large_request(void) {
     return 0;
 }
 
+// ---- the CHRE host channel's own ring --------------------------------------
+// The messages the application processor wrote are still in the channel's ring,
+// and the ring's geometry gives their exact boundaries: unlike a scan of the
+// whole region, nothing else can be mistaken for a message.
+//   0  com.google.chre is not in the service table
+//   1  its ring holds nothing
+//   2  the ring holds no MessageContainer
+//   3..  the union value of the first container in it
+__attribute__((unused)) static uint64_t chre_ring_container(uint32_t *type_out, int wide) {
+    uint64_t svc = aoc_find_service("com.google.chre");
+    if (!svc) return 0;
+    uint32_t offset = 0, size = 0, tx = 0, rx = 0;
+    if (region_read(svc, AOC_DOWN, AOC_REG_OFFSET, &offset) ||
+        region_read(svc, AOC_DOWN, AOC_REG_SIZE, &size) ||
+        region_read(svc, AOC_DOWN, AOC_REG_TX, &tx) ||
+        region_read(svc, AOC_DOWN, AOC_REG_RX, &rx)) return 0;
+    if (!size) return 0;
+    uint32_t available = tx >= rx ? tx - rx : tx + size - rx;
+    if (available > size) available = size;
+    if (!available) { if (type_out) *type_out = 1; return 0; }
+    uint64_t ring = aoc_ctrl + offset;
+    // Wide messages only when asked for: the load request is the one whose
+    // table carries many fields.
+    for (uint32_t i = 0; i + 24 <= available; i++) {
+        uint64_t at = ring + ((rx + i) % size);
+        uint32_t head = 0, slots = 0;
+        if (rd32(at, &head) || rd32(at + 4, &slots)) continue;
+        if ((head & 0xffffu) != 10u) continue;
+        if (((head >> 16) & 0xffffu) != 14u && ((head >> 16) & 0xffffu) != 16u) continue;
+        if (slots != 0x00080004u) continue;
+        uint64_t table = at + 12;
+        uint32_t soffset = 0;
+        if (rd32(table, &soffset) || soffset != 12) continue;
+        if (wide) {
+            uint32_t delta = 0, request_soffset = 0, request_head = 0;
+            if (rd32(table + 8, &delta) || delta < 8 || delta > 512) continue;
+            uint64_t request = table + 8 + delta;
+            if (rd32(request, &request_soffset)) continue;
+            if (rd32(request - request_soffset, &request_head)) continue;
+            if (((request_head & 0xffffu) - 4) / 2 < 8) continue;
+        }
+        if (type_out) *type_out = chre_container_union(table);
+        return table;
+    }
+    if (type_out) *type_out = 2;
+    return 0;
+}
+
 // ---- EFW ------------------------------------------------------------------
 static int efw_ctl_send(uint8_t type, const uint8_t *params, unsigned count) {
     uint8_t msg[EFW_CTL_MSG];
@@ -1027,6 +1075,94 @@ int tokay_aoc_efw(void) {
         out_str("aoc: the large request's slot "); out_dec(index);
         out_str(" is at "); out_dec(slot); out_char('\n');
         return (int)(slot / 4 - 1);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 50
+    {
+        uint32_t type = 0;
+        uint64_t table = chre_ring_container(&type, 0);
+        if (!table) {
+            out_str("aoc: the CHRE host ring holds no container\n");
+            return (int)type;      // 0 no service, 1 empty ring, 2 no container
+        }
+        out_str("aoc: a container in the ring with union type "); out_dec(type); out_char('\n');
+        return (int)(type > 10 ? 10 : type);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE >= 51 && TOKAY_AOC_EFW_STAGE <= 60
+    {
+        // One vtable slot of the request in the ring, as its offset over four
+        // less one.
+        uint32_t type = 0;
+        uint64_t table = chre_ring_container(&type, 0);
+        if (!table) return 0;
+        uint32_t delta = 0;
+        if (rd32(table + 8, &delta) || delta < 8 || delta > 512) return 0;
+        uint64_t request = table + 8 + delta;
+        uint32_t soffset = 0;
+        if (rd32(request, &soffset)) return 0;
+        uint64_t vtable = request - soffset;
+        unsigned index = TOKAY_AOC_EFW_STAGE - 51;
+        uint32_t word = 0;
+        if (rd32(vtable + 4 + (index / 2) * 4, &word)) return 0;
+        uint32_t slot = (index & 1) ? (word >> 16) : (word & 0xffffu);
+        out_str("aoc: the ring request's slot "); out_dec(index);
+        out_str(" is at "); out_dec(slot); out_char('\n');
+        return (int)(slot / 4 - 1);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 62
+    {
+        // The union value of the first message in the ring whose table carries
+        // eight or more fields: the load request.
+        uint32_t type = 0;
+        uint64_t table = chre_ring_container(&type, 1);
+        if (!table) { out_str("aoc: no wide message in the CHRE host ring\n"); return 0; }
+        out_str("aoc: a wide message in the ring with union type "); out_dec(type); out_char('\n');
+        return (int)(type > 10 ? 10 : type);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE >= 63 && TOKAY_AOC_EFW_STAGE <= 72
+    {
+        // One vtable slot of the wide message in the ring, as its offset over
+        // four less one.
+        uint32_t type = 0;
+        uint64_t table = chre_ring_container(&type, 1);
+        if (!table) return 0;
+        uint32_t delta = 0;
+        if (rd32(table + 8, &delta) || delta < 8 || delta > 512) return 0;
+        uint64_t request = table + 8 + delta;
+        uint32_t soffset = 0;
+        if (rd32(request, &soffset)) return 0;
+        uint64_t vtable = request - soffset;
+        unsigned index = TOKAY_AOC_EFW_STAGE - 63;
+        uint32_t word = 0;
+        if (rd32(vtable + 4 + (index / 2) * 4, &word)) return 0;
+        uint32_t slot = (index & 1) ? (word >> 16) : (word & 0xffffu);
+        out_str("aoc: the wide message's slot "); out_dec(index);
+        out_str(" is at "); out_dec(slot); out_char('\n');
+        return (int)(slot / 4 - 1);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 73
+    {
+        // The wide message's vtable size and table size, and the first word
+        // after the vtable: enough to tell whether the table the loader derives
+        // is the message's own.
+        uint32_t type = 0;
+        uint64_t table = chre_ring_container(&type, 1);
+        if (!table) return 0;
+        uint32_t delta = 0;
+        if (rd32(table + 8, &delta) || delta < 8 || delta > 512) return 0;
+        uint64_t request = table + 8 + delta;
+        uint32_t soffset = 0, head = 0;
+        if (rd32(request, &soffset)) return 0;
+        if (rd32(request - soffset, &head)) return 0;
+        out_str("aoc: the wide message's table is at "); out_hex(request);
+        out_str(" soffset "); out_dec(soffset);
+        out_str(" vtable size "); out_dec(head & 0xffffu);
+        out_str(" table size "); out_dec((head >> 16) & 0xffffu); out_char('\n');
+        return (int)(((head & 0xffffu) - 4) / 2 > 10 ? 10 : ((head & 0xffffu) - 4) / 2);
     }
 #endif
 #if TOKAY_AOC_EFW_STAGE == 11

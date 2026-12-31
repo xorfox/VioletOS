@@ -740,6 +740,13 @@ does reach the Mac and a zero is a real zero.
   (3 against 2), and the real message's version, target API and flags all read
   13 through the offsets the loader assumes - which suggests those offsets are
   not where the real message keeps them.
+- **The CHRE host ring can be read directly, and it holds real messages.** The
+  ring's geometry comes from the service table, so its message boundaries are
+  exact: the first container in `com.google.chre`'s ring carries union value 8,
+  and so does the first message whose table has eight or more fields - so on
+  this coprocessor 8 is the large request, not the AOSP schema's 6. The slots
+  the loader derives from that message still read uniformly, so the table it
+  derives is not the message's own vtable.
 - **A load-request table has not been isolated yet.** Scanning for a container
   whose message table has eight or more slots, with the table close to the
   container and its slots rising and inside the table, still yields slots that
