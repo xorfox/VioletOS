@@ -22,6 +22,7 @@
 
 int probe_read32(uint64_t addr, uint32_t *out);
 int probe_write32(uint64_t addr, uint32_t value);
+void read_cpu_state(uint64_t out[10]);
 void cache_flush(uint64_t addr, uint64_t bytes);
 void cache_sync(uint64_t addr, uint64_t bytes);
 uint64_t read_counter(void);
@@ -97,6 +98,7 @@ uint64_t tokay_smc(uint64_t func, uint64_t a0, uint64_t a1, uint64_t a2);
 #define SMC_FC_API_VERSION   0xbc00000bul   // SMC_FASTCALL_NR(SMC_ENTITY_SECURE_MONITOR, 11)
 #define SMC_SC_RESTART_LAST  0x3c000000ul   // SMC_STDCALL_NR(SMC_ENTITY_SECURE_MONITOR, 0)
 #define SMC_SC_RESTART_FIQ   0x3c000002ul   // SMC_STDCALL_NR(SMC_ENTITY_SECURE_MONITOR, 2)
+#define SMC_SC_NOP           0x3c000003ul   // enter Trusty to run pending work
 #define SMC_SC_VIRTIO_GET_DESCR 0x32000014ul // SMC_STDCALL_NR(SMC_ENTITY_TRUSTED_OS, 20)
 #define SMC_SC_VIRTIO_START  0x32000015ul   // SMC_STDCALL_NR(SMC_ENTITY_TRUSTED_OS, 21)
 #define SMC_SC_VDEV_RESET    0x32000017ul   // SMC_STDCALL_NR(SMC_ENTITY_TRUSTED_OS, 23)
@@ -238,14 +240,283 @@ __attribute__((unused)) static int trusty_share_code(uint64_t r0, uint64_t r2) {
     return 6;
 }
 
+// ---- Trusty's IPC over the virtio device it offers -------------------------
+// The device descriptor names a virtio device with the IPC id and two rings.
+// Every buffer - the rings and the messages - is memory shared with Trusty
+// through the framework, and a ring descriptor's address is that buffer's
+// shared-memory id, which is what the driver's own dma mapping returns.
+#define VIRTIO_ID_TRUSTY_IPC 13u
+#define RSC_VDEV 3u
+#define VIRTIO_CONFIG_S_ACKNOWLEDGE 1u
+#define VIRTIO_CONFIG_S_DRIVER      2u
+#define VIRTIO_CONFIG_S_DRIVER_OK   4u
+#define VIRTIO_CONFIG_S_FEATURES_OK 8u
+#define VRING_DESC_F_WRITE 2u
+#define TIPC_CTRL_ADDR 53u
+#define TIPC_LOCAL_ADDR 1024u
+#define TIPC_CTRL_MSGTYPE_GO_ONLINE 1u
+#define TIPC_CTRL_MSGTYPE_CONN_REQ  3u
+#define TIPC_CTRL_MSGTYPE_CONN_RSP  4u
+#define HWMGR_CMD_STATE_CMD 2u
+#define HWMGR_CMD_RESP (1u << 31)
+#define TIPC_RX_BUFFERS 16u
+#define TIPC_TX_BUFFERS 2u
+#define TIPC_BUF_BYTES   4096u
+
+static uint8_t tipc_vring_mem[2][8192] __attribute__((aligned(4096)));
+static uint8_t tipc_rx_buf[TIPC_RX_BUFFERS][TIPC_BUF_BYTES] __attribute__((aligned(4096)));
+static uint8_t tipc_tx_buf[TIPC_TX_BUFFERS][TIPC_BUF_BYTES] __attribute__((aligned(4096)));
+static uint64_t tipc_rx_id[TIPC_RX_BUFFERS], tipc_tx_id[TIPC_TX_BUFFERS];
+
+typedef struct {
+    uint8_t *base;
+    uint32_t num, align, notifyid, last_used;
+} tipc_vring;
+
+static tipc_vring tipc_rings[2];
+static uint32_t tipc_vdev_notifyid;
+
+static uint32_t vring_used_offset(uint32_t num, uint32_t align) {
+    uint32_t avail_end = 16u * num + 6u + 2u * num;
+    return (avail_end + align - 1u) & ~(align - 1u);
+}
+
+static uint32_t vring_total_size(uint32_t num, uint32_t align) {
+    return vring_used_offset(num, align) + 6u + 8u * num;
+}
+
+// Put one buffer into a ring: the descriptor's address is the buffer's shared
+// memory id, and the ring's own memory is what Trusty reads.
+static void vring_add(tipc_vring *vr, uint32_t index, uint64_t addr, uint32_t len,
+                      uint16_t flags) {
+    uint8_t *desc = vr->base + 16u * index;
+    *(uint64_t *)(desc + 0) = addr;
+    *(uint32_t *)(desc + 8) = len;
+    *(uint16_t *)(desc + 12) = flags;
+    *(uint16_t *)(desc + 14) = 0;
+    uint8_t *avail = vr->base + 16u * vr->num;
+    uint16_t idx = *(uint16_t *)(avail + 2);
+    *(uint16_t *)(avail + 4 + 2 * (idx % vr->num)) = (uint16_t)index;
+    *(uint16_t *)(avail + 2) = (uint16_t)(idx + 1u);
+    cache_flush((uint64_t)(uintptr_t)vr->base, 4096);
+}
+
+// Take one buffer Trusty has finished with. Returns 0 when there is none.
+static int vring_take(tipc_vring *vr, uint32_t *id, uint32_t *len) {
+    uint8_t *used = vr->base + vring_used_offset(vr->num, vr->align);
+    uint16_t idx = *(uint16_t *)(used + 2);
+    if ((uint16_t)vr->last_used == idx) return 0;
+    uint32_t slot = vr->last_used % vr->num;
+    *id = *(uint32_t *)(used + 4 + 8 * slot);
+    *len = *(uint32_t *)(used + 8 + 8 * slot);
+    vr->last_used++;
+    return 1;
+}
+
+static void vring_kick(tipc_vring *vr) {
+    // The driver's own kick for an older API: a plain standard call with the
+    // device's notify id and the ring's. The "nop" form is only issued from the
+    // driver's deferred queue.
+    trusty_std_call(SMC_SC_VDEV_KICK_VQ, tipc_vdev_notifyid, vr->notifyid, 0);
+    // The driver hands its kicks to Trusty through the nop queue at this API
+    // version, and a nop is a call that enters Trusty to run pending work.
+    trusty_std_call(SMC_SC_NOP, 0, 0, 0);
+}
+
+static void tipc_fill_hdr(uint8_t *buf, uint32_t src, uint32_t dst, uint16_t len) {
+    *(uint32_t *)(buf + 0) = src;
+    *(uint32_t *)(buf + 4) = dst;
+    *(uint16_t *)(buf + 8) = 0;    // reserved
+    *(uint16_t *)(buf + 10) = 0;   // shm_cnt
+    *(uint16_t *)(buf + 12) = len; // the payload after the header
+    *(uint16_t *)(buf + 14) = 0;   // flags
+}
+
+// Wait for one message on the receive ring and hand back its buffer. The wait
+// is bounded in real time: the report's own length is the channel, and a wait
+// that outruns it says nothing.
+static uint8_t *tipc_wait_rx(uint32_t *len_out) {
+    uint64_t state[10];
+    read_cpu_state(state);
+    uint64_t hz = state[3] ? state[3] : 24576000ul;
+    uint64_t deadline = read_counter() + 3 * hz;
+    while (read_counter() < deadline) {
+        uint32_t id = 0, len = 0;
+        if (vring_take(&tipc_rings[0], &id, &len)) {
+            if (id >= TIPC_RX_BUFFERS) return 0;
+            *len_out = len;
+            return tipc_rx_buf[id];
+        }
+    }
+    return 0;
+}
+
+// The whole way to a connected channel. Returns the ladder:
+//   0  the framework's setup failed
+//   1  the device descriptor did not load
+//   2  the descriptor table's version is not the one the driver expects
+//   3  no virtio device with the IPC id
+//   4  a ring could not be shared, or is larger than this image's memory
+//   5  the device did not start
+//   6  the device never came online
+//   7  the connect request got no answer
+//   8  the connect answer refused
+//   9  connected; *remote_out is the service's address
+__attribute__((unused)) static int trusty_tipc_connect(uint32_t *remote_out) {
+    if (trusty_ffa_setup() != 4) return 0;
+    uint64_t descr_id = trusty_share_pages((uint64_t)(uintptr_t)trusty_descr, 1,
+                                           0x2cu, ffa_local_id);
+    if (!descr_id) return 1;
+    uint64_t ret = trusty_std_call(SMC_SC_VIRTIO_GET_DESCR, (uint32_t)descr_id,
+                                   descr_id >> 32, 4096);
+    if (ret == SMC_TRAPPED || (int64_t)ret < 0 || ret == 0) return 1;
+    uint32_t descr_size = (uint32_t)ret;
+    uint32_t ver = *(uint32_t *)(trusty_descr + 0);
+    uint32_t count = *(uint32_t *)(trusty_descr + 4);
+    if (ver != 1 || descr_size > 4096) return 2;
+    uint8_t *vdev = 0;
+    for (uint32_t i = 0; i < count && i < 64; i++) {
+        uint32_t off = *(uint32_t *)(trusty_descr + 16 + 4 * i);
+        if (off + 32 > descr_size) continue;
+        if (*(uint32_t *)(trusty_descr + off) != RSC_VDEV) continue;
+        uint8_t *vd = trusty_descr + off + 4;
+        if (*(uint32_t *)(vd + 0) == VIRTIO_ID_TRUSTY_IPC) { vdev = vd; break; }
+    }
+    if (!vdev) return 3;
+    tipc_vdev_notifyid = *(uint32_t *)(vdev + 4);
+    uint32_t dfeatures = *(uint32_t *)(vdev + 8);
+    uint32_t config_len = *(uint32_t *)(vdev + 16);
+    uint8_t nrings = *(uint8_t *)(vdev + 21);
+    uint8_t *vring_descr = vdev + 24;
+    if (nrings < 2) return 3;
+    out_str("tipc: the device has "); out_dec(nrings); out_str(" rings, config ");
+    out_dec(config_len); out_char('\n');
+
+    // The status handshake, in the order the virtio core does it: a reset
+    // first, then acknowledge and driver, then the negotiated features - without
+    // the event-index feature, which this side does not maintain - then the
+    // rings, then driver-ok.
+    trusty_std_call(SMC_SC_VDEV_RESET, tipc_vdev_notifyid, 0, 0);
+    *(uint8_t *)(vdev + 20) = 0;
+    *(uint8_t *)(vdev + 20) = VIRTIO_CONFIG_S_ACKNOWLEDGE;
+    *(uint8_t *)(vdev + 20) |= VIRTIO_CONFIG_S_DRIVER;
+    *(uint32_t *)(vdev + 12) = dfeatures & ~(1u << 29);   // gfeatures, no EVENT_IDX
+    *(uint8_t *)(vdev + 20) |= VIRTIO_CONFIG_S_FEATURES_OK;
+    cache_flush((uint64_t)(uintptr_t)trusty_descr, 4096);
+
+    for (unsigned r = 0; r < 2; r++) {
+        uint8_t *vr = vring_descr + r * 20;
+        uint32_t vnum = *(uint32_t *)(vr + 8);
+        uint32_t valign = *(uint32_t *)(vr + 4);
+        uint32_t size = vring_total_size(vnum, valign);
+        if (!vnum || !valign || size > sizeof tipc_vring_mem[0]) return 4;
+        uint8_t *mem = tipc_vring_mem[r];
+        for (uint32_t i = 0; i < size; i += 4) *(uint32_t *)(mem + i) = 0;
+        uint64_t ring_id = trusty_share_pages((uint64_t)(uintptr_t)mem,
+                                              (size + 4095u) / 4096u, 0x2cu, ffa_local_id);
+        if (!ring_id) return 4;
+        *(uint32_t *)(vr + 0) = (uint32_t)ring_id;             // da
+        *(uint32_t *)(vr + 16) = (uint32_t)(ring_id >> 32);    // pa
+        tipc_rings[r].base = mem;
+        tipc_rings[r].num = vnum;
+        tipc_rings[r].align = valign;
+        tipc_rings[r].notifyid = *(uint32_t *)(vr + 12);
+        tipc_rings[r].last_used = 0;
+        cache_flush((uint64_t)(uintptr_t)trusty_descr, 4096);
+    }
+    *(uint8_t *)(vdev + 20) |= VIRTIO_CONFIG_S_DRIVER_OK;
+    cache_flush((uint64_t)(uintptr_t)trusty_descr, 4096);
+
+    // The receive buffers go in before the device starts, as the driver's probe
+    // puts them in before the framework is told to start the device.
+    uint32_t rx_count = tipc_rings[0].num < TIPC_RX_BUFFERS ? tipc_rings[0].num : TIPC_RX_BUFFERS;
+    for (uint32_t i = 0; i < rx_count; i++) {
+        tipc_rx_id[i] = trusty_share_pages((uint64_t)(uintptr_t)tipc_rx_buf[i], 1,
+                                           0x2cu, ffa_local_id);
+        if (!tipc_rx_id[i]) return 4;
+        vring_add(&tipc_rings[0], i, tipc_rx_id[i], TIPC_BUF_BYTES, VRING_DESC_F_WRITE);
+    }
+
+    ret = trusty_std_call(SMC_SC_VIRTIO_START, (uint32_t)descr_id, descr_id >> 32, descr_size);
+    if (ret == SMC_TRAPPED || (int64_t)ret < 0) return 5;
+    vring_kick(&tipc_rings[0]);
+
+    // Trusty says when the device is online.
+    uint32_t len = 0;
+    uint8_t *msg = tipc_wait_rx(&len);
+    if (!msg) {
+        // Nothing came back at all: did Trusty look at the ring?
+        uint8_t *used = tipc_rings[0].base + vring_used_offset(tipc_rings[0].num,
+                                                               tipc_rings[0].align);
+        out_str("tipc: the receive ring's used index is ");
+        out_dec(*(uint16_t *)(used + 2)); out_char('\n');
+        return 6;
+    }
+    if (len < 24 || *(uint32_t *)(msg + 16) != TIPC_CTRL_MSGTYPE_GO_ONLINE) {
+        out_str("tipc: a message of "); out_dec(len); out_str(" bytes, type ");
+        out_hex(len >= 20 ? *(uint32_t *)(msg + 16) : 0); out_char('\n');
+        return 7;
+    }
+
+    // The connect request for the coprocessor's management service.
+    for (uint32_t i = 0; i < TIPC_TX_BUFFERS; i++) {
+        tipc_tx_id[i] = trusty_share_pages((uint64_t)(uintptr_t)tipc_tx_buf[i], 1,
+                                           0x2cu, ffa_local_id);
+        if (!tipc_tx_id[i]) return 4;
+    }
+    uint8_t *tx = tipc_tx_buf[0];
+    for (uint32_t i = 0; i < TIPC_BUF_BYTES; i++) tx[i] = 0;
+    tipc_fill_hdr(tx, TIPC_LOCAL_ADDR, TIPC_CTRL_ADDR, 8 + 256);
+    *(uint32_t *)(tx + 16) = TIPC_CTRL_MSGTYPE_CONN_REQ;
+    *(uint32_t *)(tx + 20) = 256;
+    const char *name = "com.android.trusty.gsa.hwmgr.aoc";
+    for (uint32_t i = 0; name[i]; i++) tx[24 + i] = (uint8_t)name[i];
+    cache_flush((uint64_t)(uintptr_t)tx, TIPC_BUF_BYTES);
+    vring_add(&tipc_rings[1], 0, tipc_tx_id[0], 16 + 8 + 256, 0);
+    vring_kick(&tipc_rings[1]);
+
+    msg = tipc_wait_rx(&len);
+    if (!msg || len < 16 + 8 + 20) return 8;
+    if (*(uint32_t *)(msg + 16) != TIPC_CTRL_MSGTYPE_CONN_RSP) return 8;
+    uint32_t status = *(uint32_t *)(msg + 28);
+    if (status) return 9;
+    *remote_out = *(uint32_t *)(msg + 32);
+    out_str("tipc: connected to the coprocessor's management service at ");
+    out_hex(*remote_out); out_char('\n');
+    return 10;
+}
+
+// The coprocessor's start command, over the channel: the GSA's own header and
+// the state command. Returns the ladder's next step, or the state.
+__attribute__((unused)) static int trusty_tipc_aoc_cmd(uint32_t remote, uint32_t command) {
+    uint8_t *tx = tipc_tx_buf[1];
+    for (uint32_t i = 0; i < TIPC_BUF_BYTES; i++) tx[i] = 0;
+    tipc_fill_hdr(tx, TIPC_LOCAL_ADDR, remote, 8);
+    *(uint32_t *)(tx + 16) = HWMGR_CMD_STATE_CMD;
+    *(uint32_t *)(tx + 20) = command;
+    cache_flush((uint64_t)(uintptr_t)tx, TIPC_BUF_BYTES);
+    vring_add(&tipc_rings[1], 1, tipc_tx_id[1], 24, 0);
+    vring_kick(&tipc_rings[1]);
+    uint32_t len = 0;
+    uint8_t *msg = tipc_wait_rx(&len);
+    if (!msg || len < 16 + 12) return 10;
+    uint32_t cmd = *(uint32_t *)(msg + 16);
+    uint32_t err = *(uint32_t *)(msg + 20);
+    uint32_t state = *(uint32_t *)(msg + 24);
+    out_str("hwmgr: the answer is cmd "); out_hex(cmd);
+    out_str(" err "); out_dec(err); out_str(" state "); out_dec(state); out_char('\n');
+    if (cmd != (HWMGR_CMD_STATE_CMD | HWMGR_CMD_RESP)) return 11;
+    if (err) return 11;
+    if (state > 2) return 11;
+    return (int)(12 + state);
+}
+
 __attribute__((unused)) static uint64_t trusty_compat_id(uint64_t phys) {
     return (phys | 0x707ul) | (0x44ul << 48);
 }
 
 static int rd32(uint64_t addr, uint32_t *out) { return probe_read32(addr, out); }
 static int wr32(uint64_t addr, uint32_t value) { return probe_write32(addr, value); }
-
-void read_cpu_state(uint64_t out[10]);
 
 // ---- the GSA's non-secure mailbox -----------------------------------------
 // google-modules/soc/gs/drivers/soc/google/gsa/gsa_mbox.c: sixteen shared
@@ -1948,6 +2219,75 @@ int tokay_aoc_efw(void) {
         out_str("aoc: the per-VID clear register reads "); out_hex(clear); out_char('\n');
         int el2 = (((state[0] >> 2) & 3u) == 2);
         return (el2 ? 2 : 0) + (ctrl0 ? 1 : 0);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 145
+    {
+        // The share works now, so this is the descriptor call itself: what it
+        // answered, as a number.
+        //   0    no error, and a size came back
+        //   1-15 the error's magnitude, capped
+        //   16   the call trapped
+        int ready = trusty_ffa_setup();
+        if (ready != 4) return ready;
+        uint64_t handle = trusty_share_pages((uint64_t)(uintptr_t)trusty_descr, 1,
+                                             FFA_MEM_ATTR_NORMAL_UNCACHED, ffa_local_id);
+        if (!handle) return 0;
+        uint64_t ret = trusty_std_call(SMC_SC_VIRTIO_GET_DESCR, (uint32_t)handle, handle >> 32, 4096);
+        out_str("trusty: the descriptor call with handle "); out_hex(handle);
+        out_str(" returned "); out_hex(ret); out_char('\n');
+        if (ret == SMC_TRAPPED) return 16;
+        if ((int64_t)ret >= 0) return 0;
+        int64_t code = -(int64_t)ret;
+        return (int)(code > 15 ? 15 : code);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 146 || TOKAY_AOC_EFW_STAGE == 147
+    {
+        // The descriptor call again, with the two things that could differ from
+        // what the kernel does: the memory attributes (stage 146 uses the
+        // cacheable ones the kernel's own pages carry) and the size of the
+        // buffer (stage 147 shares four pages and asks for sixteen kilobytes).
+        //   0    a size came back
+        //   1-15 the error's magnitude, capped
+        //   16   the call trapped
+        //   17   the page was not shared
+        int ready = trusty_ffa_setup();
+        if (ready != 4) return ready;
+#if TOKAY_AOC_EFW_STAGE == 146
+        uint64_t handle = trusty_share_pages((uint64_t)(uintptr_t)trusty_descr, 1,
+                                             0x2cu, ffa_local_id);
+        uint32_t size = 4096;
+#else
+        uint64_t handle = trusty_share_pages((uint64_t)(uintptr_t)trusty_descr, 4,
+                                             FFA_MEM_ATTR_NORMAL_UNCACHED, ffa_local_id);
+        uint32_t size = 16384;
+#endif
+        if (!handle) return 17;
+        uint64_t ret = trusty_std_call(SMC_SC_VIRTIO_GET_DESCR, (uint32_t)handle, handle >> 32, size);
+        out_str("trusty: the descriptor call for "); out_dec(size);
+        out_str(" bytes returned "); out_hex(ret); out_char('\n');
+        if (ret == SMC_TRAPPED) return 16;
+        if ((int64_t)ret >= 0) return 0;
+        int64_t code = -(int64_t)ret;
+        return (int)(code > 15 ? 15 : code);
+    }
+#endif
+#if TOKAY_AOC_EFW_STAGE == 150 || TOKAY_AOC_EFW_STAGE == 151
+    {
+        // The whole way to the coprocessor's management service: the framework,
+        // the device descriptor, the two rings, the device coming online and
+        // the connect. Stage 151 then sends the start command and reports the
+        // state the GSA answers with.
+        //   0-10 trusty_tipc_connect()'s ladder
+        //   11   no answer to the command, or an answer for another command
+        //   12   the coprocessor is inactive
+        //   13   its firmware is loaded and it is in reset
+        //   14   it is running
+        uint32_t remote = 0;
+        int step = trusty_tipc_connect(&remote);
+        if (step != 10 || TOKAY_AOC_EFW_STAGE == 150) return step;
+        return trusty_tipc_aoc_cmd(remote, GSA_AOC_START);
     }
 #endif
 #if TOKAY_AOC_EFW_STAGE == 131

@@ -360,6 +360,13 @@ tokay_smc8:
     adrp    x10, probe_resume
     add     x10, x10, :lo12:probe_resume
     str     x9, [x10]
+    // The framework's calls check that the registers above the arguments are
+    // zero - a memory share with a non-zero fourth argument is refused as
+    // invalid - so the out pointer stays on the stack and x4 to x7 are cleared.
+    mov     x4, xzr
+    mov     x5, xzr
+    mov     x6, xzr
+    mov     x7, xzr
     smc     #0
     ldp     x4, x30, [sp], #16
     stp     x0, x1, [x4]

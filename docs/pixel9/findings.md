@@ -786,6 +786,21 @@ does reach the Mac and a zero is a real zero.
   start the coprocessor this way: it sends the state command over the GSA's
   **Trusty IPC channel** (`com.android.trusty.gsa.hwmgr.aoc`,
   `HWMGR_CMD_STATE_CMD`), which is a different transport from the mailbox.
+- **Memory sharing with Trusty works, and the reason it did not was this
+  image's own call.** The framework refuses a share whose fourth argument
+  register is not zero, and the loader's call helper kept its result pointer
+  there; with the registers above the arguments cleared, the share succeeds and
+  `SMC_SC_VIRTIO_GET_DESCR` writes a device descriptor into the shared page.
+  The attributes matter: the kernel's cacheable ones work, uncached ones make
+  Trusty answer `SM_ERR_INTERNAL_FAILURE`.
+- **The virtio device comes up, and Trusty does not look at its ring.** The
+  descriptor names a virtio device with the IPC id and two rings; both rings are
+  shared and their ids written, the status handshake is done in the virtio
+  core's order, `SMC_SC_VIRTIO_START` succeeds, the receive buffers are in the
+  ring and kicked - and the ring's used index never moves. Kicking with the
+  plain call and with the nop form, putting the buffers in before and after the
+  start, resetting the device first, clearing the event-index feature and
+  entering Trusty with a nop after each kick all leave it unmoved.
 - **The secure monitor answers Trusty's calls, and the way into Trusty's IPC is
   the Firmware Framework.** `SMC_FC_API_VERSION` returns 5, so this Trusty
   speaks the current API; the older way of sharing memory - an object id
