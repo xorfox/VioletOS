@@ -82,6 +82,12 @@ def build(out: Path, timeout_sec: int = 60, cores: int = 1, console: str = "ramo
         defines.append("-DVIOLET_TOKAY_WDT_DEBUG=1")
     if os.environ.get("VIOLET_TOKAY_NO_TOUCH") == "1":
         defines.append("-DVIOLET_TOKAY_NO_TOUCH=1")
+    if os.environ.get("VIOLET_TOKAY_STARTUP_CAL") == "1":
+        # Write a known value at the Supervisor's startup checkpoint address
+        # before the hand-off, so a probe read-back proves the channel.
+        pa = os.environ.get("VIOLET_TOKAY_STARTUP_CAL_PA", "0xa0641770")
+        defines.append("-DTOKAY_STARTUP_CAL=1")
+        defines.append(f"-DTOKAY_STARTUP_CAL_PA={pa}ul")
     if os.environ.get("VIOLET_TOKAY_WIRE_REPORT") == "1":
         defines.append("-DVIOLET_TOKAY_WIRE_REPORT=1")
     if os.environ.get("VIOLET_TOKAY_STOP_REPORT") == "1":

@@ -866,6 +866,15 @@ does reach the Mac and a zero is a real zero.
   coprocessor. No `Enabled.bin` exists under `/vendor` or `/data/vendor`, and
   `/vendor/etc/aoc` (root only) holds only audio `.dat` and `.pb` files, so the
   directory the prefix names still has to be found.
+- **The length channel is calibrated; the address is not yet.** A probe built with
+  `--report-const 7` reported **7**, so the channel carries a known value. The
+  address calibration did not land: the pattern the loader is meant to write at
+  the Supervisor's startup checkpoint address never appeared in the built loader
+  (neither `loader.elf` nor `boot.img` contains the string, though it is in
+  `stage.c`), and `stage.c`'s own "entering seL4" line is absent from the loader
+  too - so `stage.c` is not in this loader build, or the define is not reaching
+  its compile. Until that is settled, a 0 read at `0xa0641770` says nothing about
+  the root task.
 - **The checkpoint readings of the last two turns were an artefact of my own
   instrumentation.** A checkpoint that resets unconditionally makes everything
   after it dead code, and the linker stripped the Supervisor: `root.bin` fell

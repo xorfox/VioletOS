@@ -222,6 +222,14 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         flags.append("-DTOKAY_QUIET_FDT")
     if fastboot_reset or fastboot_log:
         flags.append("-DTOKAY_FASTBOOT_RESET")
+    if os.environ.get("VIOLET_TOKAY_STARTUP_CAL") == "1":
+        # The loader writes a known value where the Supervisor's startup
+        # checkpoint lives, before the hand-off, so a probe read-back proves the
+        # channel and the address. stage.c is the loader's, so this is a loader
+        # define and not one of system.py's supervisor defines.
+        pa = os.environ.get("VIOLET_TOKAY_STARTUP_CAL_PA", "0xa0641770")
+        flags.append("-DTOKAY_STARTUP_CAL=1")
+        flags.append(f"-DTOKAY_STARTUP_CAL_PA={pa}ul")
     if fastboot_log:
         flags.append("-DTOKAY_FASTBOOT_LOG")
     if usb:
