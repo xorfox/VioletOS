@@ -848,6 +848,16 @@ does reach the Mac and a zero is a real zero.
   `ApmUartSkipSuspend = true`; and the base `bt_vendor.conf` has
   `AocPowerPinCtrlCheckEnable = false`, `BigHammerBtRegOnDelay = 100` and
   `BtOffloadCap = NONE`.
+- **The configuration notification moves the offload's state, once.** Sending
+  union type 8 with a subtable of six string fields - this handset's
+  `uart_device_port` and five empty ones - took the offload's state off 0 for the
+  first time (stage 249). A rerun that reads the state the same way saw 0
+  (stage 250), so the reader has to take the *last* state reply in its window
+  and not the first: the bring-up's own state query answers first.
+- **The trunk flag group is not a message at all.** `0xca520` builds
+  `<prefix>/<name>.bin` and opens it as a coredump file - the failure path logs
+  `GenerateCoredump` and `: Failed to open coredump file!` - and no `Enabled.bin`
+  exists anywhere on the handset. The name only says where a coredump goes.
 - **The trunk flag group is a `.bin` file the AP loads, and the loader never
   does.** The HAL reads `BtOffloadTrunkGroup` into a global string at
   `0x246f20`; at `0xccb50` it hands that string to `0xca520`, which builds a path
