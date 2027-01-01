@@ -43,20 +43,37 @@ void NORETURN NO_INLINE VISIBLE halt(void)
      * bootloader's watchdog ended (a negative value). */
     {
         extern volatile unsigned tokay_report_halt;
-        extern unsigned tokay_startup_report_value(void);
         extern volatile unsigned long tokay_ticks;
-        if (!tokay_report_halt) {
-            /* Wait until the length that carries the last marker the console
-             * saw, plus 100 so it cannot be mistaken for the report's own halt:
-             * 2 + 0.1 * (seen + 100) seconds from the kernel's first tick, which
-             * decodes with --step 0.1 as seen + 100. */
-            unsigned seen = tokay_startup_report_value();
-            uint64_t hz, started, now, tenths, elapsed, wait;
-            if (!seen) seen = 9;
+        extern volatile unsigned long tokay_fault_info;
+        /* The caller's address, so the length can say which call site halted:
+         * 100 + its low byte, which decodes with --step 0.1. */
+        unsigned long caller = (unsigned long)__builtin_return_address(0);
+        if (!tokay_report_halt && tokay_fault_info) {
+            /* A root-task fault has no handler, so it becomes a double fault
+             * and ends here: report the fault's type and the page the faulting
+             * instruction is on, 100 + type * 32 + ((pc >> 12) & 31). */
+            unsigned long type = tokay_fault_info >> 32;
+            unsigned long pc = tokay_fault_info & 0xfffffffful;
+            uint64_t hz, started, now, tenths;
             __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
             if (!hz) hz = 24576000;
             __asm__ volatile("mrs %0, cntpct_el0" : "=r"(started));
-            tenths = 20u + (uint64_t)(seen + 100u);
+            tenths = 20u + 100u + type * 32u + ((pc >> 12) & 31u);
+            do {
+                __asm__ volatile("mrs %0, cntpct_el0" : "=r"(now));
+            } while (now - started < (hz * tenths) / 10);
+        } else if (!tokay_report_halt) {
+            /* Wait until the length that carries when the halt happened, plus
+             * 100 so it cannot be mistaken for the report's own halt: the trial
+             * ends 2 + 0.1 * (100 + tenths-of-a-second-since-the-first-tick)
+             * seconds in, which decodes with --step 0.1 as 100 + that time in
+             * tenths. The last marker is in the log; the time says whether the
+             * halt is tied to the Supervisor's progress or to the clock. */
+            uint64_t hz, started, now, tenths, elapsed, wait;
+            __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
+            if (!hz) hz = 24576000;
+            __asm__ volatile("mrs %0, cntpct_el0" : "=r"(started));
+            tenths = 20u + 100u + (uint64_t)(caller & 0xffu);
             elapsed = ((uint64_t)tokay_ticks * 10u) / 500u;   /* tenths of a second */
             wait = tenths > elapsed ? tenths - elapsed : 0;
             do {

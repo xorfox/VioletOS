@@ -132,6 +132,26 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
     # watchdog, so a trial that hangs comes back to Fastboot with its DRAM
     # intact instead of booting Android over it.
     parent.update(src / "src/arch/arm/64/idle.c", (HERE / "idle.c").read_bytes())
+    # Record the fault a thread takes, so a halt that follows a root-task fault
+    # can say what the fault was and where it happened.
+    fault = (src / "src/kernel/faulthandler.c").read_text()
+    needle = (
+        "    exception_t status;\n"
+        "    seL4_Fault_t fault = current_fault;\n"
+    )
+    replacement = (
+        "    exception_t status;\n"
+        "    seL4_Fault_t fault = current_fault;\n"
+        "    {\n"
+        "        extern volatile unsigned long tokay_fault_info;\n"
+        "        unsigned long type = (unsigned long)seL4_Fault_get_seL4_FaultType(current_fault);\n"
+        "        unsigned long pc = (unsigned long)getRegister(tptr, FaultIP);\n"
+        "        tokay_fault_info = (type << 32) | (pc & 0xfffffffful);\n"
+        "    }\n"
+    )
+    if needle not in fault:
+        raise SystemExit("kernel.py: the faulthandler.c hook did not match")
+    parent.update(src / "src/kernel/faulthandler.c", fault.replace(needle, replacement, 1).encode())
     parent.update(src / "src/drivers/serial/tokay-ramoops.c", (HERE / "tokay-ramoops.c").read_bytes())
     parent.update(src / "include/tokay-plog.h", (HERE / "loader/plog.h").read_bytes())
     parent.update(src / "include/tokay-text.h", (HERE / "loader/text.h").read_bytes())

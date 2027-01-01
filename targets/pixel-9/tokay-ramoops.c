@@ -68,6 +68,10 @@ unsigned tokay_startup_report_value(void);
  * halt from the one the report asked for. */
 volatile unsigned tokay_report_halt;
 volatile unsigned long tokay_ticks;
+/* The fault a thread took: the type in the high half, the address in the low
+ * half. A root-task fault has no handler, so it becomes a double fault and
+ * halts the kernel; this is what the halt then reports. */
+volatile unsigned long tokay_fault_info;
 
 unsigned tokay_startup_report_value(void)
 {

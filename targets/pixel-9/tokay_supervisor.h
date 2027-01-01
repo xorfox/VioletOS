@@ -501,6 +501,13 @@ static void tokay_usb_start(void) {
   }
 #endif
   tokay_wire_checkpoint(20);   // the USB endpoint's hook is reached
+#ifdef VIOLET_TOKAY_SKIP_USB_INIT
+  /* A diagnostic build: the hook returns without touching the controller, to
+   * see whether the bring-up is what halts the kernel right after this hook. */
+  tokay_usb_up = 0;
+  tokay_wire_checkpoint(21);
+  return;
+#endif
   // usb.c addresses the core as base + 0xc000 + offset, so the base handed to
   // it is the core page's address less that constant. It is never dereferenced.
   int result = tokay_usb_init(USB_CORE_VA - 0xc000u, USB_S2MPU_VA, &tokay_usb_log);
@@ -698,7 +705,9 @@ static void tokay_watchdog_one(unsigned long va) {
 static void tokay_watchdog_tick(void) {
   // The USB endpoint's events, serviced from the health tick: the controller
   // is configured once in tokay_usb_start and needs polling to answer.
+  tokay_wire_checkpoint(76);   // about to poll the USB endpoint
   if (tokay_usb_up) tokay_usb_poll();
+  tokay_wire_checkpoint(77);   // the poll returned
 #ifdef VIOLET_TOKAY_WDT_MAINTENANCE
   // Keep a running system alive. RAM-trial deadlines use the physical timer's
   // explicit PSCI reset, so there is no maintenance cutoff to force a reset.

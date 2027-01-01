@@ -61,8 +61,16 @@ static seL4_CPtr tk_ntfn, tk_irq, tk_thread, tk_root_ntfn, tk_root_kick, tk_noti
 static seL4_CPtr tk_guard, tk_guard_kick;
 static unsigned tk_per_ms, tk_guard_looks;
 static volatile unsigned tk_ready;
-static char tk_stack[4096] __attribute__((aligned(16)));
-static char tk_guard_stack[1024] __attribute__((aligned(16)));
+/* Measured on the Pixel 9: a 4 KiB stack overflowed - the timekeeper's return
+ * address landed in the stack and the thread executed it, which is a user
+ * exception, and a root-task fault with no handler is a double fault that
+ * halts the kernel. */
+static char tk_stack[16384] __attribute__((aligned(16)));
+/* The guard thread's stack was 1 KiB, which the same measurement that took the
+ * timekeeper's stack from 4 KiB to 16 KiB makes the next suspect: the faulting
+ * instruction is on a page of the P-256 and SHA code, which a thread that
+ * overflows its stack can only reach through a corrupted return address. */
+static char tk_guard_stack[8192] __attribute__((aligned(16)));
 
 // The generic timer, CP15 on AArch32 and system registers on AArch64 (vm.h).
 static unsigned long long tk_now(void) { return vm_counter(); }

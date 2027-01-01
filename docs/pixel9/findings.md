@@ -914,6 +914,20 @@ does reach the Mac and a zero is a real zero.
   (eight hex digits and a semicolon): a dropped terminator used to let a
   following run of hex digits accumulate into millions, which put the halt
   beyond the watchdog and left the trial silent.
+- **The trial ends on a user exception in a thread, not on anything the
+  Supervisor does.** After `board_usb_start()` returns (checkpoint 23) the root
+  task runs nothing until the services start (checkpoint 73), yet the trial ends
+  there: a thread takes **fault type 3, a user exception** - an undefined or
+  privileged instruction at EL0 - and a root-task fault with no handler is a
+  double fault, which halts the kernel. The kernel now records the fault and
+  reports its type and the faulting instruction's page through the length of the
+  trial (`100 + type * 32 + ((pc >> 12) & 31)`), and the page's bits 12-16 are
+  **9**, which is the P-256, ECDSA and SHA code in the root task's image. The
+  timekeeper thread starts at supervisor.c:3044, before `wire()` returns, so it
+  is the prime suspect; its stack was 4 KiB and its guard's 1 KiB, and raising
+  them to 16 KiB and 8 KiB did not change the fault. The outcome also varies
+  between runs - one trial reported a Supervisor stop (52) and the next a fault -
+  so it is a race.
 - **The reboot-mode write works; the reset path is what loses it.** Writing `0xfc`
   to `0x15460810` through `el3_write_reg` and reading the register back in the
   same boot gave **12** (`0xc`), so the EL3 write lands and the register holds

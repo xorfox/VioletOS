@@ -3822,9 +3822,15 @@ void root_main(seL4_BootInfo *bi) {
     check(seL4_TCB_WriteRegisters(procs[LAUNCHER].task.thread, 1, 0,
                                   sizeof(regs) / sizeof(seL4_Word), &regs));
 #else
+#ifdef VIOLET_BOARD_HOOKS
+    board_wire_probe(73);       // about to start the services
+#endif
     for (unsigned i = RUNTIME; i < COUNT; i++)
       if (i <= PACKAGES && procs[i].package)
         start(i);
+#ifdef VIOLET_BOARD_HOOKS
+    board_wire_probe(74);       // the services are started
+#endif
     for (unsigned w = FIRST_WORKER; w < TOTAL; w++)
       if (procs[w].package) {
 #ifdef VIOLET_FOGONA
@@ -3832,6 +3838,9 @@ void root_main(seL4_BootInfo *bi) {
 #endif
         start(w);
       }
+#ifdef VIOLET_BOARD_HOOKS
+    board_wire_probe(75);       // about to start the launcher
+#endif
     start(LAUNCHER);
 #ifdef VIOLET_BOARD_HOOKS
     board_wire_probe(24);       // every service and the launcher are started

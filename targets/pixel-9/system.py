@@ -88,6 +88,10 @@ def build(out: Path, timeout_sec: int = 60, cores: int = 1, console: str = "ramo
         pa = os.environ.get("VIOLET_TOKAY_STARTUP_CAL_PA", "0xa0641770")
         defines.append("-DTOKAY_STARTUP_CAL=1")
         defines.append(f"-DTOKAY_STARTUP_CAL_PA={pa}ul")
+    if os.environ.get("VIOLET_TOKAY_SKIP_USB_INIT") == "1":
+        # A diagnostic build: the USB hook returns without touching the
+        # controller, to see whether the bring-up is what halts the kernel.
+        defines.append("-DVIOLET_TOKAY_SKIP_USB_INIT=1")
     if os.environ.get("VIOLET_TOKAY_WIRE_REPORT") == "1":
         defines.append("-DVIOLET_TOKAY_WIRE_REPORT=1")
     if os.environ.get("VIOLET_TOKAY_STOP_REPORT") == "1":
