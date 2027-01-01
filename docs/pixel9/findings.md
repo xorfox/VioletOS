@@ -967,6 +967,17 @@ does reach the Mac and a zero is a real zero.
   `package_version`), while its program counter is inside the catalog: the call
   came from normal code and its target is data. Markers 81-86 bisect the FILES
   block, which the fault does not reach.
+- **The stack is intact; the call's target is the catalog, and the call is in
+  the health loop's first turn.** The faulting thread's stack pointer is on page
+  bits 31, just above `image_end` - the root task's own stack area - so the
+  stack did not overflow into the catalog. The last marker before the fault is
+  now **24** (every service and the launcher started), and the fault comes
+  before the first marker inside `watch_self`, so it is in the health loop's
+  prologue: `ota_mark_restart()`, `health[1021] = healthy_since`,
+  `check(seL4_TCB_SetPriority(...))` or the call to `watch_self(WATCH_WAIT, 0,
+  0)`. The image's C code has no indirect call at all, so a jump into the
+  catalog is a jump table indexed out of range - `ota_mark_restart` is Rust
+  (`verify::root`) and a `match` on catalog data is the shape that fits.
 - **The reboot-mode write works; the reset path is what loses it.** Writing `0xfc`
   to `0x15460810` through `el3_write_reg` and reading the register back in the
   same boot gave **12** (`0xc`), so the EL3 write lands and the register holds

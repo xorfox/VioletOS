@@ -76,6 +76,9 @@ volatile unsigned long tokay_fault_info;
  * have used, which separates a corrupted return address from a call through a
  * bad pointer. */
 volatile unsigned long tokay_fault_lr;
+/* The faulting thread's stack pointer: a stack inside the catalog says a return
+ * address was overwritten, a normal one says the call's target is bad. */
+volatile unsigned long tokay_fault_sp;
 
 unsigned tokay_startup_report_value(void)
 {

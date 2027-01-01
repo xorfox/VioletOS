@@ -352,11 +352,20 @@ static volatile unsigned *watch_root;
 static unsigned watch_mask;
 static unsigned watch_ms(void) {
   unsigned per_ms = vm_counter_frequency() / 1000;
+#ifdef VIOLET_BOARD_HOOKS
+  board_wire_probe(91);       // the counter's frequency is read
+#endif
   return per_ms ? (unsigned)(vm_counter() / per_ms) : 0;
 }
 static void watch_self(unsigned kind, unsigned arg, unsigned detail) {
   volatile unsigned *w = watch_root;
+#ifdef VIOLET_BOARD_HOOKS
+  board_wire_probe(88);       // about to record the watch word
+#endif
   if (w) watch_store(w, 0, kind, arg, watch_ms(), detail);
+#ifdef VIOLET_BOARD_HOOKS
+  board_wire_probe(89);       // the watch word is recorded
+#endif
 }
 #else
 static void watch_self(unsigned kind, unsigned arg, unsigned detail) { (void)kind; (void)arg; (void)detail; }
@@ -3897,6 +3906,9 @@ void root_main(seL4_BootInfo *bi) {
       board_wire_probe(25);     // the health loop is running
 #endif
       open_faulted = badge == 16 + OPEN_RT; // a fault message, not the stall check below
+#ifdef VIOLET_BOARD_HOOKS
+      board_wire_probe(87);       // the fault flag is set
+#endif
 #if defined(VIOLET_TOKAY_RESET_OPEN_READY) || defined(VIOLET_TOKAY_RESET_HOME_SHOWN)
       tokay_diagnostic_log_check();
 #endif
@@ -3907,6 +3919,9 @@ void root_main(seL4_BootInfo *bi) {
       tokay_open_console_poll();
 #endif
       watch_self(WATCH_SERVE, (unsigned)badge, badge ? seL4_GetMR(0) << 24 | (seL4_GetMR(1) & 0xffff) << 8 | (seL4_GetMR(2) & 0xff) : 0);
+#ifdef VIOLET_BOARD_HOOKS
+      board_wire_probe(90);       // the serve word is recorded
+#endif
 #ifdef VIOLET_MOTO
       if (usb_trial_bytes && ticks64() >= usb_deadline) {
         usb_last_failure = USB_TIMEOUT;
