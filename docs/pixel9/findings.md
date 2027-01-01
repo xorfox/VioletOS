@@ -866,6 +866,17 @@ does reach the Mac and a zero is a real zero.
   coprocessor. No `Enabled.bin` exists under `/vendor` or `/data/vendor`, and
   `/vendor/etc/aoc` (root only) holds only audio `.dat` and `.pb` files, so the
   directory the prefix names still has to be found.
+- **The Supervisor's USB endpoint is ported and builds, and the OS does not
+  enumerate yet.** `tokay_supervisor.h` now maps the three USB windows into its
+  own VSpace (the S2MPU at `0x11070000`, the eUSB2 PHY at `0x11110000` and the
+  DWC3 at `0x11210000`, in ascending order with the rest), supplies the five
+  symbols the loader's driver needs, includes `loader/usb.c`, calls
+  `tokay_usb_init` from `tokay_usb_start` and polls it from the health tick.
+  `system.py --timeout-sec 120` builds it (`dd7c7a91...`). A 120-second RAM
+  trial of that image ran and the phone never appeared as a Violet device. Why
+  is not visible yet: the OS's only log channel is the endpoint that did not
+  come up, and the ramoops zone is rewritten by the next boot. The installed
+  slot-A image is unchanged - this was a RAM trial.
 - **The eUSB2 PHY init was the missing piece, and the loader's USB channel now
   works.** `loader/usb.c` said it would not guess the glue and PHY register
   maps; they are not guesses any more. The zumapro device tree puts the PHY at

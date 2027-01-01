@@ -82,6 +82,8 @@ static void tokay_watchdog_one(unsigned long va);
 static void tokay_log_puts(const char *s);
 static void tokay_log_hex(unsigned v);
 enum { DPP0_VA = 0x0e100000, DECON0_VA = 0x0e101000 };
+/* The Supervisor's own windows for the USB path, beside the display's. */
+enum { USB_S2MPU_VA = 0x0e104000, USB_PHY_VA = 0x0e105000, USB_DWC3_VA = 0x0e110000 };
 static unsigned tokay_report[6];
 #if defined(VIOLET_TOKAY_RESET_ROOT_ENTRY) || defined(VIOLET_TOKAY_RESET_WIRE_DEVICES) || defined(VIOLET_TOKAY_RESET_AFTER_WIRE) || defined(VIOLET_TOKAY_RESET_SERVICES_STARTED) || defined(VIOLET_TOKAY_RESET_HEALTH_TICK) || defined(VIOLET_TOKAY_RESET_OPEN_READY) || defined(VIOLET_TOKAY_RESET_HOME_SHOWN) || defined(VIOLET_TOKAY_RESET_ON_STOP)
 static void tokay_diagnostic_reset(void);
@@ -99,6 +101,11 @@ static void tokay_wire_devices(void) {
 #else
   device(0, TOKAY_PA_WDT0, 0x0e102000, 12);
   device(0, TOKAY_PA_WDT1, 0x0e103000, 12);
+  /* The USB path's three windows, in ascending order like the rest: the S2MPU
+   * in front of the controller's DMA, the eUSB2 PHY, and the DWC3 itself. */
+  device(0, 0x11070000ul, USB_S2MPU_VA, 12);
+  device(0, 0x11110000ul, USB_PHY_VA, 12);
+  device(0, 0x11210000ul, USB_DWC3_VA, 16);
   device(0, TOKAY_PA_DECON, DECON0_VA, 12);
   device(0, TOKAY_PA_DPP, DPP0_VA, 12);
 #endif
@@ -350,13 +357,57 @@ static void tokay_open_console_poll(void) {
 }
 #endif
 
+// ---- the USB diagnostics endpoint -----------------------------------------
+// The loader's DWC3 driver, run from the Supervisor: the same register work
+// that enumerates 1209:0002 in a RAM trial, with the three windows mapped
+// through seL4 instead of identity and the DMA buffers in the Supervisor's own
+// RAM, which is below 4 GiB. A failure leaves the system exactly as it was.
+#include <stdint.h>
+#include "loader/plog.h"
+// The loader's short type names, which usb.c is written in.
+typedef uint8_t u8;
+typedef uint32_t u32;
+typedef uint64_t u64;
+#define EUSB2_BASE USB_PHY_VA
+static struct plog tokay_usb_log;
+static int probe_read32(uint64_t addr, uint32_t *out) {
+  *out = *(volatile uint32_t *)(uintptr_t)addr;
+  return 0;
+}
+static int probe_write32(uint64_t addr, uint32_t value) {
+  *(volatile uint32_t *)(uintptr_t)addr = value;
+  return 0;
+}
+static void cache_sync(uint64_t addr, uint64_t bytes) {
+  (void)addr; (void)bytes;
+  __asm__ volatile("dsb sy" ::: "memory");
+}
+static uint64_t read_counter(void) {
+  uint64_t v;
+  __asm__ volatile("mrs %0, cntpct_el0" : "=r"(v));
+  return v;
+}
+static void read_cpu_state(uint64_t out[10]) {
+  for (unsigned i = 0; i < 10; i++) out[i] = 0;
+  uint64_t hz;
+  __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
+  out[3] = hz;
+}
+#include "loader/usb.c"
+
+static int tokay_usb_up;
 static void tokay_usb_start(void) {
 #ifdef VIOLET_TOKAY_RESET_AFTER_WIRE
   /* A prompt PSCI reset here proves root_main completed wire(). */
   tokay_diagnostic_reset();
 #endif
+  int result = tokay_usb_init(USB_DWC3_VA, USB_S2MPU_VA, &tokay_usb_log);
+  tokay_log_puts("tokay usb: init ");
+  tokay_log_hex(result < 0 ? (unsigned)-result : 0u);
+  tokay_log_puts(result ? " failed\n" : " ok, 1209:0002\n");
+  tokay_usb_up = result == 0;
 }
-static void tokay_usb_stop(void) {}
+static void tokay_usb_stop(void) { tokay_usb_up = 0; }
 void tokay_on_stop(void) {
   tokay_log_puts("tokay supervisor stop: line ");
   tokay_log_hex(check_failed[0]);
@@ -426,6 +477,9 @@ static void tokay_watchdog_one(unsigned long va) {
 }
 
 static void tokay_watchdog_tick(void) {
+  // The USB endpoint's events, serviced from the health tick: the controller
+  // is configured once in tokay_usb_start and needs polling to answer.
+  if (tokay_usb_up) tokay_usb_poll();
 #ifdef VIOLET_TOKAY_WDT_MAINTENANCE
   // Keep a running system alive. RAM-trial deadlines use the physical timer's
   // explicit PSCI reset, so there is no maintenance cutoff to force a reset.

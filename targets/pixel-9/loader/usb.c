@@ -21,7 +21,9 @@
 // gs driver uses (drivers/phy/phy-snps-eusb2.c, Exynos variant). The reference
 // clock's FSEL and dividers are left as the bootloader set them: this only
 // runs the reset and enable sequence around them.
+#ifndef EUSB2_BASE
 #define EUSB2_BASE          0x11110000ul
+#endif
 #define EUSB2_RST           0x00u
 #define EUSB2_COMMON        0x04u
 #define EUSB2_CFG_TX        0x14u
