@@ -187,6 +187,9 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
         diagnostic += '#define TOKAY_HOLD_MARKER "TOKAY-WIRE\\n"\n'
     elif os.environ.get("VIOLET_TOKAY_HOLD_BEFORE_RESTORE") == "1":
         diagnostic += '#define TOKAY_HOLD_MARKER "TOKAY-RESTORE\\n"\n#define TOKAY_EMIT_RESTORE_MARKER 1\n'
+    if os.environ.get("VIOLET_TOKAY_FAULT_PCLOW") == "1":
+        # An unrequested halt reports the faulting program counter's bits 2-7.
+        diagnostic += "#define TOKAY_FAULT_PCLOW 1\n"
     if os.environ.get("VIOLET_TOKAY_FAULT_SP") == "1":
         # An unrequested halt reports the faulting thread's stack pointer's page.
         diagnostic += "#define TOKAY_FAULT_SP 1\n"

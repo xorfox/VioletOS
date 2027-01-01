@@ -66,6 +66,11 @@ void NORETURN NO_INLINE VISIBLE halt(void)
              * the low-bits build this gives the whole page number, and the two
              * builds share root.bin, so their readings combine. */
             tenths = 20u + 100u + ((pc >> 17) & 31u);
+#elif defined(TOKAY_FAULT_PCLOW)
+            /* The faulting program counter's bits 2-7: whether the value is
+             * four-byte aligned, as a call target is, or not, as an overwritten
+             * slot is. */
+            tenths = 20u + 100u + ((pc >> 2) & 63u);
 #elif defined(TOKAY_FAULT_SP)
             /* The faulting thread's stack pointer's page. */
             tenths = 20u + 100u + ((tokay_fault_sp >> 12) & 31u);
