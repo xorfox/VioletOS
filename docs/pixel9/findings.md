@@ -866,6 +866,15 @@ does reach the Mac and a zero is a real zero.
   coprocessor. No `Enabled.bin` exists under `/vendor` or `/data/vendor`, and
   `/vendor/etc/aoc` (root only) holds only audio `.dat` and `.pb` files, so the
   directory the prefix names still has to be found.
+- **The probe's report cannot tell a zero from a read fault, and that is the real
+  flaw.** `stage.c` *is* compiled into the loader - `loader.o` carries
+  `stage_die`, `stage.0` to `stage.3` and `stage_apps_end` - so "stage.c is not
+  in this build" was wrong. And the strings I looked for are absent from both
+  `loader.o` and `loader.elf`, including `stage.c`'s own "entering seL4" line on
+  its main path, so a string's absence is not evidence about a define either.
+  What is actually wrong is the read side: the probe's report returns 0 both when
+  the address holds 0 and when the read faults, so the 0 at `0xa0641770` cannot
+  be told apart from an unmapped address.
 - **The length channel is calibrated; the address is not yet.** A probe built with
   `--report-const 7` reported **7**, so the channel carries a known value. The
   address calibration did not land: the pattern the loader is meant to write at
