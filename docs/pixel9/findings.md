@@ -988,6 +988,16 @@ does reach the Mac and a zero is a real zero.
   The writer is therefore something outside the root task's own code, and by
   then the USB endpoint is live with its event ring and endpoint buffers sitting
   directly below the root task's stack.
+- **The controller's DMA is not the writer.** A diagnostic build that never arms
+  the USB endpoint (`VIOLET_TOKAY_SKIP_USB_INIT=1`, which also leaves the S2MPU
+  unconfigured) faults the same way - a user exception with the program counter
+  in the catalog - and the last marker moves to 35, inside the GPU block. The
+  fault's position varies between runs (24, 35), so it is a race, and the
+  faulting thread's stack pointer is in the root task's own stack area, so it is
+  the root task and not a process it started. What is still live at that point
+  and can write memory is the display engine's scanout (the DPP and DECON windows
+  are mapped and `tokay_display_map()` runs before the health loop) and Touch's
+  windows.
 - **The reboot-mode write works; the reset path is what loses it.** Writing `0xfc`
   to `0x15460810` through `el3_write_reg` and reading the register back in the
   same boot gave **12** (`0xc`), so the EL3 write lands and the register holds
