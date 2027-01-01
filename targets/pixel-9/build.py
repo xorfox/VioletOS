@@ -114,7 +114,7 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           radio_unmasked=False, bt_after_wifi=False, aoc_scan=False, aoc_efw=False, aoc_efw_stage=4, aoc_efw_scan=262144,
           aoc_efw_no_translate=False, aoc_efw_s2mpu=False, aoc_nanoapp=None,
           aoc_efw_union=6, aoc_efw_cal=None, aoc_efw_ctrl=None, aoc_efw_chunk=0,
-          aoc_fw=None):
+          aoc_fw=None, usb_report=False, usb_report_mode=False, usb_report_value=False):
     out.mkdir(parents=True, exist_ok=True)
     if usb and (qemu or stage):
         sys.exit("pixel-9: --usb currently supports only the on-handset probe")
@@ -276,10 +276,32 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
             f"-DTOKAY_REPORT_CONST={report_const}",
             f"-DTOKAY_REPORT_BASE={report_base}",
         ]
+    if usb_report_value:
+        flags += ["-DTOKAY_USB_REPORT_VALUE", f"-DTOKAY_USB_REPORT_BASE={report_base}"]
     if radio_watchdog:
         flags.append("-DTOKAY_RADIO_WATCHDOG")
     if radio_usb_attach:
         flags.append("-DTOKAY_RADIO_USB_ATTACH")
+    if usb_report_mode:
+        flags += [
+            "-DTOKAY_USB_REPORT_MODE",
+            "-DTOKAY_RADIO_REPORT",
+            "-DTOKAY_REPORT_ADDR=0ul",
+            "-DTOKAY_REPORT_SHIFT=0",
+            "-DTOKAY_REPORT_BITS=1",
+            f"-DTOKAY_REPORT_BASE={report_base}",
+        ]
+    if usb_report:
+        # The USB report goes out through the same length-of-hold channel as the
+        # bring-ups: without these the loader falls back to the plain probe.
+        flags += [
+            "-DTOKAY_USB_REPORT",
+            "-DTOKAY_RADIO_REPORT",
+            "-DTOKAY_REPORT_ADDR=0ul",
+            "-DTOKAY_REPORT_SHIFT=0",
+            "-DTOKAY_REPORT_BITS=1",
+            f"-DTOKAY_REPORT_BASE={report_base}",
+        ]
     if radio_no_watchdog_service:
         flags.append("-DTOKAY_RADIO_NO_WATCHDOG_SERVICE")
     if no_display:
@@ -554,6 +576,12 @@ def main():
     p.add_argument("--report-base", type=int, default=20, help="seconds held before the reported value is added (default 20)")
     p.add_argument("--report-const", type=int, help="with --radio-probe, report this constant instead of reading a register: a calibration trial for the Mac's timing")
     p.add_argument("--radio-watchdog", action="store_true", help="with --radio-probe and --fastboot-reset, write the reboot mode and then reset with the watchdog instead of PSCI")
+    p.add_argument("--usb-report-value", action="store_true",
+                   help="with --usb, report the bring-up's stopping step, or 32 plus the controller's mode")
+    p.add_argument("--usb-report-mode", action="store_true",
+                   help="with --radio-probe, report the USB controller's mode, halt, speed and endpoints")
+    p.add_argument("--usb-report", action="store_true",
+                   help="with --radio-probe, report what the USB controller the bootloader left can do, after re-attaching it")
     p.add_argument("--radio-usb-attach", action="store_true", help="with --radio-probe, re-attach the USB gadget the bootloader left configured at the end of the hold, so the Mac sees the phone return immediately")
     p.add_argument("--no-display", action="store_true",
                    help="do not draw the log on the bootloader framebuffer: drawing a line costs more than the "
@@ -790,7 +818,7 @@ def main():
           args.bt_after_wifi, args.aoc_scan, args.aoc_efw, args.aoc_efw_stage,
           args.aoc_efw_scan, args.aoc_efw_no_translate, args.aoc_efw_s2mpu,
           args.aoc_nanoapp, args.aoc_efw_union, args.aoc_efw_cal, args.aoc_efw_ctrl,
-          args.aoc_efw_chunk, args.aoc_fw)
+          args.aoc_efw_chunk, args.aoc_fw, usb_report=args.usb_report)
 
 
 if __name__ == "__main__":

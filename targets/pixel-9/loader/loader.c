@@ -596,6 +596,10 @@ void loader_main(u64 image, u64 image_end) {
     int radio_report = tokay_aoc_efw();
 #elif defined(TOKAY_AOC_SCAN)
     int radio_report = tokay_aoc_scan();
+#elif defined(TOKAY_USB_REPORT_MODE)
+    int radio_report = tokay_usb_mode_report();
+#elif defined(TOKAY_USB_REPORT)
+    int radio_report = tokay_usb_report();
 #elif defined(TOKAY_BT_BRINGUP) && defined(TOKAY_BT_AFTER_WIFI)
     // The controller shares a die with the Wi-Fi endpoint, and the Wi-Fi path
     // owns the chip's main enable: the stock driver turns WLAN on before it
@@ -789,6 +793,38 @@ void loader_main(u64 image, u64 image_end) {
 
     out_str("log: "); out_dec(plog.total); out_str(" bytes; holding "); out_dec(TOKAY_HOLD_SEC);
     out_str(" s, then PSCI SYSTEM_RESET\n=== end ===\n");
+#ifdef TOKAY_USB_REPORT_VALUE
+    // The USB path's own report channel: the step the bring-up stopped at, or
+    // 32 plus the controller's mode once it is up.
+    //   below 32  the bring-up stopped at that step
+    //   32 + 1    GCTL PrtCapDir is 2, device mode
+    //   32 + 2    DSTS bit 22 is clear, not halted
+    //   32 + 4    DSTS bits 0-2 are not zero, a speed is negotiated
+    //   32 + 8    DALEPENA is not zero, an endpoint is enabled
+    //   32 + 16   DSTS bit 21 is clear, no device-controller error
+    {
+        int value = usb_result ? -usb_result : 32;
+        if (!usb_result) {
+            u32 gctl = 0, dsts = 0, dalepena = 0;
+            if (!probe_read32(USB_DWC3 + 0xc110, &gctl) &&
+                !probe_read32(USB_DWC3 + 0xc70c, &dsts) &&
+                !probe_read32(USB_DWC3 + 0xc720, &dalepena)) {
+                if (((gctl >> 12) & 3) == 2) value |= 1;
+                if (!(dsts & (1u << 22))) value |= 2;
+                if ((dsts & 7) != 0) value |= 4;
+                if (dalepena != 0) value |= 8;
+                if (!(dsts & (1u << 21))) value |= 16;
+            }
+        }
+        out_str("usb report: "); out_dec((u64)value); out_char('\n');
+        u64 rs[10];
+        read_cpu_state(rs);
+        u64 rhz = rs[3] ? rs[3] : 24576000ul;
+        hold_until(read_counter() + (u64)(TOKAY_USB_REPORT_BASE + value) * rhz);
+        reset_now();
+        for (;;) __asm__ volatile("wfe");
+    }
+#endif
     hold(TOKAY_HOLD_SEC);
     reset_now();
     out_str("reset: PSCI SYSTEM_RESET returned; waiting for the watchdog or a long power press\n");

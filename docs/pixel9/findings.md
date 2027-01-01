@@ -866,6 +866,28 @@ does reach the Mac and a zero is a real zero.
   coprocessor. No `Enabled.bin` exists under `/vendor` or `/data/vendor`, and
   `/vendor/etc/aoc` (root only) holds only audio `.dat` and `.pb` files, so the
   directory the prefix names still has to be found.
+- **The USB controller's core is alive and configurable, but the link never
+  comes up.** Measured 2026-12-31 with three reports added to the loader
+  (`--usb-report`, `--usb-report-mode`, `--usb-report-value`), each carried back
+  through the length of the hold:
+  - **access, 63** - DCTL and DSTS read, the S2MPU write at `0x11070000+0x54`
+    takes, the DCTL write takes and the run bit is set afterwards. So the
+    controller is not powered down at the register level and the S2MPU does not
+    block it.
+  - **a minimal re-attach, 26** - out of halt, an endpoint enabled, no
+    device-controller error, but GCTL's PrtCapDir is not 2 and no speed is
+    negotiated.
+  - **the `--usb` path's own bring-up, 41** - `tokay_usb_init` returned 0, the
+    controller is in device mode and an endpoint is enabled, but it is halted,
+    no speed is negotiated and DSTS bit 21 reports a device-controller error.
+    The phone is absent from the USB bus for the whole hold, so the gadget never
+    links.
+
+  That is package 1.3's answer, and it is not the branch the plan hoped for: the
+  core is fine, the link is not. `loader/usb.c` leaves the Samsung glue and the
+  eUSB2 PHY to the bootloader and never touches `GUSB2PHYCFG` or `GUSB3PIPECTL`,
+  which the fogona worker does set. The Supervisor's own `tokay_usb_start` and
+  `tokay_usb_stop` are still empty stubs, so the OS has no endpoint at all.
 - **VioletOS is installed on slot A and runs; Android is untouched on slot B.**
   Installed 2026-12-31. The phone's `vbmeta_a` was already verification-disabled
   (algorithm NONE, flags 3), so only `boot_a` was written; `vbmeta_a`,

@@ -193,3 +193,73 @@ int tokay_radio_report(void) {
 #endif
 }
 #endif
+
+#if defined(TOKAY_USB_REPORT)
+// What the USB controller the bootloader left behind can do: the DWC3 at
+// 0x11210000 and the S2MPU in front of its DMA at 0x11070000. The report runs
+// before the hold, so it does the re-attach itself and says what happened.
+//   1   the DCTL read did not fault
+//   2   the DSTS read did not fault
+//   4   the S2MPU write did not fault
+//   8   the DCTL write did not fault
+//   16  the controller's run bit is set after the write
+//   32  the GCTL read did not fault
+static int tokay_usb_report(void) {
+    int bits = 0;
+    u32 dctl = 0, dsts = 0, gctl = 0, after = 0;
+    if (!probe_read32(USB_DWC3 + 0xc704, &dctl)) bits |= 1;
+    if (!probe_read32(USB_DWC3 + 0xc70c, &dsts)) bits |= 2;
+    if (!probe_read32(USB_DWC3 + 0xc110, &gctl)) bits |= 32;
+    if (!probe_write32(S2MPU_HSI0 + 0x54, 0xff)) bits |= 4;
+    if (!probe_write32(USB_DWC3 + 0xc704, (dctl | (1u << 31)) & ~(1u << 16))) bits |= 8;
+    if (!probe_read32(USB_DWC3 + 0xc704, &after) && (after & (1u << 31))) bits |= 16;
+    out_str("usb: dctl "); out_hex(dctl);
+    out_str(" dsts "); out_hex(dsts);
+    out_str(" gctl "); out_hex(gctl);
+    out_str(" after "); out_hex(after);
+    out_str(" prtcapdir "); out_dec((gctl >> 12) & 3);
+    out_str(" halted "); out_dec((dsts >> 22) & 1);
+    out_char('\n');
+    return bits;
+}
+#endif
+
+#if defined(TOKAY_USB_REPORT_MODE)
+// The same controller's state rather than its accessibility: whether it is in
+// device mode, whether it is halted, whether a speed has been negotiated and
+// whether any endpoint is enabled. That is what decides the branch package 5.2
+// takes.
+//   1   GCTL PrtCapDir is 2, device mode
+//   2   DSTS bit 22 is clear, the controller is not halted
+//   4   DSTS bits 0-2 are not zero, a speed has been negotiated
+//   8   DALEPENA is not zero, an endpoint is enabled
+//   16  DSTS bit 21 is clear, no device-controller error
+static int tokay_usb_mode_report(void) {
+    int bits = 0;
+    u32 dctl = 0, dsts = 0, gctl = 0, dalepena = 0;
+    if (probe_write32(S2MPU_HSI0 + 0x54, 0xff)) { out_str("usb: S2MPU write FAULT\n"); return 0; }
+    if (probe_read32(USB_DWC3 + 0xc704, &dctl)) { out_str("usb: DCTL read FAULT\n"); return 0; }
+    if (probe_write32(USB_DWC3 + 0xc704, (dctl | (1u << 31)) & ~(1u << 16)))
+        { out_str("usb: DCTL write FAULT\n"); return 0; }
+    // the controller needs time to leave halt and report a speed
+    u64 state[10];
+    read_cpu_state(state);
+    u64 hz = state[3] ? state[3] : 24576000ul;
+    u64 until = read_counter() + hz / 10;
+    while (read_counter() < until) { }
+    if (probe_read32(USB_DWC3 + 0xc110, &gctl)) { out_str("usb: GCTL read FAULT\n"); return 0; }
+    if (probe_read32(USB_DWC3 + 0xc70c, &dsts)) { out_str("usb: DSTS read FAULT\n"); return 0; }
+    if (probe_read32(USB_DWC3 + 0xc720, &dalepena)) { out_str("usb: DALEPENA read FAULT\n"); return 0; }
+    if (((gctl >> 12) & 3) == 2) bits |= 1;
+    if (!(dsts & (1u << 22))) bits |= 2;
+    if ((dsts & 7) != 0) bits |= 4;
+    if (dalepena != 0) bits |= 8;
+    if (!(dsts & (1u << 21))) bits |= 16;
+    out_str("usb: gctl "); out_hex(gctl);
+    out_str(" dsts "); out_hex(dsts);
+    out_str(" dalepena "); out_hex(dalepena);
+    out_str(" dctl "); out_hex(dctl);
+    out_char('\n');
+    return bits;
+}
+#endif
