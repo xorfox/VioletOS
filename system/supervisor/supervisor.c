@@ -3041,7 +3041,12 @@ static void wire(void) {
   for (unsigned id = WIFI; id < COUNT; id++)
     if (procs[id].package)
       surface(id);
+#ifndef VIOLET_TOKAY_SKIP_TIMEKEEPER
   timekeeper_start();
+#else
+  /* A diagnostic build: the timekeeper thread never starts, to see whether it
+   * is the thread whose user exception ends the trial. */
+#endif
   open_runtime();
   camera_frames();
 #if defined(VIOLET_MOTO) && VM_AARCH64

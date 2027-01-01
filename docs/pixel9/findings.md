@@ -928,6 +928,17 @@ does reach the Mac and a zero is a real zero.
   them to 16 KiB and 8 KiB did not change the fault. The outcome also varies
   between runs - one trial reported a Supervisor stop (52) and the next a fault -
   so it is a race.
+- **The faulting thread is the root task, and the exception is an undefined
+  instruction.** A diagnostic build that never starts the timekeeper
+  (`VIOLET_TOKAY_SKIP_TIMEKEEPER=1`) faults the same way, so the timekeeper is
+  not the thread; its stacks are larger anyway (16 KiB and 8 KiB). The image
+  holds no privileged instruction - only `mrs CNTVCT_EL0`, `CNTFRQ_EL0`,
+  `CNTPCT_EL0` and one `dc civac`, all allowed at EL0 - so a user exception is
+  an *undefined* instruction, which means the root task executed at an address
+  that is not an instruction boundary: its control flow is corrupted, or it
+  jumped into data inside `.text`. The USB log is not the overrun (`plog_char`
+  guards `kept < PLOG_KEEP_BYTES`), and the endpoint's DMA buffers are sized
+  consistently with the driver's masks.
 - **The reboot-mode write works; the reset path is what loses it.** Writing `0xfc`
   to `0x15460810` through `el3_write_reg` and reading the register back in the
   same boot gave **12** (`0xc`), so the EL3 write lands and the register holds
