@@ -99,21 +99,15 @@ static void tokay_diagnostic_reset(void);
 // after them.
 static unsigned tokay_wire_progress;
 
-// A diagnostic build: after each device request, report how far wiring got
-// through the length of the trial and reset. A trial that runs its whole window
-// hung inside the request it was making when the window ran out.
+// How far the startup got: the last checkpoint reached, kept in the Supervisor's
+// own RAM so it survives the trial's reset. A probe image reads it back through
+// --radio-report and the length of its hold. It must not reset here: an
+// unconditional reset makes everything after it dead code, and the linker
+// strips the Supervisor to a stub - which is exactly what happened.
+volatile unsigned tokay_startup_value;
+
 static void tokay_wire_checkpoint(unsigned v) {
-#ifdef VIOLET_TOKAY_WIRE_REPORT
-  unsigned long long hz = vm_counter_frequency();
-  unsigned long long until = vm_counter() + hz * (1ull + v);
-  while (vm_counter() < until) { }
-  *(volatile unsigned *)0x0e102008u = 1;
-  *(volatile unsigned *)0x0e103008u = 1;
-  __asm__ volatile("dsb sy" ::: "memory");
-  for (;;) __asm__ volatile("wfe");
-#else
-  (void)v;
-#endif
+  tokay_startup_value = v;
 }
 
 static void tokay_wire_devices(void) {

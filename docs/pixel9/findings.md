@@ -866,6 +866,17 @@ does reach the Mac and a zero is a real zero.
   coprocessor. No `Enabled.bin` exists under `/vendor` or `/data/vendor`, and
   `/vendor/etc/aoc` (root only) holds only audio `.dat` and `.pb` files, so the
   directory the prefix names still has to be found.
+- **The checkpoint readings of the last two turns were an artefact of my own
+  instrumentation.** A checkpoint that resets unconditionally makes everything
+  after it dead code, and the linker stripped the Supervisor: `root.bin` fell
+  from 1,387,860 bytes to 4,096. The trials that "ran their whole window" were
+  running a stub. With the checkpoint recording a value instead - kept in the
+  Supervisor's own RAM so it survives the reset, and read back by a probe image
+  through `--radio-report` at its physical address `0xa0641770` - `root.bin` is
+  whole again and the value read back is **0**: no checkpoint was reached at all,
+  so the root task's entry is not reached either. Whether that means the root
+  task never runs or the address is wrong is not yet settled: the read channel
+  itself has not been calibrated against a known value.
 - **A checkpoint does fire before wiring, and its value is unreadable because the
   reset lands in Android.** Checkpoints now sit at the root task's entry, at
   `wire()`'s start, after `build_group()` and after each device request. The
