@@ -2229,7 +2229,13 @@ static void storage_dma(void) {
 #include "loadmeter.h"
 #endif
 static void wire(void) {
+#ifdef VIOLET_BOARD_HOOKS
+  board_wire_probe(2);          // wire() entered
+#endif
   build_group();
+#ifdef VIOLET_BOARD_HOOKS
+  board_wire_probe(3);          // build_group() returned
+#endif
 #ifdef CONFIG_KERNEL_MCS
   root_reply = create(ram, seL4_ReplyObject);
 #endif
@@ -3715,6 +3721,9 @@ static void watch_map(void) {
 }
 #endif
 void root_main(seL4_BootInfo *bi) {
+#ifdef VIOLET_BOARD_HOOKS
+  board_wire_probe(1);          // the root task's entry
+#endif
 #ifdef VIOLET_TOKAY_RESET_ROOT_ENTRY
   tokay_diagnostic_reset();
 #endif

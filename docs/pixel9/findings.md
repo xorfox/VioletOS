@@ -866,6 +866,15 @@ does reach the Mac and a zero is a real zero.
   coprocessor. No `Enabled.bin` exists under `/vendor` or `/data/vendor`, and
   `/vendor/etc/aoc` (root only) holds only audio `.dat` and `.pb` files, so the
   directory the prefix names still has to be found.
+- **A checkpoint does fire before wiring, and its value is unreadable because the
+  reset lands in Android.** Checkpoints now sit at the root task's entry, at
+  `wire()`'s start, after `build_group()` and after each device request. The
+  trial returned at **134 s**, below the 148-159 s of every full-window trial, so
+  the hang is in the startup and a checkpoint reached it - but the value cannot
+  be read, because the Supervisor's watchdog-register reset lands in Android and
+  that boot jitters by tens of seconds. The kernel's own timeout reset preserves
+  the reboot mode the loader writes (a trial returned to Fastboot at 154 s); the
+  Supervisor's watchdog reset does not.
 - **The Supervisor never reaches wiring at all, so the USB windows are not the
   cause.** A checkpoint after every device request in `tokay_wire_devices` - after
   the two watchdogs, after the S2MPU, the eUSB2 PHY and the DWC3, and after the

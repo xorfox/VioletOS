@@ -73,6 +73,7 @@ _Static_assert(TOKAY_PA_POOL4 >= 0xc3090000u, "pool 4 enters seclog");
 #define board_camera_frame tokay_camera_frame
 #define board_display_map tokay_display_map
 #define board_usb_start tokay_usb_start
+#define board_wire_probe tokay_wire_checkpoint
 #define board_usb_stop tokay_usb_stop
 #define board_fp_attach tokay_fp_attach
 #define board_watchdog_tick tokay_watchdog_tick
@@ -127,15 +128,15 @@ static void tokay_wire_devices(void) {
 #else
   device(0, TOKAY_PA_WDT0, 0x0e102000, 12);
   device(0, TOKAY_PA_WDT1, 0x0e103000, 12);
-  tokay_wire_checkpoint(0);
+  tokay_wire_checkpoint(10);
   /* The USB path's three windows, in ascending order like the rest: the S2MPU
    * in front of the controller's DMA, the eUSB2 PHY, and the DWC3 itself. */
   device(0, 0x11070000ul, USB_S2MPU_VA, 12);
-  tokay_wire_checkpoint(1);
+  tokay_wire_checkpoint(11);
   device(0, 0x11110000ul, USB_PHY_VA, 12);
-  tokay_wire_checkpoint(2);
+  tokay_wire_checkpoint(12);
   device(0, 0x1121c000ul, USB_CORE_VA, 12);
-  tokay_wire_checkpoint(4);
+  tokay_wire_checkpoint(13);
   tokay_wire_progress |= 8;
   device(0, TOKAY_PA_DECON, DECON0_VA, 12);
   device(0, TOKAY_PA_DPP, DPP0_VA, 12);
@@ -173,7 +174,7 @@ static void tokay_wire_devices(void) {
   source = 0;
   volume_bank = 0;
 #endif
-  tokay_wire_checkpoint(8);
+  tokay_wire_checkpoint(14);
   tokay_watchdog_tick();
 #ifdef VIOLET_TOKAY_WIRE_REPORT
   // A diagnostic build: report how far wiring got, through the length of the
