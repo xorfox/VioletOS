@@ -822,7 +822,12 @@ static void quit_app(unsigned id) {
   if (!p->running)
     return;
   check(seL4_TCB_Suspend(p->task.thread));
-  for (unsigned off = p->package->code; off < p->package->size; off += PAGE) {
+  // Only the first 64 pages have a recorded frame (private_page stores
+  // (va - BASE) / PAGE below 64). A package larger than that - the Open
+  // Runtime's is 149 pages - used to index frames[] far past its end, and the
+  // cap read there was handed to fill_frame.
+  for (unsigned off = p->package->code;
+       off < p->package->size && off / PAGE < 64; off += PAGE) {
     unsigned n = p->package->size - off;
     fill_frame(p->frames[off / PAGE], p->package->bytes + off,
                n > PAGE ? PAGE : n);

@@ -998,6 +998,18 @@ does reach the Mac and a zero is a real zero.
   and can write memory is the display engine's scanout (the DPP and DECON windows
   are mapped and `tokay_display_map()` runs before the health loop) and Touch's
   windows.
+- **The faulting value is `pkg->bytes + 0x4c9b0` of package id 24, the Open
+  Runtime** - the pointer `prepare_process`'s `private_page` loop computes. In
+  the root task's VSpace that address is the catalog, which is where the
+  return slot's value points; in the Open Runtime's own VSpace it is beyond
+  its package (`0x100000..0x195540`) and beyond its window (`0x1c0000`), so
+  no process maps it.
+- **`quit_app()` indexed `frames[]` past its end.** It refilled
+  `p->frames[off / PAGE]` for `off` from the package's `code` to its `size`,
+  but `private_page` records only indices below 64 and the Open Runtime's
+  package is 149 pages, so the loop read a cap from past the array and handed
+  it to `fill_frame`. The loop is now bounded to the frames that exist. The
+  fault survives the fix, so `quit_app` was not its cause.
 - **The value is a package pointer, and `parse()`'s writes are in bounds.** The
   faulting address `0x1c80cc` lies inside the catalog, which is where
   `struct package` pointers point. `parse()` keeps them in a local array
