@@ -830,6 +830,32 @@ does reach the Mac and a zero is a real zero.
   unit at `0x190c0000` reads zero in its control register, as it did before the
   start. The kernel's IOMMU driver is what writes the domain's page-table base
   into `+0x8404` and sets the enable bit; nothing here has done that.
+- **How other projects got a Pixel 9-family controller to answer: on the direct
+  serial path, not through the offload.** `luisyr1/komodo-postmarketos` (Pixel 9
+  Pro XL) reports Bluetooth working - the BCM4390 on the APM's UART through
+  `hci_bcm`, a `brcm,ble-dbo` latch in the device tree, the stock HAL's 100 ms
+  power-on delay and `BCM_200.hcd`; a 12 s scan saw 16 devices and pairing
+  works. The Omamobile device matrix lists Bluetooth as working on the Pixel 7
+  Pro and the Pixel 9a, and does not list the Pixel 9. `appmeloncreator/iTensor`
+  (Pixel 9 Pro) reports the controller coming up. Scion's Pixel 10 page drives
+  the port directly: a DesignWare 16550 at `0x3a352000`, `BT_REG_ON` on a PMIC
+  pad through the CPM, 115200 then 4 Mbaud.
+- **The stock overlay on this handset, read from
+  `/vendor/etc/bluetooth/bt_vendor_overlay.conf`**: `BtOffloadCap = AOC`,
+  `BtOffloadTrunkGroup = Enabled`, `UserialTypePriority = 2-1`,
+  `HwStageWithOldChipFwNoLongerSupport = EVT1.0-PROTO1.0-PROTO1.1`,
+  `BqrEventMaskValueUpdate = 295262`, `LdacDefaultQualityMode = 3`,
+  `ApmUartSkipSuspend = true`; and the base `bt_vendor.conf` has
+  `AocPowerPinCtrlCheckEnable = false`, `BigHammerBtRegOnDelay = 100` and
+  `BtOffloadCap = NONE`.
+- **The trunk flag group is a `.bin` file the AP loads, and the loader never
+  does.** The HAL reads `BtOffloadTrunkGroup` into a global string at
+  `0x246f20`; at `0xccb50` it hands that string to `0xca520`, which builds a path
+  from a prefix held in an object at run time and appends `.bin`. So the AP loads
+  a binary flag-group blob - `Enabled.bin` on this handset - and gives it to the
+  coprocessor. No `Enabled.bin` exists under `/vendor` or `/data/vendor`, and
+  `/vendor/etc/aoc` (root only) holds only audio `.dat` and `.pb` files, so the
+  directory the prefix names still has to be found.
 - **The handset's own configuration, read from `/vendor/etc/bluetooth/hal_config.json`**
   (world-readable, no root needed):
   `transport_type_priority` `[100, 101]`, `uart_device_port` `/dev/ttySAC18`,
