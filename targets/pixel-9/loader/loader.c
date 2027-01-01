@@ -497,6 +497,15 @@ void loader_main(u64 image, u64 image_end) {
 #ifdef TOKAY_STARTUP_CAL
     tokay_startup_cal();
 #endif
+#ifdef TOKAY_REBOOT_CAL
+    // A calibration build: write the bootloader reboot mode the way the
+    // hand-off does, so a probe that reports the same register proves in one
+    // boot that the EL3 write lands. 0xfc means bootloader.
+    {
+        u64 result = el3_write_reg(0x15460810ul, 0xfcu);
+        out_str("loader: reboot mode write "); out_hex(result); out_char('\n');
+    }
+#endif
 #if defined(TOKAY_DISPLAY_PROBE) || defined(TOKAY_TOUCH_PROBE)
 #ifdef TOKAY_TOUCH_PROBE
     // This branch returns before the ordinary probe's console setup. Attach

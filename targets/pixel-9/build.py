@@ -232,6 +232,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         flags.append(f"-DTOKAY_STARTUP_CAL_PA={pa}ul")
     if fastboot_log:
         flags.append("-DTOKAY_FASTBOOT_LOG")
+    if os.environ.get("VIOLET_TOKAY_REBOOT_CAL") == "1":
+        flags.append("-DTOKAY_REBOOT_CAL=1")
     if usb:
         flags.append("-DTOKAY_USB")
     if ufs_probe:

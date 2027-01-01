@@ -866,6 +866,14 @@ does reach the Mac and a zero is a real zero.
   coprocessor. No `Enabled.bin` exists under `/vendor` or `/data/vendor`, and
   `/vendor/etc/aoc` (root only) holds only audio `.dat` and `.pb` files, so the
   directory the prefix names still has to be found.
+- **The reboot-mode write works; the reset path is what loses it.** Writing `0xfc`
+  to `0x15460810` through `el3_write_reg` and reading the register back in the
+  same boot gave **12** (`0xc`), so the EL3 write lands and the register holds
+  the bootloader mode. What loses it is the reset: the seL4 kernel's timeout
+  calls `halt()`, and the loader's `psci_reset` is the same cold
+  `SMC 0x84000009`, which does not preserve the mode. A trial that returns to
+  Fastboot therefore needs a warm reset, and the kernel's `halt()` is where to
+  change it.
 - **The startup address is confirmed, and the earlier zeros were Android
   clobbering DRAM.** The calibration write now lives in `loader.c`, so every
   build carries it, and a probe that both writes 15 at `0xa0551770` and reports
