@@ -900,6 +900,20 @@ does reach the Mac and a zero is a real zero.
     cursor past it and stopped the boot. Touch's windows are now carved in
     physical address order in `tokay_wire_devices()` and mapped into Touch's
     VSpace in `tokay_map_devices()`.
+- **The Supervisor now runs the USB endpoint's hook.** With Touch's windows
+  carved in physical address order and mapped one 4 KiB frame each, the trial
+  reports **23** - `board_usb_start()` returned - and then ends with a halt the
+  report did not ask for, before checkpoint 24 (the services and the launcher
+  started). The channel now tells those apart: an unrequested halt waits until
+  the length that carries the last marker the console saw, plus 100, so
+  `--step 0.1` decodes it (`123` = 23 + 100) while the report's own halt keeps
+  `--step 0.4`. It also reports 9 for a kernel that ticked 5.6 seconds with
+  nothing reported, 72 for a console that came up with no root-task marker, 80
+  for a value outside the Supervisor's codes, and a negative value for a trial
+  the bootloader's watchdog ended. The parser accepts only a well-formed marker
+  (eight hex digits and a semicolon): a dropped terminator used to let a
+  following run of hex digits accumulate into millions, which put the halt
+  beyond the watchdog and left the trial silent.
 - **The reboot-mode write works; the reset path is what loses it.** Writing `0xfc`
   to `0x15460810` through `el3_write_reg` and reading the register back in the
   same boot gave **12** (`0xc`), so the EL3 write lands and the register holds

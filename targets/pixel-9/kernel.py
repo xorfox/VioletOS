@@ -173,8 +173,8 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
         # seconds and 250 half a second. A half-second step keeps every report
         # value's halt well inside the bootloader's watchdog, which fires at
         # about 98 seconds and would otherwise hide a late one.
-        diagnostic += f"#define TOKAY_STARTUP_BASE {os.environ.get('VIOLET_TOKAY_STARTUP_BASE', '2000')}\n"
-        diagnostic += f"#define TOKAY_STARTUP_STEP {os.environ.get('VIOLET_TOKAY_STARTUP_STEP', '250')}\n"
+        diagnostic += f"#define TOKAY_STARTUP_BASE {os.environ.get('VIOLET_TOKAY_STARTUP_BASE', '1000')}\n"
+        diagnostic += f"#define TOKAY_STARTUP_STEP {os.environ.get('VIOLET_TOKAY_STARTUP_STEP', '200')}\n"
         fake = os.environ.get("VIOLET_TOKAY_STARTUP_FAKE")
         if fake:
             diagnostic += f"#define TOKAY_STARTUP_FAKE {fake}u\n"

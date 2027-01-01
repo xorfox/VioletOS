@@ -54,6 +54,8 @@ static inline void resetTimer(void)
     if (getCurrentCPUIndex() == 0)
 #endif
     {
+        extern volatile unsigned long tokay_ticks;
+        tokay_ticks = tokay_el1_ticks;
         tokay_el1_ticks++;
         if (tokay_el1_ticks >= (unsigned long)TOKAY_EL1_TIMEOUT_TICKS)
             halt();
@@ -63,9 +65,26 @@ static inline void resetTimer(void)
          * never reported, and the trial runs its whole window. */
         {
             unsigned seen = tokay_startup_report_value();
-            if (seen && tokay_el1_ticks >=
-                (unsigned long)(TOKAY_STARTUP_BASE + seen * TOKAY_STARTUP_STEP))
-                halt();
+            /* Anything past the codes the Supervisor uses is a parse the
+             * strict parser should have rejected; report it as 80 rather than
+             * compute a halt beyond the bootloader's watchdog. */
+            if (seen > 100u) seen = 80u;
+            /* Nothing reported in 5.6 seconds (2800 ticks, which decodes as 9 -
+             * a value no checkpoint uses): halt, so a trial that never reports
+             * anything ends early and is told apart from one that halts at once
+             * because a value overflowed the threshold. */
+            {
+                extern volatile unsigned tokay_report_halt;
+                if (!seen && tokay_el1_ticks >= (unsigned long)(TOKAY_STARTUP_BASE + 9u * TOKAY_STARTUP_STEP)) {
+                    tokay_report_halt = 1;
+                    halt();
+                }
+                if (seen && tokay_el1_ticks >=
+                    (unsigned long)(TOKAY_STARTUP_BASE + seen * TOKAY_STARTUP_STEP)) {
+                    tokay_report_halt = 1;
+                    halt();
+                }
+            }
         }
 #endif
     }

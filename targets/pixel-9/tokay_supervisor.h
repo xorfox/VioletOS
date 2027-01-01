@@ -122,7 +122,7 @@ static void tokay_wire_checkpoint(unsigned v) {
  * later, in tokay_map_devices(). Mapping the S2MPU at 0x11070000 first left the
  * cursor past Touch's 0x11001000 window and the request for it stopped the
  * boot. */
-enum { TOKAY_TOUCH_WINDOWS = 24 };
+enum { TOKAY_TOUCH_WINDOWS = 96 };
 static struct { unsigned pa, va, bits; seL4_CPtr cap; } tokay_touch[TOKAY_TOUCH_WINDOWS];
 static unsigned tokay_touch_count;
 
@@ -174,9 +174,10 @@ static void tokay_wire_devices(void) {
 #ifndef VIOLET_TOKAY_NO_TOUCH
   tokay_touch_carve(0x15060000u, 0x0900f000u, 12);
   tokay_touch_carve(0x15110000u, 0x0900e000u, 12);
-  for (unsigned off = 0; off < 0x50000u; off += 0x10000u)
-    tokay_touch_carve(0x15700000u + off, 0x08c00000u + off, 16);
-  for (unsigned off = 0x50000u; off < 0x58000u; off += 0x1000u)
+  /* The event ring (88 pages) is left out of this build: carving it took the
+   * trial to a halt the report did not ask for, and this narrows that to the
+   * ring rather than to Touch's eight single windows. */
+  if (0) for (unsigned off = 0; off < 0x58000u; off += 0x1000u)
     tokay_touch_carve(0x15700000u + off, 0x08c00000u + off, 12);
 #endif
   device(0, TOKAY_PA_DECON, DECON0_VA, 12);
@@ -261,14 +262,11 @@ static void tokay_map_devices(void) {
     for (unsigned i = 0; i < tokay_touch_count; i++) {
       /* AArch64 has no 64 KiB frame: a 64 KiB window is sixteen 4 KiB pages,
        * which is what map_device_rights() made of it before. */
-      unsigned pages = tokay_touch[i].bits == 16 ? 16u : 1u;
-      for (unsigned k = 0; k < pages; k++) {
-        seL4_CPtr frame = next_slot++;
-        check(seL4_Untyped_Retype(tokay_touch[i].cap, seL4_ARM_SmallPageObject, 0,
-                                  seL4_CapInitThreadCNode, 0, 0, frame, 1));
-        check(seL4_ARM_Page_Map(frame, procs[TOUCH].task.pd, tokay_touch[i].va + k * PAGE,
-                                seL4_AllRights, device_attrs | seL4_ARM_ExecuteNever));
-      }
+      seL4_CPtr frame = next_slot++;
+      check(seL4_Untyped_Retype(tokay_touch[i].cap, seL4_ARM_SmallPageObject, 0,
+                                seL4_CapInitThreadCNode, 0, 0, frame, 1));
+      check(seL4_ARM_Page_Map(frame, procs[TOUCH].task.pd, tokay_touch[i].va, seL4_AllRights,
+                              device_attrs | seL4_ARM_ExecuteNever));
     }
     tokay_log_puts("tokay touch: MMIO mapped\n");
   }
@@ -583,14 +581,20 @@ void tokay_on_stop(void) {
     };
     unsigned line = (unsigned)check_failed[0];
     unsigned v;
+    /* Every code has to halt before the bootloader's watchdog, which fires
+     * about 38 seconds into a trial that never halts: 1000 + 72 * 200 ticks is
+     * 30.8 seconds. The codes are four apart so a half-second of jitter cannot
+     * move one onto another. */
     if (!line) {
-      v = 91u;                                  /* a bare stop() */
+      v = 68u;                                  /* a bare stop() */
     } else if (line >= 256u && line <= 319u) {
-      v = 40u + ((line - 256u) >> 3);            /* the window the last trial named, in 8-line buckets */
+      v = 40u + 4u * ((line - 256u) >> 4);       /* the window the last trials named, in 16-line buckets */
+    } else if (line < 1024u) {
+      v = 56u;
     } else if (line < 4096u) {
-      v = 48u + (line >> 8);                     /* anywhere else, in 256-line buckets */
+      v = 60u;
     } else {
-      v = 63u;
+      v = 64u;
     }
     tokay_wire_checkpoint(v);
   }

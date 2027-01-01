@@ -28,7 +28,7 @@ static unsigned startup_value;
 static void startup_char(unsigned char c)
 {
     static const char marker[] = "TOKAY-STARTUP-";
-    static uint32_t at, value;
+    static uint32_t at, value, digits;
     if (at < sizeof marker - 1) {
         if (c == (unsigned char)marker[at]) {
             at++;
@@ -39,23 +39,35 @@ static void startup_char(unsigned char c)
     }
     if (c >= '0' && c <= '9') {
         value = value * 16u + (uint32_t)(c - '0');
+        digits++;
         return;
     }
     if (c >= 'a' && c <= 'f') {
         value = value * 16u + (uint32_t)(c - 'a' + 10);
+        digits++;
         return;
     }
-    if (c == ';' && value) {
+    /* Exactly the eight digits the Supervisor prints, then a semicolon. A
+     * dropped terminator used to let a following run of hex digits accumulate
+     * into a value of millions, which put the halt beyond the bootloader's
+     * watchdog and left the trial silent. */
+    if (c == ';' && digits == 8) {
         startup_value = value;
     }
     at = 0;
     value = 0;
+    digits = 0;
 }
 
 /* Declared here as well: arm_generic.h includes the diagnostic header inside a
  * function body, and #pragma once would otherwise leave this file without a
  * file-scope declaration for the definition below. */
 unsigned tokay_startup_report_value(void);
+
+/* Set by the report's own halt, so halt() can tell a kernel panic or a timeout
+ * halt from the one the report asked for. */
+volatile unsigned tokay_report_halt;
+volatile unsigned long tokay_ticks;
 
 unsigned tokay_startup_report_value(void)
 {
@@ -171,7 +183,7 @@ void uart_drv_putchar(unsigned char c)
                 plog_char(&kernel_log, *p);
             /* The parser is fed by uart_drv_putchar, and this line is written
              * straight to the log, so the value is set here. */
-            startup_value = 100;
+            startup_value = 72;
             __asm__ volatile("dmb ishst" ::: "memory");
         }
 #endif

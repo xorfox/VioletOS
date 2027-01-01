@@ -36,6 +36,35 @@ void NORETURN NO_INLINE VISIBLE halt(void)
 #ifdef CONFIG_PRINTING
     printf("halting -> bootloader mode, watchdog reset...\n");
 #endif
+#ifdef TOKAY_STARTUP_REPORT
+    /* A halt that is not the report's own - a kernel panic, say - waits four
+     * seconds first, which decodes as 5 and tells it apart from a trial that
+     * ticked for 5.6 seconds with nothing reported (9) and from one the
+     * bootloader's watchdog ended (a negative value). */
+    {
+        extern volatile unsigned tokay_report_halt;
+        extern unsigned tokay_startup_report_value(void);
+        extern volatile unsigned long tokay_ticks;
+        if (!tokay_report_halt) {
+            /* Wait until the length that carries the last marker the console
+             * saw, plus 100 so it cannot be mistaken for the report's own halt:
+             * 2 + 0.1 * (seen + 100) seconds from the kernel's first tick, which
+             * decodes with --step 0.1 as seen + 100. */
+            unsigned seen = tokay_startup_report_value();
+            uint64_t hz, started, now, tenths, elapsed, wait;
+            if (!seen) seen = 9;
+            __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
+            if (!hz) hz = 24576000;
+            __asm__ volatile("mrs %0, cntpct_el0" : "=r"(started));
+            tenths = 20u + (uint64_t)(seen + 100u);
+            elapsed = ((uint64_t)tokay_ticks * 10u) / 500u;   /* tenths of a second */
+            wait = tenths > elapsed ? tenths - elapsed : 0;
+            do {
+                __asm__ volatile("mrs %0, cntpct_el0" : "=r"(now));
+            } while (now - started < (hz * wait) / 10);
+        }
+    }
+#endif
     /* pixel-zuma-reboot.c uses SMC_CMD_PRIV_REG for this protected PMU register. */
     {
         register unsigned long x0 __asm__("x0") = 0x82000504ul;
