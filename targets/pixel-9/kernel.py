@@ -183,6 +183,14 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
         diagnostic += '#define TOKAY_HOLD_MARKER "TOKAY-WIRE\\n"\n'
     elif os.environ.get("VIOLET_TOKAY_HOLD_BEFORE_RESTORE") == "1":
         diagnostic += '#define TOKAY_HOLD_MARKER "TOKAY-RESTORE\\n"\n#define TOKAY_EMIT_RESTORE_MARKER 1\n'
+    if os.environ.get("VIOLET_TOKAY_FAULT_MARKER") == "1":
+        # An unrequested halt reports the last marker the console saw instead of
+        # the fault's type and page.
+        diagnostic += "#define TOKAY_FAULT_MARKER 1\n"
+    if os.environ.get("VIOLET_TOKAY_FAULT_HIGH") == "1":
+        # An unrequested halt reports the faulting page number's high five bits
+        # instead of its type and low five bits.
+        diagnostic += "#define TOKAY_FAULT_HIGH 1\n"
     if os.environ.get("VIOLET_TOKAY_STARTUP_REPORT") == "1":
         # The Supervisor's startup value travels in the trial's length: the
         # kernel halts at BASE + STEP seconds for the value the console saw.

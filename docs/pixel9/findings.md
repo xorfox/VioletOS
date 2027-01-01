@@ -939,6 +939,21 @@ does reach the Mac and a zero is a real zero.
   jumped into data inside `.text`. The USB log is not the overrun (`plog_char`
   guards `kept < PLOG_KEEP_BYTES`), and the endpoint's DMA buffers are sized
   consistently with the driver's masks.
+- **The faulting instruction is inside the built-in catalog: the root task
+  executes data as code.** Two builds of the same `root.bin` - one reporting the
+  faulting page number's low five bits and the fault type, one its high five
+  bits - give page **456** (`0x1c8000`), and the image has no symbol between
+  `builtin_catalog` at `0x10baa4` and `builtin_catalog_end` at `0x23eacc`: that
+  address is inside the 1.2 MiB catalog blob. The root task's position when it
+  faults varies between runs - checkpoint 23 in one trial, 26 (the FILES block
+  in `wire()`'s tail) in another - so it is a race.
+- **Three addresses on the USB path were virtual where the controller needs
+  physical.** The TRB's own address and the event ring's address were given to
+  the DWC3 as the root task's virtual addresses, which differ from the physical
+  ones by `0xa0300000`; the event ring is where the controller writes the
+  events the driver polls, so the endpoint could never have answered a setup
+  packet. Three `cache_sync` calls were handed the physical address although
+  cache maintenance works by virtual address. All six now use the right one.
 - **The reboot-mode write works; the reset path is what loses it.** Writing `0xfc`
   to `0x15460810` through `el3_write_reg` and reading the register back in the
   same boot gave **12** (`0xc`), so the EL3 write lands and the register holds

@@ -131,7 +131,7 @@ static void usb_ep0_trb(u32 ep, u64 buffer, u32 len, u32 type) {
     t->status = len & 0xffffffu;
     t->ctrl = (type << 4) | (1u << 11) | (1u << 10) | (1u << 1) | 1u;
     cache_sync((u64)(uintptr_t)t, sizeof(*t));
-    u64 trb = (u64)(uintptr_t)&usb_ep0.trb[ep];
+    u64 trb = USB_DMA_OF(&usb_ep0.trb[ep]);   // the controller DMAs the TRB
     u32 result = usb_depcmd(ep, 6, (u32)(trb >> 32), (u32)trb, 0);
     usb_active[ep] = !(result & USB_CMD_FAILED);
     if (usb_active[ep]) usb_rsc[ep] = (result >> 16) & 0x7fu;
@@ -149,7 +149,7 @@ static u64 usb_dma_address(u32 offset) {
 
 static void usb_arm_setup(void) {
     usb_ep0_state = 0;
-    cache_sync(usb_dma_address(128), 8);
+    cache_sync((u64)(uintptr_t)&usb_ep0 + 128, 8);   // cache_sync is by virtual address
     usb_ep0_trb(0, usb_dma_address(128), 8, 2);
 }
 
@@ -180,7 +180,7 @@ static void usb_reply(u32 len, u32 asked) {
     if (len > sizeof(usb_ep0.data)) len = sizeof(usb_ep0.data);
     usb_tx_len = len;
     usb_ep0_state = 1;
-    cache_sync(usb_dma_address(256), (len + 63u) & ~63u);
+    cache_sync((u64)(uintptr_t)&usb_ep0 + 256, (len + 63u) & ~63u);
     usb_ep0_trb(1, usb_dma_address(256), len, 5);
 }
 
@@ -203,7 +203,7 @@ static u32 usb_string(const char *text) {
 }
 
 static void usb_handle_setup(void) {
-    cache_sync(usb_dma_address(128), 8);
+    cache_sync((u64)(uintptr_t)&usb_ep0 + 128, 8);
     u8 bm = usb_ep0.setup[0], request = usb_ep0.setup[1];
     u32 value = (u32)usb_ep0.setup[2] | ((u32)usb_ep0.setup[3] << 8);
     u32 length = (u32)usb_ep0.setup[6] | ((u32)usb_ep0.setup[7] << 8);
@@ -338,7 +338,7 @@ static int tokay_usb_init(u64 base, u64 s2mpu, struct plog *log) {
     if (usb_read(USB_GCTL, &value) ||
         usb_write(USB_GCTL, (value & ~(3u << 12)) | (2u << 12) | 1u)) return -7;
 
-    u64 event = (u64)(uintptr_t)usb_events;
+    u64 event = USB_DMA_OF(usb_events);   // the controller writes the ring
     if (usb_write(USB_GEVNTADRLO, (u32)event) || usb_write(USB_GEVNTADRHI, (u32)(event >> 32)) ||
         usb_write(USB_GEVNTSIZ, sizeof(usb_events))) return -8;
     if (usb_read(USB_GEVNTCOUNT, &value)) return -9;

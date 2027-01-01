@@ -45,6 +45,7 @@ void NORETURN NO_INLINE VISIBLE halt(void)
         extern volatile unsigned tokay_report_halt;
         extern volatile unsigned long tokay_ticks;
         extern volatile unsigned long tokay_fault_info;
+        extern unsigned tokay_startup_report_value(void);
         /* The caller's address, so the length can say which call site halted:
          * 100 + its low byte, which decodes with --step 0.1. */
         unsigned long caller = (unsigned long)__builtin_return_address(0);
@@ -52,13 +53,24 @@ void NORETURN NO_INLINE VISIBLE halt(void)
             /* A root-task fault has no handler, so it becomes a double fault
              * and ends here: report the fault's type and the page the faulting
              * instruction is on, 100 + type * 32 + ((pc >> 12) & 31). */
-            unsigned long type = tokay_fault_info >> 32;
             unsigned long pc = tokay_fault_info & 0xfffffffful;
             uint64_t hz, started, now, tenths;
             __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
             if (!hz) hz = 24576000;
             __asm__ volatile("mrs %0, cntpct_el0" : "=r"(started));
-            tenths = 20u + 100u + type * 32u + ((pc >> 12) & 31u);
+            (void)pc;
+#ifdef TOKAY_FAULT_HIGH
+            /* The same fault, reporting the page number's high five bits: with
+             * the low-bits build this gives the whole page number, and the two
+             * builds share root.bin, so their readings combine. */
+            tenths = 20u + 100u + ((pc >> 17) & 31u);
+#elif defined(TOKAY_FAULT_MARKER)
+            /* The same fault, reporting the last marker the console saw, so the
+             * checkpoint the root task had reached is known alongside it. */
+            tenths = 20u + 100u + (tokay_startup_report_value() & 127u);
+#else
+            tenths = 20u + 100u + (tokay_fault_info >> 32) * 32u + ((pc >> 12) & 31u);
+#endif
             do {
                 __asm__ volatile("mrs %0, cntpct_el0" : "=r"(now));
             } while (now - started < (hz * tenths) / 10);
