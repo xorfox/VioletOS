@@ -82,6 +82,8 @@ def build(out: Path, timeout_sec: int = 60, cores: int = 1, console: str = "ramo
         defines.append("-DVIOLET_TOKAY_WDT_DEBUG=1")
     if os.environ.get("VIOLET_TOKAY_NO_TOUCH") == "1":
         defines.append("-DVIOLET_TOKAY_NO_TOUCH=1")
+    if os.environ.get("VIOLET_TOKAY_WIRE_REPORT") == "1":
+        defines.append("-DVIOLET_TOKAY_WIRE_REPORT=1")
     if os.environ.get("VIOLET_TOKAY_STOP_REPORT") == "1":
         defines.append("-DVIOLET_TOKAY_STOP_REPORT=1")
     if os.environ.get("VIOLET_TOKAY_USB_REPORT_CAL") == "1":

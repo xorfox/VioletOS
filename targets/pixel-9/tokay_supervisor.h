@@ -83,11 +83,37 @@ static void tokay_log_puts(const char *s);
 static void tokay_log_hex(unsigned v);
 enum { DPP0_VA = 0x0e100000, DECON0_VA = 0x0e101000 };
 /* The Supervisor's own windows for the USB path, beside the display's. */
-enum { USB_S2MPU_VA = 0x0e104000, USB_PHY_VA = 0x0e105000, USB_DWC3_VA = 0x0e110000 };
+// The DWC3's own registers all live in one 4 KiB page at 0x1121c000 - GCTL at
+// 0xc110, the PHY interface at 0xc200 and 0xc2c0, the event ring at 0xc400 and
+// the device registers from 0xc700 - so the window is one page, like the
+// display's, and not the 64 KiB the whole controller would be.
+enum { USB_S2MPU_VA = 0x0e104000, USB_PHY_VA = 0x0e105000, USB_CORE_VA = 0x0e106000 };
 static unsigned tokay_report[6];
 #if defined(VIOLET_TOKAY_RESET_ROOT_ENTRY) || defined(VIOLET_TOKAY_RESET_WIRE_DEVICES) || defined(VIOLET_TOKAY_RESET_AFTER_WIRE) || defined(VIOLET_TOKAY_RESET_SERVICES_STARTED) || defined(VIOLET_TOKAY_RESET_HEALTH_TICK) || defined(VIOLET_TOKAY_RESET_OPEN_READY) || defined(VIOLET_TOKAY_RESET_HOME_SHOWN) || defined(VIOLET_TOKAY_RESET_ON_STOP)
 static void tokay_diagnostic_reset(void);
 #endif
+
+// Which of the three USB windows this port adds have been handed to the
+// Supervisor: 1 the S2MPU, 2 the eUSB2 PHY, 4 the DWC3, 8 the display windows
+// after them.
+static unsigned tokay_wire_progress;
+
+// A diagnostic build: after each device request, report how far wiring got
+// through the length of the trial and reset. A trial that runs its whole window
+// hung inside the request it was making when the window ran out.
+static void tokay_wire_checkpoint(unsigned v) {
+#ifdef VIOLET_TOKAY_WIRE_REPORT
+  unsigned long long hz = vm_counter_frequency();
+  unsigned long long until = vm_counter() + hz * (1ull + v);
+  while (vm_counter() < until) { }
+  *(volatile unsigned *)0x0e102008u = 1;
+  *(volatile unsigned *)0x0e103008u = 1;
+  __asm__ volatile("dsb sy" ::: "memory");
+  for (;;) __asm__ volatile("wfe");
+#else
+  (void)v;
+#endif
+}
 
 static void tokay_wire_devices(void) {
   device_attrs = 0;
@@ -101,11 +127,16 @@ static void tokay_wire_devices(void) {
 #else
   device(0, TOKAY_PA_WDT0, 0x0e102000, 12);
   device(0, TOKAY_PA_WDT1, 0x0e103000, 12);
+  tokay_wire_checkpoint(0);
   /* The USB path's three windows, in ascending order like the rest: the S2MPU
    * in front of the controller's DMA, the eUSB2 PHY, and the DWC3 itself. */
   device(0, 0x11070000ul, USB_S2MPU_VA, 12);
+  tokay_wire_checkpoint(1);
   device(0, 0x11110000ul, USB_PHY_VA, 12);
-  device(0, 0x11210000ul, USB_DWC3_VA, 16);
+  tokay_wire_checkpoint(2);
+  device(0, 0x1121c000ul, USB_CORE_VA, 12);
+  tokay_wire_checkpoint(4);
+  tokay_wire_progress |= 8;
   device(0, TOKAY_PA_DECON, DECON0_VA, 12);
   device(0, TOKAY_PA_DPP, DPP0_VA, 12);
 #endif
@@ -142,7 +173,22 @@ static void tokay_wire_devices(void) {
   source = 0;
   volume_bank = 0;
 #endif
+  tokay_wire_checkpoint(8);
   tokay_watchdog_tick();
+#ifdef VIOLET_TOKAY_WIRE_REPORT
+  // A diagnostic build: report how far wiring got, through the length of the
+  // trial, and reset. A trial that runs its whole window hung inside one of the
+  // device requests; one that reports 15 got past all of them.
+  {
+    unsigned long long hz = vm_counter_frequency();
+    unsigned long long until = vm_counter() + hz * (1ull + tokay_wire_progress);
+    while (vm_counter() < until) { }
+    *(volatile unsigned *)0x0e102008u = 1;
+    *(volatile unsigned *)0x0e103008u = 1;
+    __asm__ volatile("dsb sy" ::: "memory");
+    for (;;) __asm__ volatile("wfe");
+  }
+#endif
 #ifdef VIOLET_TOKAY_RESET_WIRE_DEVICES
   tokay_diagnostic_reset();
 #endif
@@ -424,7 +470,9 @@ static void tokay_usb_start(void) {
     for (;;) __asm__ volatile("wfe");
   }
 #endif
-  int result = tokay_usb_init(USB_DWC3_VA, USB_S2MPU_VA, &tokay_usb_log);
+  // usb.c addresses the core as base + 0xc000 + offset, so the base handed to
+  // it is the core page's address less that constant. It is never dereferenced.
+  int result = tokay_usb_init(USB_CORE_VA - 0xc000u, USB_S2MPU_VA, &tokay_usb_log);
   tokay_log_puts("tokay usb: init ");
   tokay_log_hex(result < 0 ? (unsigned)-result : 0u);
   tokay_log_puts(result ? " failed\n" : " ok, 1209:0002\n");
@@ -501,8 +549,11 @@ void tokay_on_stop(void) {
     if (device_request_stage) v |= 4;
     if (check_failed[1]) v |= 8;
     v |= (device_request_stage & 3u) << 4;
+    // One second plus the value, so a stop is always at least a second and
+    // never more than 65: a trial that runs its 120-second window cannot be
+    // mistaken for one that stopped here, whatever the return costs.
     unsigned long long hz = vm_counter_frequency();
-    unsigned long long until = vm_counter() + hz * (20ull + v);
+    unsigned long long until = vm_counter() + hz * (1ull + v);
     while (vm_counter() < until) { }
     *(volatile unsigned *)0x0e102008u = 1;
     *(volatile unsigned *)0x0e103008u = 1;

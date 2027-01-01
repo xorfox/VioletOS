@@ -866,6 +866,15 @@ does reach the Mac and a zero is a real zero.
   coprocessor. No `Enabled.bin` exists under `/vendor` or `/data/vendor`, and
   `/vendor/etc/aoc` (root only) holds only audio `.dat` and `.pb` files, so the
   directory the prefix names still has to be found.
+- **The Supervisor never reaches wiring at all, so the USB windows are not the
+  cause.** A checkpoint after every device request in `tokay_wire_devices` - after
+  the two watchdogs, after the S2MPU, the eUSB2 PHY and the DWC3, and after the
+  display windows - never fired: every trial ran its whole 120-second window. So
+  the root task hangs before `board_wire_devices` is called, and neither the stop
+  report nor the wiring report can say where. The three USB windows this port adds
+  are therefore not what stops the system; the DWC3 window is still mapped as the
+  single 4 KiB page at `0x1121c000` that holds every register `usb.c` uses, which
+  is the right shape whatever the cause.
 - **The Supervisor never reaches `board_usb_start`, so the ported endpoint has
   never run.** A calibration build that resets unconditionally after forty
   seconds at the top of `tokay_usb_start` returned at 154 s, the same as a
