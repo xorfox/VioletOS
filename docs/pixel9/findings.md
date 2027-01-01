@@ -998,6 +998,17 @@ does reach the Mac and a zero is a real zero.
   and can write memory is the display engine's scanout (the DPP and DECON windows
   are mapped and `tokay_display_map()` runs before the health loop) and Touch's
   windows.
+- **Correction: the faulting thread is the root task after all, and no process
+  maps the faulting address.** The stack pointer's page bits 31 include
+  `0x4ff000`, which is four kilobytes below the root task's stack top
+  (`0x100000 + ROOT_BYTES` = `0x500000`): a normal stack pointer, so the earlier
+  reading that it belongs to a started process was wrong. `start()` sets a
+  process's program counter to `BASE` = `0x100000` and every package window ends
+  at or below `0x1c0000`, so `0x1c8xxx` is not inside any package and no
+  process's VSpace maps it; the root task's does, and there it is the catalog.
+  So the root task's own return slot, near the top of its stack, holds a catalog
+  address. The display engine and the USB controller are both ruled out as the
+  writer.
 - **The faulting thread is a started process, not the root task.** A diagnostic
   build that never programs the display engine (`VIOLET_TOKAY_SKIP_DISPLAY_MAP=1`)
   still faults and the last marker moves *later*, to 25 - the health loop's
