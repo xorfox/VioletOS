@@ -783,6 +783,28 @@ BOOT_CODE VISIBLE void init_kernel(
     NODE_STATE(ksCurTime) = getCurrentTime();
     NODE_STATE(ksConsumed) = 0;
 #endif
+#ifdef CONFIG_PLAT_TOKAY
+    /* The bootloader can leave a hardware breakpoint or watchpoint enabled. A
+     * thread that reaches such an address takes a debug exception, which seL4
+     * delivers as a user exception; with no fault handler that is a double
+     * fault, and it halts the kernel. Clear every control register before the
+     * root task runs, so only seL4's own breakpoints exist. */
+#define TOKAY_CLEAR_DBG(reg) __asm__ volatile("msr " #reg ", xzr" ::: "memory")
+    TOKAY_CLEAR_DBG(dbgbcr0_el1);
+    TOKAY_CLEAR_DBG(dbgbcr1_el1);
+    TOKAY_CLEAR_DBG(dbgbcr2_el1);
+    TOKAY_CLEAR_DBG(dbgbcr3_el1);
+    TOKAY_CLEAR_DBG(dbgbcr4_el1);
+    TOKAY_CLEAR_DBG(dbgbcr5_el1);
+    TOKAY_CLEAR_DBG(dbgwcr0_el1);
+    TOKAY_CLEAR_DBG(dbgwcr1_el1);
+    TOKAY_CLEAR_DBG(dbgwcr2_el1);
+    TOKAY_CLEAR_DBG(dbgwcr3_el1);
+    TOKAY_CLEAR_DBG(dbgwcr4_el1);
+    TOKAY_CLEAR_DBG(dbgwcr5_el1);
+    __asm__ volatile("dsb sy; isb" ::: "memory");
+#undef TOKAY_CLEAR_DBG
+#endif
     schedule();
     activateThread();
 #ifdef TOKAY_QEMU

@@ -998,6 +998,17 @@ does reach the Mac and a zero is a real zero.
   and can write memory is the display engine's scanout (the DPP and DECON windows
   are mapped and `tokay_display_map()` runs before the health loop) and Touch's
   windows.
+- **The bytes at the faulting address are valid instructions, and clearing
+  the debug registers moved the fault into the USB hook.** The catalog bytes
+  at `0x1c80cc` decode as ordinary AArch64 code - `mov`, `stp`, `bl`, `tbz`,
+  `nop`, `adr`, `add`, `ldr` - so the user exception is not an undefined
+  instruction there. Clearing every hardware breakpoint and watchpoint
+  control register before the root task runs moved the fault earlier, from
+  after checkpoint 24 to right after checkpoint 21 (inside `tokay_usb_start`,
+  after the controller bring-up), so the debug registers are not the cause
+  either; clearing them is still correct. `seL4_Fault_UserException` carries
+  a number that names the exception class, and the kernel's fault hook does
+  not report it yet.
 - **The faulting value is `pkg->bytes + 0x4c9b0` of package id 24, the Open
   Runtime** - the pointer `prepare_process`'s `private_page` loop computes. In
   the root task's VSpace that address is the catalog, which is where the
