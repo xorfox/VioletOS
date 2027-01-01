@@ -3103,7 +3103,12 @@ static void wire(void) {
   first = 65536;
 #endif
 #ifdef VIOLET_BOARD_HOOKS
+#ifndef VIOLET_TOKAY_SKIP_DISPLAY_MAP
   board_display_map();
+#else
+  /* A diagnostic build: the display engine is never programmed, to see
+   * whether its scanout is what writes the value a return uses. */
+#endif
 #else
   device_attrs = seL4_ARM_PageCacheable;
   for (unsigned off = first; off < 720 * 1600 * 4; off += 65536)

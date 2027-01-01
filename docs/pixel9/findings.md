@@ -998,6 +998,17 @@ does reach the Mac and a zero is a real zero.
   and can write memory is the display engine's scanout (the DPP and DECON windows
   are mapped and `tokay_display_map()` runs before the health loop) and Touch's
   windows.
+- **The faulting thread is a started process, not the root task.** A diagnostic
+  build that never programs the display engine (`VIOLET_TOKAY_SKIP_DISPLAY_MAP=1`)
+  still faults and the last marker moves *later*, to 25 - the health loop's
+  first `timekeeper_receive` returned - so the display engine is not the writer
+  either. The faulting thread's stack pointer reads as page bits 31, which is
+  `0x1f000`, `0x3f000` or above `0x5f000`: the root task's stack top is
+  `0x100000 + ROOT_BYTES` = `0x500000` and its largest frame is 640 bytes, so
+  that pointer is nowhere near the root task's stack. It is a started process's
+  stack, and the fault is that process's - a process fault with no handler is a
+  double fault, which halts the kernel. Its program counter is inside the
+  built-in catalog, which is where a process's entry point comes from.
 - **The reboot-mode write works; the reset path is what loses it.** Writing `0xfc`
   to `0x15460810` through `el3_write_reg` and reading the register back in the
   same boot gave **12** (`0xc`), so the EL3 write lands and the register holds
