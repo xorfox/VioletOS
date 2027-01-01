@@ -250,6 +250,17 @@ static void stage_el1_main(u64 unused) {
         stage_die("upper kernel translation has the wrong physical base");
     out_str("stage: MMU on, entering seL4\n");
     display_stage(0x40c080);
+#ifdef TOKAY_FASTBOOT_RESET
+    // The reboot mode the bootloader reads, written before the hand-off so the
+    // running system's own reset lands in Fastboot rather than Android: the
+    // trial then returns in seconds and its length says what it found. The
+    // register is zumapro's (pixel-zuma-reboot.c), and 0xfc means bootloader.
+    {
+        uint64_t el3_write_reg(uint64_t addr, uint32_t value);
+        uint64_t mode_result = el3_write_reg(0x15460810ul, 0xfcu);
+        out_str("stage: reboot mode write "); out_hex(mode_result); out_char('\n');
+    }
+#endif
     enter_kernel(stage_ui_p, stage_ui_end, stage_pv_off, stage_ui_entry, 0, 0, stage_k_entry);
     stage_die("seL4 returned");
 }

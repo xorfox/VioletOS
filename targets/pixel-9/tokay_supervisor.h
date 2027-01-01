@@ -410,11 +410,62 @@ static void tokay_usb_start(void) {
   /* A prompt PSCI reset here proves root_main completed wire(). */
   tokay_diagnostic_reset();
 #endif
+#ifdef VIOLET_TOKAY_USB_REPORT_CAL
+  // A calibration build: reset after exactly forty seconds whatever the
+  // bring-up found, so a trial's length says whether this hook is reached at
+  // all and what the channel's overhead is.
+  {
+    unsigned long long hz0 = vm_counter_frequency();
+    unsigned long long until0 = vm_counter() + hz0 * 40ull;
+    while (vm_counter() < until0) { }
+    *(volatile unsigned *)0x0e102008u = 1;
+    *(volatile unsigned *)0x0e103008u = 1;
+    __asm__ volatile("dsb sy" ::: "memory");
+    for (;;) __asm__ volatile("wfe");
+  }
+#endif
   int result = tokay_usb_init(USB_DWC3_VA, USB_S2MPU_VA, &tokay_usb_log);
   tokay_log_puts("tokay usb: init ");
   tokay_log_hex(result < 0 ? (unsigned)-result : 0u);
   tokay_log_puts(result ? " failed\n" : " ok, 1209:0002\n");
   tokay_usb_up = result == 0;
+#ifdef VIOLET_TOKAY_USB_REPORT
+  // A diagnostic build: after a successful bring-up, report the controller's
+  // own state through the length of the trial and reset, so it can be compared
+  // with the loader's, which is known to enumerate. The same five bits the
+  // loader's --usb-report-value uses, waited out as 60 + bits seconds so a
+  // bring-up failure (20 + its step) cannot be mistaken for one.
+  //   1  GCTL PrtCapDir is 2, device mode
+  //   2  DSTS bit 22 is clear, not halted
+  //   4  DSTS bits 0-2 are not zero, a speed is negotiated
+  //   8  DALEPENA is not zero, an endpoint is enabled
+  //   16 DSTS bit 21 is clear, no device-controller error
+  if (!result) {
+    u32 gctl = 0, dsts = 0, dalepena = 0;
+    unsigned bits = 0;
+    if (!probe_read32(usb_base + USB_GCTL, &gctl) &&
+        !probe_read32(usb_base + USB_DSTS, &dsts) &&
+        !probe_read32(usb_base + USB_DALEPENA, &dalepena)) {
+      if (((gctl >> 12) & 3) == 2) bits |= 1;
+      if (!(dsts & (1u << 22))) bits |= 2;
+      if ((dsts & 7) != 0) bits |= 4;
+      if (dalepena != 0) bits |= 8;
+      if (!(dsts & (1u << 21))) bits |= 16;
+    } else {
+      bits = 31;                     // a register read failed: not a state
+    }
+    tokay_log_puts("tokay usb state: ");
+    tokay_log_hex(bits);
+    tokay_log_puts("\n");
+    unsigned long long hz2 = vm_counter_frequency();
+    unsigned long long until2 = vm_counter() + hz2 * (60ull + bits);
+    while (vm_counter() < until2) { }
+    *(volatile unsigned *)0x0e102008u = 1;
+    *(volatile unsigned *)0x0e103008u = 1;
+    __asm__ volatile("dsb sy" ::: "memory");
+    for (;;) __asm__ volatile("wfe");
+  }
+#endif
   if (result) {
     // When the endpoint is not up there is no channel back but the length of
     // the trial: wait twenty seconds plus the step that stopped it, then
@@ -432,6 +483,33 @@ static void tokay_usb_start(void) {
 }
 static void tokay_usb_stop(void) { tokay_usb_up = 0; }
 void tokay_on_stop(void) {
+#ifdef VIOLET_TOKAY_STOP_REPORT
+  // A diagnostic build: report where the Supervisor stopped through the length
+  // of the trial, and reset. A trial that runs its whole window never came
+  // here, which is itself the answer.
+  //   1, 2, 3  the device request that failed was the S2MPU, the eUSB2 PHY or
+  //             the DWC3 window this port maps
+  //   4        a device request failed at all
+  //   8        a check failed
+  //   bits 4-5 the device request's stage
+  {
+    unsigned v = 0;
+    unsigned pa = (unsigned)device_request_pa;
+    if (pa == 0x11070000u) v |= 1;
+    else if (pa == 0x11110000u) v |= 2;
+    else if (pa == 0x11210000u) v |= 3;
+    if (device_request_stage) v |= 4;
+    if (check_failed[1]) v |= 8;
+    v |= (device_request_stage & 3u) << 4;
+    unsigned long long hz = vm_counter_frequency();
+    unsigned long long until = vm_counter() + hz * (20ull + v);
+    while (vm_counter() < until) { }
+    *(volatile unsigned *)0x0e102008u = 1;
+    *(volatile unsigned *)0x0e103008u = 1;
+    __asm__ volatile("dsb sy" ::: "memory");
+    for (;;) __asm__ volatile("wfe");
+  }
+#endif
   tokay_log_puts("tokay supervisor stop: line ");
   tokay_log_hex(check_failed[0]);
   tokay_log_puts(" error ");

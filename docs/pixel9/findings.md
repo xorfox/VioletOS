@@ -866,6 +866,18 @@ does reach the Mac and a zero is a real zero.
   coprocessor. No `Enabled.bin` exists under `/vendor` or `/data/vendor`, and
   `/vendor/etc/aoc` (root only) holds only audio `.dat` and `.pb` files, so the
   directory the prefix names still has to be found.
+- **The Supervisor never reaches `board_usb_start`, so the ported endpoint has
+  never run.** A calibration build that resets unconditionally after forty
+  seconds at the top of `tokay_usb_start` returned at 154 s, the same as a
+  full-window trial - so the hook is not called. That corrects the earlier
+  reading: a trial that runs its whole window does not mean the bring-up
+  succeeded, it means the hook was never reached. The Supervisor has a stop path
+  that records `device_request_pa`, `device_request_stage`, `check_failed` and
+  the rest, and a report for it now exists (`VIOLET_TOKAY_STOP_REPORT`); its
+  first trial returned to Android at 190 s, which is ambiguous because the
+  reboot mode was not honoured that time. The loader's `el3_write_reg(0x15460810,
+  0xfc)` before the hand-off does make the OS's reset land in Fastboot - one
+  trial returned there at 154 s - but not on every trial.
 - **Two of my own claims were wrong, and both are now fixed; the gadget still
   does not enumerate.** The load base is the loader's `stage_pv_off`, which is
   `root_pa - 0x100000` = `0xa03f0000`, not `0xa0400000`; and `dc civac` **is**

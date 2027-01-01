@@ -82,6 +82,14 @@ def build(out: Path, timeout_sec: int = 60, cores: int = 1, console: str = "ramo
         defines.append("-DVIOLET_TOKAY_WDT_DEBUG=1")
     if os.environ.get("VIOLET_TOKAY_NO_TOUCH") == "1":
         defines.append("-DVIOLET_TOKAY_NO_TOUCH=1")
+    if os.environ.get("VIOLET_TOKAY_STOP_REPORT") == "1":
+        defines.append("-DVIOLET_TOKAY_STOP_REPORT=1")
+    if os.environ.get("VIOLET_TOKAY_USB_REPORT_CAL") == "1":
+        defines.append("-DVIOLET_TOKAY_USB_REPORT_CAL=1")
+    if os.environ.get("VIOLET_TOKAY_USB_REPORT") == "1":
+        # A diagnostic build: the Supervisor reports the USB controller's state
+        # through the length of the trial and resets, instead of running.
+        defines.append("-DVIOLET_TOKAY_USB_REPORT=1")
 
     def run(cmd, **kwargs):
         subprocess.run([str(c) for c in cmd], cwd=out, check=True, **kwargs)
@@ -181,8 +189,12 @@ def build(out: Path, timeout_sec: int = 60, cores: int = 1, console: str = "ramo
             os.environ.pop("VIOLET_OPEN_SKIP", None)
     if initfs_path.stat().st_size > 0x01000000:
         raise SystemExit(f"tokay initfs exceeds its 16 MiB device window: {initfs_path.stat().st_size} bytes")
+    # VIOLET_TOKAY_FASTBOOT_RESET=1 writes the bootloader reboot mode before the
+    # hand-off, so the running system's reset returns to Fastboot and a trial's
+    # length says what it found instead of costing a whole Android boot.
     return stage_boot(out, timeout_sec, qemu, None, None, True,
-                      kernel / "kernel.elf", out / "root.bin", initfs_path, console)
+                      kernel / "kernel.elf", out / "root.bin", initfs_path, console,
+                      fastboot_reset=os.environ.get("VIOLET_TOKAY_FASTBOOT_RESET") == "1")
 
 
 def main() -> None:
