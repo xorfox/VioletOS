@@ -137,8 +137,14 @@ static void usb_ep0_trb(u32 ep, u64 buffer, u32 len, u32 type) {
     if (usb_active[ep]) usb_rsc[ep] = (result >> 16) & 0x7fu;
 }
 
+// The address the controller is told to DMA to. In the loader virtual and
+// physical addresses are the same; a system image whose root task is linked at
+// a different address than it is loaded at overrides this.
+#ifndef USB_DMA_OF
+#define USB_DMA_OF(ptr) ((u64)(uintptr_t)(ptr))
+#endif
 static u64 usb_dma_address(u32 offset) {
-    return (u64)(uintptr_t)&usb_ep0 + offset;
+    return USB_DMA_OF(&usb_ep0) + offset;
 }
 
 static void usb_arm_setup(void) {

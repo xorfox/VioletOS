@@ -369,6 +369,9 @@ typedef uint8_t u8;
 typedef uint32_t u32;
 typedef uint64_t u64;
 #define EUSB2_BASE USB_PHY_VA
+// The root task is linked at 0 with its entry at 0x100000 and loaded at
+// 0xa0400000, so a buffer's physical address is its virtual one plus that.
+#define USB_DMA_OF(ptr) ((u64)(uintptr_t)(ptr) + 0xa0400000ul)
 static struct plog tokay_usb_log;
 static int probe_read32(uint64_t addr, uint32_t *out) {
   *out = *(volatile uint32_t *)(uintptr_t)addr;
@@ -378,6 +381,10 @@ static int probe_write32(uint64_t addr, uint32_t value) {
   *(volatile uint32_t *)(uintptr_t)addr = value;
   return 0;
 }
+// The loader drops the cache line before reading what the controller wrote and
+// cleans it after writing. The root task runs at EL0, where the cache
+// instructions trap, so the Supervisor can only order the memory: the buffers
+// must therefore be mapped non-cacheable, which is the remaining requirement.
 static void cache_sync(uint64_t addr, uint64_t bytes) {
   (void)addr; (void)bytes;
   __asm__ volatile("dsb sy" ::: "memory");
@@ -406,6 +413,20 @@ static void tokay_usb_start(void) {
   tokay_log_hex(result < 0 ? (unsigned)-result : 0u);
   tokay_log_puts(result ? " failed\n" : " ok, 1209:0002\n");
   tokay_usb_up = result == 0;
+  if (result) {
+    // When the endpoint is not up there is no channel back but the length of
+    // the trial: wait twenty seconds plus the step that stopped it, then
+    // reset. A trial that runs its whole window is a bring-up that succeeded.
+    unsigned long long hz = vm_counter_frequency();
+    unsigned long long until = vm_counter() + hz * (20ull + (unsigned long long)(-result));
+    while (vm_counter() < until) { }
+    // the same watchdog reset tokay_diagnostic_reset uses when no checkpoint
+    // macro is set: both mapped watchdogs, which the Supervisor owns
+    *(volatile unsigned *)0x0e102008u = 1;
+    *(volatile unsigned *)0x0e103008u = 1;
+    __asm__ volatile("dsb sy" ::: "memory");
+    for (;;) __asm__ volatile("wfe");
+  }
 }
 static void tokay_usb_stop(void) { tokay_usb_up = 0; }
 void tokay_on_stop(void) {

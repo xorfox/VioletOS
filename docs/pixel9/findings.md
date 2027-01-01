@@ -866,6 +866,19 @@ does reach the Mac and a zero is a real zero.
   coprocessor. No `Enabled.bin` exists under `/vendor` or `/data/vendor`, and
   `/vendor/etc/aoc` (root only) holds only audio `.dat` and `.pb` files, so the
   directory the prefix names still has to be found.
+- **The Supervisor's bring-up succeeds and the gadget still does not enumerate;
+  the cache is what is left.** A failed bring-up now resets after twenty seconds
+  plus the step that stopped it, so the length of a trial says which it was. The
+  trial of the ported endpoint ran its **whole 120-second window** - the
+  bring-up succeeds. Two causes were then ruled out and fixed:
+  - the DMA addresses were virtual: the root task is linked at 0 with its entry
+    at `0x100000` and loaded at `0xa0400000`, so `usb_dma_address` handed the
+    controller a link address. `USB_DMA_OF` now adds the load base. It made no
+    difference.
+  - what remains is the cache. The loader drops the cache line before reading
+    what the controller wrote and cleans it after writing; the root task runs at
+    EL0, where those instructions trap, so the endpoint-0 buffers and the event
+    ring have to be mapped non-cacheable, and they are not.
 - **The Supervisor's USB endpoint is ported and builds, and the OS does not
   enumerate yet.** `tokay_supervisor.h` now maps the three USB windows into its
   own VSpace (the S2MPU at `0x11070000`, the eUSB2 PHY at `0x11110000` and the
