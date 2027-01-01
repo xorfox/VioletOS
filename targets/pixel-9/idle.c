@@ -46,6 +46,7 @@ void NORETURN NO_INLINE VISIBLE halt(void)
         extern volatile unsigned long tokay_ticks;
         extern volatile unsigned long tokay_fault_info;
         extern unsigned tokay_startup_report_value(void);
+        extern volatile unsigned long tokay_fault_lr;
         /* The caller's address, so the length can say which call site halted:
          * 100 + its low byte, which decodes with --step 0.1. */
         unsigned long caller = (unsigned long)__builtin_return_address(0);
@@ -64,6 +65,11 @@ void NORETURN NO_INLINE VISIBLE halt(void)
              * the low-bits build this gives the whole page number, and the two
              * builds share root.bin, so their readings combine. */
             tenths = 20u + 100u + ((pc >> 17) & 31u);
+#elif defined(TOKAY_FAULT_LR)
+            /* The faulting thread's link register's page: a return address that
+             * points into the catalog says the return address was corrupted; a
+             * sane one says the call itself went through a bad pointer. */
+            tenths = 20u + 100u + ((tokay_fault_lr >> 12) & 31u);
 #elif defined(TOKAY_FAULT_MARKER)
             /* The same fault, reporting the last marker the console saw, so the
              * checkpoint the root task had reached is known alongside it. */

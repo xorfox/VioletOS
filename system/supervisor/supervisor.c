@@ -2466,6 +2466,9 @@ static void wire(void) {
     // Runtime (Storage's lane). It runs while the Open Runtime waits for its
     // answer: at its priority.
     prepare_process(FILES);
+#ifdef VIOLET_BOARD_HOOKS
+    board_wire_probe(81);       // the file bridge's process is prepared
+#endif
     procs[FILES].ep = create(ram, seL4_EndpointObject);
     grant(&procs[FILES].task, 1, procs[FILES].ep, 0, true);
     grant(&procs[FILES].task, FILES_SLOT_RUNTIME, procs[RUNTIME].ep, FILES_RUNTIME_BADGE, false);
@@ -2476,14 +2479,29 @@ static void wire(void) {
     check(seL4_TCB_SetMCPriority(procs[FILES].task.thread, seL4_CapInitThreadTCB, OPEN_EVENT_PRIORITY));
     check(seL4_CNode_Copy(procs[FILES].task.caps, FILES_SLOT_TCB, CAP_BITS, seL4_CapInitThreadCNode,
                           procs[FILES].task.thread, SEL4_DEPTH, seL4_AllRights));
+#ifdef VIOLET_BOARD_HOOKS
+    board_wire_probe(82);       // its endpoint, grants and priorities are in place
+#endif
     if (procs[OPEN_RT].task.pd) {
       grant(&procs[OPEN_RT].task, OPEN_SLOT_FILES, procs[FILES].ep, OPEN_RUNTIME_BADGE, false);
       for (unsigned i = 0; i < FILES_WINDOW_PAGES; i++) {
         unsigned frame = create(ram, seL4_ARM_SmallPageObject);
+#ifdef VIOLET_BOARD_HOOKS
+        board_wire_probe(83);       // a window frame is made
+#endif
         map_shared(frame, &procs[FILES].task, FILES_WINDOW + i * PAGE, seL4_AllRights);
+#ifdef VIOLET_BOARD_HOOKS
+        board_wire_probe(84);       // it is mapped into the file bridge
+#endif
         map_shared(frame, &procs[OPEN_RT].task, OPEN_FILES_WINDOW + i * PAGE, seL4_AllRights);
+#ifdef VIOLET_BOARD_HOOKS
+        board_wire_probe(85);       // and into the Open Runtime
+#endif
       }
     }
+#ifdef VIOLET_BOARD_HOOKS
+    board_wire_probe(86);       // the file bridge's window is whole
+#endif
   }
 #ifdef VIOLET_BOARD_HOOKS
   board_wire_probe(27);

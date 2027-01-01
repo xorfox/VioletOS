@@ -146,6 +146,8 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
         "        extern volatile unsigned long tokay_fault_info;\n"
         "        unsigned long type = (unsigned long)seL4_Fault_get_seL4_FaultType(current_fault);\n"
         "        unsigned long pc = (unsigned long)getRegister(tptr, FaultIP);\n"
+        "        extern volatile unsigned long tokay_fault_lr;\n"
+        "        tokay_fault_lr = (unsigned long)getRegister(tptr, LR);\n"
         "        tokay_fault_info = (type << 32) | (pc & 0xfffffffful);\n"
         "    }\n"
     )
@@ -183,6 +185,10 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
         diagnostic += '#define TOKAY_HOLD_MARKER "TOKAY-WIRE\\n"\n'
     elif os.environ.get("VIOLET_TOKAY_HOLD_BEFORE_RESTORE") == "1":
         diagnostic += '#define TOKAY_HOLD_MARKER "TOKAY-RESTORE\\n"\n#define TOKAY_EMIT_RESTORE_MARKER 1\n'
+    if os.environ.get("VIOLET_TOKAY_FAULT_LR") == "1":
+        # An unrequested halt reports the faulting thread's link register's page
+        # instead of the fault's type and page.
+        diagnostic += "#define TOKAY_FAULT_LR 1\n"
     if os.environ.get("VIOLET_TOKAY_FAULT_MARKER") == "1":
         # An unrequested halt reports the last marker the console saw instead of
         # the fault's type and page.

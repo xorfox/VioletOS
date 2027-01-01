@@ -72,6 +72,10 @@ volatile unsigned long tokay_ticks;
  * half. A root-task fault has no handler, so it becomes a double fault and
  * halts the kernel; this is what the halt then reports. */
 volatile unsigned long tokay_fault_info;
+/* The faulting thread's link register: the return address the call it was in would
+ * have used, which separates a corrupted return address from a call through a
+ * bad pointer. */
+volatile unsigned long tokay_fault_lr;
 
 unsigned tokay_startup_report_value(void)
 {

@@ -954,6 +954,19 @@ does reach the Mac and a zero is a real zero.
   events the driver polls, so the endpoint could never have answered a setup
   packet. Three `cache_sync` calls were handed the physical address although
   cache maintenance works by virtual address. All six now use the right one.
+- **The root task reaches the health loop, and the fault is a call from normal
+  code into the catalog.** The last marker before the fault is now **25** - the
+  health loop is running - so `board_usb_start()`, the services, the launcher
+  and the first health-loop iteration all complete; the fault follows it,
+  between checkpoint 25 and the USB poll (checkpoint 76), where the root task
+  runs `open_faulted = ...`, `watch_self(WATCH_SERVE, ...)` and the entry of
+  `board_watchdog_tick()`. The faulting thread's **link register is on page
+  bits 4**, which is ordinary code (`vm_page_map`, `create`,
+  `seL4_DebugPutChar`, `prepare_process`, `grant`, `map_shared`, `surface`,
+  `valid_package`, `valid_inbox`, `reply_title`, `ota_storage`,
+  `package_version`), while its program counter is inside the catalog: the call
+  came from normal code and its target is data. Markers 81-86 bisect the FILES
+  block, which the fault does not reach.
 - **The reboot-mode write works; the reset path is what loses it.** Writing `0xfc`
   to `0x15460810` through `el3_write_reg` and reading the register back in the
   same boot gave **12** (`0xc`), so the EL3 write lands and the register holds
