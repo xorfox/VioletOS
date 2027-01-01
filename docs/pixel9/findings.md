@@ -998,6 +998,17 @@ does reach the Mac and a zero is a real zero.
   and can write memory is the display engine's scanout (the DPP and DECON windows
   are mapped and `tokay_display_map()` runs before the health loop) and Touch's
   windows.
+- **The value is a package pointer, and `parse()`'s writes are in bounds.** The
+  faulting address `0x1c80cc` lies inside the catalog, which is where
+  `struct package` pointers point. `parse()` keeps them in a local array
+  `found[TOTAL]` on the stack and copies them into `procs[i].package`.
+  `valid_package` bounds the id (`allowed_id`, and every named id - AUDIO 22,
+  OPEN_RT 24, CAMERA 25, SENTINEL 26, PROCMGR 27, NET 28, FILES 29, GPU 31 -
+  is below `TOTAL` = 32), so neither write is out of bounds. The stray store
+  that puts a package pointer into the root task's return slot is somewhere
+  else; the way to name it is a hardware watchpoint on the stack slot, which
+  seL4 exposes as `seL4_TCB_SetBreakpoint` and whose fault carries the data
+  address and the storing instruction.
 - **The value the return used is an aligned catalog address, so it is a
   pointer and not garbage.** The faulting program counter's bits 2-7 read 51,
   which puts the address at `0x1c80cc`: four-byte aligned, an instruction
