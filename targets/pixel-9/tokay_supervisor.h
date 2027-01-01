@@ -410,10 +410,11 @@ typedef uint8_t u8;
 typedef uint32_t u32;
 typedef uint64_t u64;
 #define EUSB2_BASE USB_PHY_VA
-// The root task is linked at 0 with its entry at 0x100000 and loaded at
-// 0xa0400000, and the loader hands the kernel stage_pv_off = root_pa - 0x100000.
-// A buffer's physical address is therefore its virtual one plus 0xa03f0000.
-#define USB_DMA_OF(ptr) ((u64)(uintptr_t)(ptr) + 0xa03f0000ul)
+// The root task is linked at 0x100000 and loaded at 0xa0400000, and the loader
+// hands the kernel stage_pv_off = root_pa - 0x100000 = 0xa0300000. A buffer's
+// physical address is therefore its virtual one plus 0xa0300000. (0xa03f0000,
+// which this carried for a while, is 0xf0000 out.)
+#define USB_DMA_OF(ptr) ((u64)(uintptr_t)(ptr) + 0xa0300000ul)
 static struct plog tokay_usb_log;
 static int probe_read32(uint64_t addr, uint32_t *out) {
   *out = *(volatile uint32_t *)(uintptr_t)addr;

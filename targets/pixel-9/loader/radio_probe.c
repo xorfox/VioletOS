@@ -172,6 +172,9 @@ int tokay_radio_probe(void) {
 // A read that faults reports -1, which the caller holds as the base alone.
 // TOKAY_REPORT_CONST reports a constant without touching hardware, which is
 // how the Mac calibrates the reset and bootloader time around the hold.
+#ifndef TOKAY_REPORT_FAULT
+#define TOKAY_REPORT_FAULT 100
+#endif
 int tokay_radio_report(void) {
 #ifdef TOKAY_REPORT_CONST
     out_str("report: constant "); out_dec(TOKAY_REPORT_CONST); out_char('\n');
@@ -182,8 +185,11 @@ int tokay_radio_report(void) {
     out_str(" shift "); out_dec(TOKAY_REPORT_SHIFT);
     out_str(" bits "); out_dec(TOKAY_REPORT_BITS); out_char('\n');
     if (probe_read32(TOKAY_REPORT_ADDR, &word)) {
+        // The report path turns any non-positive value into a bare base hold,
+        // which reads as zero - so a fault has to be a positive value no field
+        // can produce. A hold of base + this is a read that faulted.
         out_str("report: read FAULT, ESR "); out_hex(probe_esr); out_char('\n');
-        return -1;
+        return (int)TOKAY_REPORT_FAULT;
     }
     uint32_t value = TOKAY_REPORT_BITS >= 32 ? word :
                      (word >> TOKAY_REPORT_SHIFT) & ((1u << TOKAY_REPORT_BITS) - 1u);

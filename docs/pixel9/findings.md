@@ -866,6 +866,18 @@ does reach the Mac and a zero is a real zero.
   coprocessor. No `Enabled.bin` exists under `/vendor` or `/data/vendor`, and
   `/vendor/etc/aoc` (root only) holds only audio `.dat` and `.pb` files, so the
   directory the prefix names still has to be found.
+- **The load base was wrong by `0xf0000`, and the probe can now tell a zero from
+  a fault.** `stage_pv_off = root_pa - 0x100000` = `0xa0400000 - 0x100000` =
+  **`0xa0300000`**, not the `0xa03f0000` this carried for several turns. That
+  wrong base was in `USB_DMA_OF` - so every DMA address the Supervisor's endpoint
+  would have used was `0xf0000` out - and in the address the startup checkpoint
+  was read at. The symbol's physical address is `0xa0551770`. The probe's report
+  now returns 100 on a read fault, and a control read of the ramoops signature at
+  `0xfd3ff000` returned **4**, the low nibble of `"DBGC"`, so the channel reads
+  DRAM at a high address correctly. With the corrected address the read does not
+  fault and holds **0**, and the loader's calibration pattern is not there either,
+  so the calibration block is still not reaching the loader or its write goes
+  elsewhere.
 - **The probe's report cannot tell a zero from a read fault, and that is the real
   flaw.** `stage.c` *is* compiled into the loader - `loader.o` carries
   `stage_die`, `stage.0` to `stage.3` and `stage_apps_end` - so "stage.c is not
