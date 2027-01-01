@@ -998,6 +998,14 @@ does reach the Mac and a zero is a real zero.
   and can write memory is the display engine's scanout (the DPP and DECON windows
   are mapped and `tokay_display_map()` runs before the health loop) and Touch's
   windows.
+- **The value the return used is an aligned catalog address, so it is a
+  pointer and not garbage.** The faulting program counter's bits 2-7 read 51,
+  which puts the address at `0x1c80cc`: four-byte aligned, an instruction
+  boundary. With the stack pointer just below the root task's stack top, the
+  root task's stack is shallow and intact, so a pointer into the catalog was
+  used as a call target or written into the return slot. The code that holds
+  catalog pointers is `parse()`, the package-floor calls and the archive
+  accessors (`staged`, `previous`, `local_catalog`, `inbox`, `new_catalog`).
 - **Correction: the faulting thread is the root task after all, and no process
   maps the faulting address.** The stack pointer's page bits 31 include
   `0x4ff000`, which is four kilobytes below the root task's stack top
