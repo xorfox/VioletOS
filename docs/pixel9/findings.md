@@ -866,6 +866,25 @@ does reach the Mac and a zero is a real zero.
   coprocessor. No `Enabled.bin` exists under `/vendor` or `/data/vendor`, and
   `/vendor/etc/aoc` (root only) holds only audio `.dat` and `.pb` files, so the
   directory the prefix names still has to be found.
+- **VioletOS is installed on slot A and runs; Android is untouched on slot B.**
+  Installed 2026-12-31. The phone's `vbmeta_a` was already verification-disabled
+  (algorithm NONE, flags 3), so only `boot_a` was written; `vbmeta_a`,
+  `init_boot_a` and `vendor_boot_a` were left as they were and nothing on slot B
+  was touched. The originals are backed up in `build/tokay/backup/`:
+  `boot_a` `52ecb93c9b8c695e4ec2c527becce8b8ec9245f85bf69cd0b9a7cf41c88d6ea1`,
+  `vbmeta_a` `a8b3e24b3af111036ffdcda4c802e2f274d036705d8fd3d2b82d2719ab59466f`,
+  `init_boot_a` `d084ad3b36ed3604d17f895f196245a105a813e5c640b601075e6790d6b16e68`,
+  `vendor_boot_a` `0e601ee9a2b164583268ab75209e5cd90d411310e5060950ff0a2098912f7889`.
+  The image is `build/sel4/tokay-system/boot.img`, sha256
+  `9abfac19f5a1b48cce014d8179f712275667ed97d1d369d84e17dcef0ac94433`, built with
+  `system.py --timeout-sec 0` (no reset). A 120-second RAM trial of the same
+  system (`c052e87bc6652633cf4b97bb65be7e3ff9ae535eee01f8a542b0ebb9843c5269`)
+  ran for its whole window and reset into Android. After `set_active a` and a
+  reboot the phone left the USB bus and stayed off it for five minutes without
+  falling back to Fastboot, which is what a failed boot would show. VioletOS
+  leaves USB disabled, so it cannot be reached from the host: to return to
+  Android, hold the power button about 30 seconds to reach Fastboot, then
+  `fastboot set_active b` and `fastboot reboot`.
 - **The handset's own configuration, read from `/vendor/etc/bluetooth/hal_config.json`**
   (world-readable, no root needed):
   `transport_type_priority` `[100, 101]`, `uart_device_port` `/dev/ttySAC18`,
