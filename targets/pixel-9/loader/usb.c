@@ -16,6 +16,22 @@
 // dwc3 uses: GUSB2PHYCFG(0) at 0xc200 and GUSB3PIPECTL(0) at 0xc2c0.
 #define USB_GUSB2PHYCFG   USB_REG(0x200u)
 #define USB_GUSB3PIPECTL  USB_REG(0x2c0u)
+// The eUSB2 PHY in front of the controller, at the address the zumapro device
+// tree gives it (phy@11110000) and with the register map and the sequence the
+// gs driver uses (drivers/phy/phy-snps-eusb2.c, Exynos variant). The reference
+// clock's FSEL and dividers are left as the bootloader set them: this only
+// runs the reset and enable sequence around them.
+#define EUSB2_BASE          0x11110000ul
+#define EUSB2_RST           0x00u
+#define EUSB2_COMMON        0x04u
+#define EUSB2_CFG_TX        0x14u
+#define EUSB2_UTMI_TESTSE   0x20u
+#define EUSB2_USB_PHY_RST   0x3u          // GENMASK(1, 0)
+#define EUSB2_UTMI_PORT_RST 0x30u         // GENMASK(5, 4)
+#define EUSB2_RPTR_MODE     (1u << 10)
+#define EUSB2_TX_FSLS_VREF  0x6u          // GENMASK(2, 1)
+#define EUSB2_TEST_IDDQ     (1u << 6)
+#define EUSB2_PHY_ENABLE    (1u << 0)
 #define USB2_SUSPHY       (1u << 6)     // DWC3_GUSB2PHYCFG_SUSPHY
 #define USB2_ENBLSLPM     (1u << 8)     // DWC3_GUSB2PHYCFG_ENBLSLPM
 #define USB3_SUSPHY       (1u << 17)    // DWC3_GUSB3PIPECTL_SUSPHY
@@ -233,6 +249,32 @@ static void usb_handle_setup(void) {
     usb_stall_restart();
 }
 
+// Read-modify-write one field of an eUSB2 PHY register, as the driver's
+// snps_eusb2_hsphy_write_mask does.
+static int eusb2_write_mask(u32 offset, u32 mask, u32 value) {
+    u32 reg = 0;
+    if (probe_read32(EUSB2_BASE + offset, &reg)) return 1;
+    reg = (reg & ~mask) | (value & mask);
+    return probe_write32(EUSB2_BASE + offset, reg);
+}
+
+// The Exynos eUSB2 PHY's init, in the driver's order: hold the PHY and its UTMI
+// port in reset, set repeater mode, clear the FS/LS reference tune, take the
+// PHY out of test, release the PHY reset, enable it, then release the port.
+static int eusb2_init(void) {
+    if (eusb2_write_mask(EUSB2_RST, EUSB2_USB_PHY_RST | EUSB2_UTMI_PORT_RST,
+                         EUSB2_USB_PHY_RST | EUSB2_UTMI_PORT_RST)) return -20;
+    usb_delay_us(50);                    // required after holding the PHY in reset
+    if (eusb2_write_mask(EUSB2_COMMON, EUSB2_RPTR_MODE, EUSB2_RPTR_MODE)) return -21;
+    if (eusb2_write_mask(EUSB2_CFG_TX, EUSB2_TX_FSLS_VREF, 0)) return -22;
+    if (eusb2_write_mask(EUSB2_UTMI_TESTSE, EUSB2_TEST_IDDQ, 0)) return -23;
+    usb_delay_us(10);                    // required after releasing test_iddq
+    if (eusb2_write_mask(EUSB2_RST, EUSB2_USB_PHY_RST, 0)) return -24;
+    if (eusb2_write_mask(EUSB2_COMMON, EUSB2_PHY_ENABLE, EUSB2_PHY_ENABLE)) return -25;
+    if (eusb2_write_mask(EUSB2_RST, EUSB2_UTMI_PORT_RST, 0)) return -26;
+    return 0;
+}
+
 static int tokay_usb_init(u64 base, u64 s2mpu, struct plog *log) {
     usb_base = base;
     usb_log = log;
@@ -249,6 +291,13 @@ static int tokay_usb_init(u64 base, u64 s2mpu, struct plog *log) {
     // tokay's HSI0 block is v9; this is REG_NS_V9_CTRL_PROT_EN_PER_VID_CLR.
     if (s2mpu && probe_write32(s2mpu + 0x54u, 0xffu)) return -17;
     USB_DSB();
+
+    // The PHY the controller's UTMI port runs on, brought up the way the gs
+    // driver does before the core is touched.
+    {
+        int phy_result = eusb2_init();
+        if (phy_result) return phy_result;
+    }
 
     u32 value;
     if (usb_read(USB_DCTL, &value) || usb_write(USB_DCTL, value & ~(1u << 31))) return -1;

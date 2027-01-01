@@ -866,6 +866,30 @@ does reach the Mac and a zero is a real zero.
   coprocessor. No `Enabled.bin` exists under `/vendor` or `/data/vendor`, and
   `/vendor/etc/aoc` (root only) holds only audio `.dat` and `.pb` files, so the
   directory the prefix names still has to be found.
+- **The eUSB2 PHY init was the missing piece, and the loader's USB channel now
+  works.** `loader/usb.c` said it would not guess the glue and PHY register
+  maps; they are not guesses any more. The zumapro device tree puts the PHY at
+  `phy@11110000` with `google,zumapro-eusb2-phy`, and the gs driver
+  `drivers/phy/phy-snps-eusb2.c` has an Exynos variant whose init is: hold the
+  PHY and its UTMI port in reset (`HS_PHY_CTRL_RST` at `0x0`, bits 1-0 and 5-4),
+  wait 50 us, set `RPTR_MODE` (bit 10 of `HS_PHY_CTRL_COMMON` at `0x4`), clear
+  the FS/LS reference tune (`PHY_CFG_TX` at `0x14`, bits 2-1), clear `TEST_IDDQ`
+  (`UTMI_TESTSE` at `0x20`, bit 6), wait 10 us, release the PHY reset, set
+  `PHY_ENABLE` (bit 0 of `HS_PHY_CTRL_COMMON`), then release the UTMI port
+  reset. The reference clock's FSEL and dividers are left as the bootloader set
+  them. With that sequence the loader's gadget enumerates:
+
+  ```
+  t+18s  3 device(s)  1209:0002 class ff  ...   (the phone, for the whole hold)
+  tokay-host list     VioletOS Tokay Probe location=0x02300000 port=2-3
+  tokay-host          Connected: 'VioletOS Tokay Probe' (1209:0002, ...)
+                      === VioletOS probe loader (tokay) ===
+                      cpu: CurrentEL 0x2 ... fdt: /compatible "google,ZUMA PRO TOKAY" ...
+  ```
+
+  So the loader's log can now be read from the Mac over USB instead of only
+  from the panel. The running OS still has no endpoint: the Supervisor's
+  `tokay_usb_start` and `tokay_usb_stop` are empty stubs.
 - **Clearing the PHY suspend bits helps, and the gadget still does not
   enumerate.** `loader/usb.c` never touched `GUSB2PHYCFG` or `GUSB3PIPECTL`;
   it now does what Linux's `dwc3_phy_setup` does between the core soft reset and
