@@ -15,6 +15,60 @@
 static struct plog kernel_log;
 static int log_ready;
 
+#ifdef TOKAY_STARTUP_REPORT
+/* The Supervisor reports how far its startup got by printing
+ * "TOKAY-STARTUP-<hex>;" on the kernel console. The length of the trial is the
+ * channel: resetTimer() halts at TOKAY_STARTUP_BASE + TOKAY_STARTUP_STEP
+ * seconds for the value it saw, so the Mac reads the value from how long the
+ * phone was away. DRAM does not survive a boot image download - a value written
+ * to memory and read back by a later probe comes back zero - so a value has to
+ * travel in the trial's length or not at all. */
+static unsigned startup_value;
+
+static void startup_char(unsigned char c)
+{
+    static const char marker[] = "TOKAY-STARTUP-";
+    static uint32_t at, value;
+    if (at < sizeof marker - 1) {
+        if (c == (unsigned char)marker[at]) {
+            at++;
+        } else {
+            at = c == (unsigned char)marker[0] ? 1 : 0;
+        }
+        return;
+    }
+    if (c >= '0' && c <= '9') {
+        value = value * 16u + (uint32_t)(c - '0');
+        return;
+    }
+    if (c >= 'a' && c <= 'f') {
+        value = value * 16u + (uint32_t)(c - 'a' + 10);
+        return;
+    }
+    if (c == ';' && value) {
+        startup_value = value;
+    }
+    at = 0;
+    value = 0;
+}
+
+/* Declared here as well: arm_generic.h includes the diagnostic header inside a
+ * function body, and #pragma once would otherwise leave this file without a
+ * file-scope declaration for the definition below. */
+unsigned tokay_startup_report_value(void);
+
+unsigned tokay_startup_report_value(void)
+{
+#ifdef TOKAY_STARTUP_FAKE
+    /* A calibration build: the value is known, so the trial's length measures
+     * the overhead around the hold instead of the Supervisor's progress. */
+    return (unsigned)TOKAY_STARTUP_FAKE;
+#else
+    return startup_value;
+#endif
+}
+#endif /* TOKAY_STARTUP_REPORT */
+
 #ifdef TOKAY_FB_CONSOLE
 static volatile uint32_t *fb;
 static uint32_t fb_x, fb_y;
@@ -100,9 +154,27 @@ void uart_drv_putchar(unsigned char c)
 #ifdef TOKAY_HOLD_MARKER
     diagnostic_char(c);
 #endif
+#ifdef TOKAY_STARTUP_REPORT
+    startup_char(c);
+#endif
     if (!log_ready) {
         log_ready = 1;
         (void)plog_continue(&kernel_log, (volatile uint8_t *)UART_PPTR, 0x10000u);
+#ifdef TOKAY_STARTUP_REPORT
+        /* The kernel itself reports 100 as soon as its console works, so a
+         * trial that never reports anything else says the root task never
+         * printed - and a trial that reports nothing at all says the console
+         * never came up. */
+        {
+            static const char boot_marker[] = "TOKAY-STARTUP-00000064;\n";
+            for (const char *p = boot_marker; *p; p++)
+                plog_char(&kernel_log, *p);
+            /* The parser is fed by uart_drv_putchar, and this line is written
+             * straight to the log, so the value is set here. */
+            startup_value = 100;
+            __asm__ volatile("dmb ishst" ::: "memory");
+        }
+#endif
 #ifdef TOKAY_FB_CONSOLE
         fb_init();
 #endif

@@ -97,7 +97,6 @@ static void tokay_diagnostic_reset(void);
 // Which of the three USB windows this port adds have been handed to the
 // Supervisor: 1 the S2MPU, 2 the eUSB2 PHY, 4 the DWC3, 8 the display windows
 // after them.
-static unsigned tokay_wire_progress;
 
 // How far the startup got: the last checkpoint reached, kept in the Supervisor's
 // own RAM so it survives the trial's reset. A probe image reads it back through
@@ -107,7 +106,33 @@ static unsigned tokay_wire_progress;
 volatile unsigned tokay_startup_value;
 
 static void tokay_wire_checkpoint(unsigned v) {
+  static const char hex[] = "0123456789abcdef";
   tokay_startup_value = v;
+  /* The kernel console parses this marker and halts at a length that carries
+   * the value, which is the only channel a trial has: DRAM does not survive a
+   * boot image download, and the bootloader rewrites the ramoops zone. */
+  tokay_log_puts("TOKAY-STARTUP-");
+  for (int shift = 28; shift >= 0; shift -= 4) seL4_DebugPutChar(hex[(v >> shift) & 15]);
+  tokay_log_puts(";\n");
+}
+
+/* Touch's device windows. A device untyped's cursor only moves forward, so
+ * they are carved in tokay_wire_devices() in physical address order - between
+ * the watchdogs and the USB path's windows - and mapped into Touch's VSpace
+ * later, in tokay_map_devices(). Mapping the S2MPU at 0x11070000 first left the
+ * cursor past Touch's 0x11001000 window and the request for it stopped the
+ * boot. */
+enum { TOKAY_TOUCH_WINDOWS = 24 };
+static struct { unsigned pa, va, bits; seL4_CPtr cap; } tokay_touch[TOKAY_TOUCH_WINDOWS];
+static unsigned tokay_touch_count;
+
+static void tokay_touch_carve(unsigned pa, unsigned va, unsigned bits) {
+  if (tokay_touch_count >= TOKAY_TOUCH_WINDOWS) stop();
+  tokay_touch[tokay_touch_count].pa = pa;
+  tokay_touch[tokay_touch_count].va = va;
+  tokay_touch[tokay_touch_count].bits = bits;
+  tokay_touch[tokay_touch_count].cap = device_untyped(pa, bits);
+  tokay_touch_count++;
 }
 
 static void tokay_wire_devices(void) {
@@ -123,15 +148,37 @@ static void tokay_wire_devices(void) {
   device(0, TOKAY_PA_WDT0, 0x0e102000, 12);
   device(0, TOKAY_PA_WDT1, 0x0e103000, 12);
   tokay_wire_checkpoint(10);
-  /* The USB path's three windows, in ascending order like the rest: the S2MPU
-   * in front of the controller's DMA, the eUSB2 PHY, and the DWC3 itself. */
+  /* Every device window in ascending physical address order: Touch's are
+   * carved as untypeds and mapped into its VSpace in tokay_map_devices(), the
+   * USB path's three and the display's two are the Supervisor's and are mapped
+   * here. */
+  tokay_touch_count = 0;
+#ifndef VIOLET_TOKAY_NO_TOUCH
+  tokay_touch_carve(0x10840000u, 0x0900d000u, 12);
+  tokay_touch_carve(0x11001000u, 0x0900b000u, 12);
+  tokay_touch_carve(0x11002000u, 0x0900c000u, 12);
+  tokay_touch_carve(0x11003000u, 0x0900a000u, 12);
+  tokay_touch_carve(0x11021000u, 0x09009000u, 12);
+#endif
+  /* The USB path's three windows: the S2MPU in front of the controller's DMA,
+   * the eUSB2 PHY, and the DWC3 itself. */
   device(0, 0x11070000ul, USB_S2MPU_VA, 12);
   tokay_wire_checkpoint(11);
   device(0, 0x11110000ul, USB_PHY_VA, 12);
   tokay_wire_checkpoint(12);
+#ifndef VIOLET_TOKAY_NO_TOUCH
+  tokay_touch_carve(0x111d0000u, 0x09006000u, 12);
+#endif
   device(0, 0x1121c000ul, USB_CORE_VA, 12);
   tokay_wire_checkpoint(13);
-  tokay_wire_progress |= 8;
+#ifndef VIOLET_TOKAY_NO_TOUCH
+  tokay_touch_carve(0x15060000u, 0x0900f000u, 12);
+  tokay_touch_carve(0x15110000u, 0x0900e000u, 12);
+  for (unsigned off = 0; off < 0x50000u; off += 0x10000u)
+    tokay_touch_carve(0x15700000u + off, 0x08c00000u + off, 16);
+  for (unsigned off = 0x50000u; off < 0x58000u; off += 0x1000u)
+    tokay_touch_carve(0x15700000u + off, 0x08c00000u + off, 12);
+#endif
   device(0, TOKAY_PA_DECON, DECON0_VA, 12);
   device(0, TOKAY_PA_DPP, DPP0_VA, 12);
 #endif
@@ -170,20 +217,7 @@ static void tokay_wire_devices(void) {
 #endif
   tokay_wire_checkpoint(14);
   tokay_watchdog_tick();
-#ifdef VIOLET_TOKAY_WIRE_REPORT
-  // A diagnostic build: report how far wiring got, through the length of the
-  // trial, and reset. A trial that runs its whole window hung inside one of the
-  // device requests; one that reports 15 got past all of them.
-  {
-    unsigned long long hz = vm_counter_frequency();
-    unsigned long long until = vm_counter() + hz * (1ull + tokay_wire_progress);
-    while (vm_counter() < until) { }
-    *(volatile unsigned *)0x0e102008u = 1;
-    *(volatile unsigned *)0x0e103008u = 1;
-    __asm__ volatile("dsb sy" ::: "memory");
-    for (;;) __asm__ volatile("wfe");
-  }
-#endif
+  tokay_wire_checkpoint(15);   // every device window is mapped
 #ifdef VIOLET_TOKAY_RESET_WIRE_DEVICES
   tokay_diagnostic_reset();
 #endif
@@ -218,22 +252,24 @@ static void tokay_map_devices(void) {
     }
 #else
   /* Touch alone owns its reset GPIO, USI2 clocks/configuration, SPI20 and the
-   * ACPM channel used only for its two rails. Keep the event ring separate and
-   * allocate device untypeds in PA order. */
+   * ACPM channel used only for its two rails. Its windows were carved in
+   * tokay_wire_devices(), in physical address order; each untyped becomes a
+   * frame here and is mapped into Touch's VSpace. */
 #ifndef VIOLET_TOKAY_NO_TOUCH
   if (procs[TOUCH].task.pd) {
-    device(TOUCH, 0x10840000u, 0x0900d000u, 12);
-    device(TOUCH, 0x11001000u, 0x0900b000u, 12);
-    device(TOUCH, 0x11002000u, 0x0900c000u, 12);
-    device(TOUCH, 0x11003000u, 0x0900a000u, 12);
-    device(TOUCH, 0x11021000u, 0x09009000u, 12);
-    device(TOUCH, 0x111d0000u, 0x09006000u, 12);
-    device(TOUCH, 0x15060000u, 0x0900f000u, 12);
-    device(TOUCH, 0x15110000u, 0x0900e000u, 12);
-    for (unsigned off = 0; off < 0x50000u; off += 0x10000u)
-      device(TOUCH, 0x15700000u + off, 0x08c00000u + off, 16);
-    for (unsigned off = 0x50000u; off < 0x58000u; off += 0x1000u)
-      device(TOUCH, 0x15700000u + off, 0x08c00000u + off, 12);
+    device_attrs = 0;
+    for (unsigned i = 0; i < tokay_touch_count; i++) {
+      /* AArch64 has no 64 KiB frame: a 64 KiB window is sixteen 4 KiB pages,
+       * which is what map_device_rights() made of it before. */
+      unsigned pages = tokay_touch[i].bits == 16 ? 16u : 1u;
+      for (unsigned k = 0; k < pages; k++) {
+        seL4_CPtr frame = next_slot++;
+        check(seL4_Untyped_Retype(tokay_touch[i].cap, seL4_ARM_SmallPageObject, 0,
+                                  seL4_CapInitThreadCNode, 0, 0, frame, 1));
+        check(seL4_ARM_Page_Map(frame, procs[TOUCH].task.pd, tokay_touch[i].va + k * PAGE,
+                                seL4_AllRights, device_attrs | seL4_ARM_ExecuteNever));
+      }
+    }
     tokay_log_puts("tokay touch: MMIO mapped\n");
   }
 #endif
@@ -466,9 +502,11 @@ static void tokay_usb_start(void) {
     for (;;) __asm__ volatile("wfe");
   }
 #endif
+  tokay_wire_checkpoint(20);   // the USB endpoint's hook is reached
   // usb.c addresses the core as base + 0xc000 + offset, so the base handed to
   // it is the core page's address less that constant. It is never dereferenced.
   int result = tokay_usb_init(USB_CORE_VA - 0xc000u, USB_S2MPU_VA, &tokay_usb_log);
+  tokay_wire_checkpoint(21);   // the controller is brought up (or failed)
   tokay_log_puts("tokay usb: init ");
   tokay_log_hex(result < 0 ? (unsigned)-result : 0u);
   tokay_log_puts(result ? " failed\n" : " ok, 1209:0002\n");
@@ -527,6 +565,35 @@ static void tokay_usb_start(void) {
 }
 static void tokay_usb_stop(void) { tokay_usb_up = 0; }
 void tokay_on_stop(void) {
+  /* The stop path reports through the same marker the startup checkpoints use:
+   * the kernel halts at a length that carries the value. 50 + the failed
+   * check's error code, or 70 when stop() was reached with no check failing;
+   * +12 when the stop came from a device request. */
+  {
+    /* What stopped the Supervisor, in a range that keeps the kernel's halt
+     * before the bootloader's watchdog (a halt at 4 + v seconds resets 38
+     * seconds later, and the watchdog fires at about 98):
+     *   40-47  the failed check is at supervisor.c 2528-2535 (the GPU block)
+     *   48     a check failed inside memory.h (the allocator's retype)
+     *   49     a bare stop() - no check failed
+     *   50     a check failed anywhere else */
+    static const unsigned known[] = {
+        0x10840000u, 0x11001000u, 0x11002000u, 0x11003000u, 0x11021000u,
+        0x111d0000u, 0x15060000u, 0x15110000u, 0x15700000u,
+    };
+    unsigned line = (unsigned)check_failed[0];
+    unsigned v;
+    if (!line) {
+      v = 91u;                                  /* a bare stop() */
+    } else if (line >= 256u && line <= 319u) {
+      v = 40u + ((line - 256u) >> 3);            /* the window the last trial named, in 8-line buckets */
+    } else if (line < 4096u) {
+      v = 48u + (line >> 8);                     /* anywhere else, in 256-line buckets */
+    } else {
+      v = 63u;
+    }
+    tokay_wire_checkpoint(v);
+  }
 #ifdef VIOLET_TOKAY_STOP_REPORT
   // A diagnostic build: report where the Supervisor stopped through the length
   // of the trial, and reset. A trial that runs its whole window never came

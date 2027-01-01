@@ -128,6 +128,10 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
     parent.update(src / "src/arch/arm/kernel/boot.c", (HERE / "boot.c").read_bytes())
     parent.update(src / "src/arch/arm/64/kernel/vspace.c", (HERE / "vspace.c").read_bytes())
     parent.update(src / "src/arch/arm/64/head.S", (HERE / "head.S").read_bytes())
+    # halt() writes the bootloader's reboot mode and resets through the
+    # watchdog, so a trial that hangs comes back to Fastboot with its DRAM
+    # intact instead of booting Android over it.
+    parent.update(src / "src/arch/arm/64/idle.c", (HERE / "idle.c").read_bytes())
     parent.update(src / "src/drivers/serial/tokay-ramoops.c", (HERE / "tokay-ramoops.c").read_bytes())
     parent.update(src / "include/tokay-plog.h", (HERE / "loader/plog.h").read_bytes())
     parent.update(src / "include/tokay-text.h", (HERE / "loader/text.h").read_bytes())
@@ -159,6 +163,21 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
         diagnostic += '#define TOKAY_HOLD_MARKER "TOKAY-WIRE\\n"\n'
     elif os.environ.get("VIOLET_TOKAY_HOLD_BEFORE_RESTORE") == "1":
         diagnostic += '#define TOKAY_HOLD_MARKER "TOKAY-RESTORE\\n"\n#define TOKAY_EMIT_RESTORE_MARKER 1\n'
+    if os.environ.get("VIOLET_TOKAY_STARTUP_REPORT") == "1":
+        # The Supervisor's startup value travels in the trial's length: the
+        # kernel halts at BASE + STEP seconds for the value the console saw.
+        diagnostic += "#define TOKAY_STARTUP_REPORT 1\n"
+        # head.S includes this header, so the prototype is for C only.
+        diagnostic += "#ifndef __ASSEMBLER__\nunsigned tokay_startup_report_value(void);\n#endif\n"
+        # Ticks: the kernel's timer runs at 500 a second, so 2000 is four
+        # seconds and 250 half a second. A half-second step keeps every report
+        # value's halt well inside the bootloader's watchdog, which fires at
+        # about 98 seconds and would otherwise hide a late one.
+        diagnostic += f"#define TOKAY_STARTUP_BASE {os.environ.get('VIOLET_TOKAY_STARTUP_BASE', '2000')}\n"
+        diagnostic += f"#define TOKAY_STARTUP_STEP {os.environ.get('VIOLET_TOKAY_STARTUP_STEP', '250')}\n"
+        fake = os.environ.get("VIOLET_TOKAY_STARTUP_FAKE")
+        if fake:
+            diagnostic += f"#define TOKAY_STARTUP_FAKE {fake}u\n"
     parent.update(src / "include/tokay-diagnostic.h", diagnostic.encode())
     parent.update(
         src / "include/arch/arm/arch/object/ellis_timer.h",

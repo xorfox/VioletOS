@@ -2341,6 +2341,9 @@ static void wire(void) {
   // The install floors of the catalog that starts now: its packages and, for
   // an installed catalog, its floor record. They replace the last catalog's,
   // and become permanent (until power-off) once this one has run healthy.
+#ifdef VIOLET_BOARD_HOOKS
+  board_wire_probe(16);
+#endif
   package_floor_begin();
   for (unsigned id = 1; id < TOTAL; id++)
     if ((id < COUNT || id == USB_DIAG || id == AUDIO || id == OPEN_RT || id == CAMERA || id == SENTINEL || id == PROCMGR || id == NET || id == BT || id == FILES || id == GPU) &&
@@ -2363,6 +2366,9 @@ static void wire(void) {
     }
   }
   // Before Audio, which shares its PCM ring with the Open Runtime.
+#ifdef VIOLET_BOARD_HOOKS
+  board_wire_probe(17);
+#endif
   prepare_process(OPEN_RT);
   // Its apps' memory (open_runtime gives it the pool).
   prepare_process(PROCMGR);
@@ -2386,6 +2392,9 @@ static void wire(void) {
       }
     }
   }
+#ifdef VIOLET_BOARD_HOOKS
+  board_wire_probe(18);
+#endif
   if (procs[NET].package && procs[OPEN_RT].package) {
     // Only the Open Runtime calls the network bridge, and the bridge calls
     // nobody. It runs while the Open Runtime waits for its answer: at its priority.
@@ -2402,6 +2411,9 @@ static void wire(void) {
       }
     }
   }
+#ifdef VIOLET_BOARD_HOOKS
+  board_wire_probe(19);
+#endif
   if (procs[BT].package && procs[OPEN_RT].package) {
     // Only the Open Runtime calls the Bluetooth service, and the service
     // calls only Display (the pairing prompt). It runs while the Open
@@ -2446,6 +2458,9 @@ static void wire(void) {
     if (procs[BT].task.pd) map_shared(frame, &procs[BT].task, BT_SEAL_KEY, seL4_CanRead);
   }
 #endif
+#ifdef VIOLET_BOARD_HOOKS
+  board_wire_probe(26);
+#endif
   if (procs[FILES].package && procs[OPEN_RT].package) {
     // Only the Open Runtime calls the file bridge, and the bridge calls only
     // Runtime (Storage's lane). It runs while the Open Runtime waits for its
@@ -2470,8 +2485,14 @@ static void wire(void) {
       }
     }
   }
+#ifdef VIOLET_BOARD_HOOKS
+  board_wire_probe(27);
+#endif
   if (procs[GPU].package && procs[OPEN_RT].package) {
     prepare_process(GPU);
+#ifdef VIOLET_BOARD_HOOKS
+  board_wire_probe(35);
+#endif
     procs[GPU].ep = create(ram, seL4_EndpointObject);
     grant(&procs[GPU].task, 1, procs[GPU].ep, 0, true);
     check(seL4_TCB_SetPriority(procs[GPU].task.thread, seL4_CapInitThreadTCB, OPEN_EVENT_PRIORITY));
@@ -2502,18 +2523,33 @@ static void wire(void) {
       }
     }
 #endif
+#ifdef VIOLET_BOARD_HOOKS
+  board_wire_probe(36);
+#endif
     if (procs[OPEN_RT].task.pd) {
       grant(&procs[OPEN_RT].task, OPEN_SLOT_GPU, procs[GPU].ep, OPEN_RUNTIME_BADGE, false);
+#ifdef VIOLET_BOARD_HOOKS
+  board_wire_probe(37);
+#endif
       for (unsigned i = 0; i < GPU_OPEN_PAGES; i++) {
         unsigned frame = create(ram, seL4_ARM_SmallPageObject);
         map_shared(frame, &procs[GPU].task, GPU_OPEN_WINDOW + i * PAGE, seL4_AllRights);
+#ifdef VIOLET_BOARD_HOOKS
+  board_wire_probe(38);
+#endif
         map_shared(frame, &procs[OPEN_RT].task, OPEN_GPU_WINDOW + i * PAGE, seL4_AllRights);
       }
     }
+#ifdef VIOLET_BOARD_HOOKS
+  board_wire_probe(39);
+#endif
     if (procs[DISPLAY].task.pd) {
       grant(&procs[DISPLAY].task, DISPLAY_SLOT_GPU, procs[GPU].ep, DISPLAY, false);
     }
   }
+#ifdef VIOLET_BOARD_HOOKS
+  board_wire_probe(28);
+#endif
   if (procs[AUDIO].package) {
     // Only Runtime calls Audio. On the handset Audio reaches the PMIC through Power.
     prepare_process(AUDIO);
@@ -2538,6 +2574,9 @@ static void wire(void) {
     map_shared(state_frame, &procs[AUDIO].task, 0x09320000, seL4_AllRights);
     map_shared(state_frame, &procs[RUNTIME].task, 0x07500000, seL4_CanRead);
   }
+#ifdef VIOLET_BOARD_HOOKS
+  board_wire_probe(29);
+#endif
   if (procs[CAMERA].package) {
     // Only the Open Runtime talks to Camera, through one shared page
     // (services/camera/process.rs): its requests and Camera's state. The
@@ -2550,6 +2589,9 @@ static void wire(void) {
     if (procs[OPEN_RT].task.pd)
       map_shared(state_frame, &procs[OPEN_RT].task, 0x09120000, seL4_AllRights);
   }
+#ifdef VIOLET_BOARD_HOOKS
+  board_wire_probe(30);
+#endif
   if (procs[FINGERPRINT].package) {
     prepare_process(FINGERPRINT);
     unsigned cmd_frame = create(ram, seL4_ARM_SmallPageObject);
@@ -2582,6 +2624,9 @@ static void wire(void) {
   // its own timer and on Touch's signal (the notification bound to its thread,
   // display_note), at the Open Runtime's priority, so a present or a touch is
   // not held behind the services that poll at 100.
+#ifdef VIOLET_BOARD_HOOKS
+  board_wire_probe(31);
+#endif
   if (procs[DISPLAY].task.pd) {
     struct task *d = &procs[DISPLAY].task;
     grant(d, DISPLAY_SLOT_TOUCH, procs[TOUCH].ep, DISPLAY, false);
@@ -2603,6 +2648,9 @@ static void wire(void) {
     check(seL4_TCB_SetPriority(procs[TOUCH].task.thread, seL4_CapInitThreadTCB, OPEN_EVENT_PRIORITY));
 #endif
   }
+#ifdef VIOLET_BOARD_HOOKS
+  board_wire_probe(32);
+#endif
   for (unsigned id = 1; id < COUNT; id++)
     if ((id == LAUNCHER || id == WATCH || id >= WIFI) && procs[id].package)
       grant(&procs[id].task, 1, procs[RUNTIME].ep, id, false);
@@ -2610,6 +2658,9 @@ static void wire(void) {
   grant(&procs[RUNTIME].task, 7, life, RUNTIME, false);
 #ifdef VIOLET_QEMU
 #ifdef VIOLET_BOARD_HOOKS
+#ifdef VIOLET_BOARD_HOOKS
+  board_wire_probe(33);
+#endif
   board_map_devices();
 #ifdef VIOLET_FOGONA
   fg_mdss_frame_irq();
@@ -2697,6 +2748,9 @@ static void wire(void) {
       usb_trial_bytes = 0;
     }
   }
+#ifdef VIOLET_BOARD_HOOKS
+  board_wire_probe(34);
+#endif
   prepare_process(USB_DIAG);
   grant(&procs[USB_DIAG].task,7,life,USB_TRANSFER_BADGE,false);
   grant(&procs[USB_DIAG].task,6,procs[POWER].ep,USB_DIAG,false);
@@ -3737,11 +3791,15 @@ void root_main(seL4_BootInfo *bi) {
 #endif
   for (;;) {
     wire();
+#ifdef VIOLET_BOARD_HOOKS
+    board_wire_probe(22);       // wire() returned
+#endif
 #if defined(VIOLET_MOTO) && VM_AARCH64
     watch_map();
 #endif
 #ifdef VIOLET_BOARD_HOOKS
     board_usb_start();
+    board_wire_probe(23);       // the USB endpoint has run
 #endif
 #ifdef VIOLET_FOGONA
 #ifdef FOGONA_WLAN_LOADER
@@ -3775,6 +3833,9 @@ void root_main(seL4_BootInfo *bi) {
         start(w);
       }
     start(LAUNCHER);
+#ifdef VIOLET_BOARD_HOOKS
+    board_wire_probe(24);       // every service and the launcher are started
+#endif
 #ifdef VIOLET_TOKAY_RESET_SERVICES_STARTED
     tokay_diagnostic_reset();
 #endif
@@ -3800,6 +3861,9 @@ void root_main(seL4_BootInfo *bi) {
       // Blocks until a message or the next health check when the timekeeper runs.
       watch_self(WATCH_WAIT, 0, 0);
       seL4_MessageInfo_t msg = timekeeper_receive(life, &badge);
+#ifdef VIOLET_BOARD_HOOKS
+      board_wire_probe(25);     // the health loop is running
+#endif
       open_faulted = badge == 16 + OPEN_RT; // a fault message, not the stall check below
 #if defined(VIOLET_TOKAY_RESET_OPEN_READY) || defined(VIOLET_TOKAY_RESET_HOME_SHOWN)
       tokay_diagnostic_log_check();

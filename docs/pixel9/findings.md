@@ -866,6 +866,40 @@ does reach the Mac and a zero is a real zero.
   coprocessor. No `Enabled.bin` exists under `/vendor` or `/data/vendor`, and
   `/vendor/etc/aoc` (root only) holds only audio `.dat` and `.pb` files, so the
   directory the prefix names still has to be found.
+- **The Supervisor runs, and the trial's length is a calibrated channel again.**
+  Four things were wrong with the earlier readings, and all four are now
+  measured: (1) the checkpoint that reset unconditionally made the rest dead
+  code and the linker stripped the Supervisor to a 4,096-byte stub; (2) DRAM
+  does not survive a boot image download, so a value written to memory and read
+  back by a later probe is always zero; (3) the kernel's own timeout reset is a
+  cold PSCI reset that loses the reboot mode; (4) the loader's reboot-mode write
+  does not survive a reset a minute later. The channel now is the length of the
+  trial: the Supervisor prints `TOKAY-STARTUP-<hex>;` on the kernel console, the
+  kernel's timer tick halts at `BASE + STEP * value` ticks, and `halt()` writes
+  the reboot mode through EL3 and resets with the cluster-0 watchdog. Measured:
+  the tick rate is about 500 a second, the overhead around the hold is 54.5 s,
+  the watchdog reset takes a further 38 s, and the bootloader's own watchdog
+  fires at about 98 s into the hold - so a report value must halt before that.
+  A calibration build with a known value (fake 1, halt at 9 s) measured
+  101.80 s off the bus, against 101.5 predicted.
+- **The Supervisor reaches the end of its device wiring and then stops; the
+  stops are now readable.** With the channel working, the Supervisor reports
+  checkpoint 15 (every device window mapped) and the stop path reports the
+  failing check's line bucket, a bare `stop()`, or the device window it was
+  requesting. Two real defects came out of it:
+  - **The allocator ran out of its shared RAM untyped.** `create(ram, ...)`
+    failed with `seL4_RangeError` in `allocate()`, which called `stop()` and
+    ended the boot in the GPU window. The tokay allocator may only use an
+    untyped of at most 27 bits, and it was spent. `allocate()` now falls back to
+    another RAM untyped - for the shared untyped only: a fallback for the device
+    untypeds `skip_to()` fills corrupted their cursors and made the next request
+    inside the gap stop the boot.
+  - **The device windows were mapped out of physical address order.** A device
+    untyped's cursor only moves forward, and the USB path's S2MPU at 0x11070000
+    was mapped before Touch's 0x11001000 window, so the request for it found the
+    cursor past it and stopped the boot. Touch's windows are now carved in
+    physical address order in `tokay_wire_devices()` and mapped into Touch's
+    VSpace in `tokay_map_devices()`.
 - **The reboot-mode write works; the reset path is what loses it.** Writing `0xfc`
   to `0x15460810` through `el3_write_reg` and reading the register back in the
   same boot gave **12** (`0xc`), so the EL3 write lands and the register holds

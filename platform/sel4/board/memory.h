@@ -66,6 +66,28 @@ static void check(int error) { if(error) stop(); }
 #endif
 static seL4_CPtr allocate(seL4_CPtr source,unsigned type,unsigned bits) {
     if(next_slot>=boot->empty.end) stop();
+    if(!seL4_Untyped_Retype(source,type,bits,seL4_CapInitThreadCNode,0,0,next_slot,1))
+        return next_slot++;
+#ifdef VIOLET_TOKAY
+    /* The shared RAM untyped cannot hold this object any more: take the next
+     * RAM untyped that can, so the boot keeps going instead of stopping.
+     * Measured on the handset: the GPU window's first page stopped the
+     * Supervisor with seL4_RangeError, because the largest untyped the tokay
+     * allocator may use (27 bits) had run out. Retyping from a spent untyped
+     * fails, so this only moves to untypeds that still have room.
+     *
+     * Only for the shared untyped. skip_to() allocates its fillers from a
+     * *device* untyped and advances that untyped's cursor by the gap; a
+     * fallback there took the filler from RAM and still advanced the device
+     * cursor, so the next request inside that gap found the cursor past it and
+     * stopped - which is what the touch window at 0x11002000 did. */
+    if(source==ram) for(unsigned i=0;i<boot->untyped.end-boot->untyped.start;i++) {
+        seL4_CPtr u=boot->untyped.start+i;
+        if(boot->untypedList[i].isDevice || u==source) continue;
+        if(!seL4_Untyped_Retype(u,type,bits,seL4_CapInitThreadCNode,0,0,next_slot,1))
+            return next_slot++;
+    }
+#endif
     check(seL4_Untyped_Retype(source,type,bits,seL4_CapInitThreadCNode,0,0,next_slot,1));
     return next_slot++;
 }

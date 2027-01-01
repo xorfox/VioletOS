@@ -57,6 +57,17 @@ static inline void resetTimer(void)
         tokay_el1_ticks++;
         if (tokay_el1_ticks >= (unsigned long)TOKAY_EL1_TIMEOUT_TICKS)
             halt();
+#ifdef TOKAY_STARTUP_REPORT
+        /* The Supervisor's startup value, as a length: halt at BASE + STEP
+         * seconds for the value the console saw. No value means the root task
+         * never reported, and the trial runs its whole window. */
+        {
+            unsigned seen = tokay_startup_report_value();
+            if (seen && tokay_el1_ticks >=
+                (unsigned long)(TOKAY_STARTUP_BASE + seen * TOKAY_STARTUP_STEP))
+                halt();
+        }
+#endif
     }
 #endif
 #ifdef TOKAY_QEMU
