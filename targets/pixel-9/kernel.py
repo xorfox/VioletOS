@@ -156,6 +156,21 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
     if needle not in fault:
         raise SystemExit("kernel.py: the faulthandler.c hook did not match")
     parent.update(src / "src/kernel/faulthandler.c", fault.replace(needle, replacement, 1).encode())
+    # The ESR of a user exception, which names the exception class.
+    syscall = (src / "src/api/syscall.c").read_text()
+    needle = (
+        "exception_t handleUserLevelFault(word_t w_a, word_t w_b)\n"
+        "{\n"
+    )
+    replacement = (
+        "exception_t handleUserLevelFault(word_t w_a, word_t w_b)\n"
+        "{\n"
+        "    extern volatile unsigned long tokay_fault_esr;\n"
+        "    tokay_fault_esr = (unsigned long)w_a;\n"
+    )
+    if needle not in syscall:
+        raise SystemExit("kernel.py: the syscall.c hook did not match")
+    parent.update(src / "src/api/syscall.c", syscall.replace(needle, replacement, 1).encode())
     parent.update(src / "src/drivers/serial/tokay-ramoops.c", (HERE / "tokay-ramoops.c").read_bytes())
     parent.update(src / "include/tokay-plog.h", (HERE / "loader/plog.h").read_bytes())
     parent.update(src / "include/tokay-text.h", (HERE / "loader/text.h").read_bytes())
@@ -187,6 +202,9 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
         diagnostic += '#define TOKAY_HOLD_MARKER "TOKAY-WIRE\\n"\n'
     elif os.environ.get("VIOLET_TOKAY_HOLD_BEFORE_RESTORE") == "1":
         diagnostic += '#define TOKAY_HOLD_MARKER "TOKAY-RESTORE\\n"\n#define TOKAY_EMIT_RESTORE_MARKER 1\n'
+    if os.environ.get("VIOLET_TOKAY_FAULT_ESR") == "1":
+        # An unrequested halt reports the user exception's class (the ESR's EC).
+        diagnostic += "#define TOKAY_FAULT_ESR 1\n"
     if os.environ.get("VIOLET_TOKAY_FAULT_PCLOW") == "1":
         # An unrequested halt reports the faulting program counter's bits 2-7.
         diagnostic += "#define TOKAY_FAULT_PCLOW 1\n"
@@ -245,7 +263,12 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
         "KernelIRQReporting": "ON",
         "KernelColourPrinting": "OFF",
         "KernelArmExportVCNTUser": "ON",
-        "KernelArmExportPTMRUser": "OFF",
+        # The Supervisor's timekeeper programs the EL0 physical timer
+        # (vm_ptimer_program: msr cntp_tval_el0 / cntp_ctl_el0). With this off,
+        # that write traps at EL0 as a system-instruction exception (EC 0x18),
+        # which seL4 delivers as a user exception and - with no fault handler -
+        # a double fault that halts the kernel.
+        "KernelArmExportPTMRUser": "ON",
         "KernelAllowSMCCalls": "ON",
         "KernelMaxNumNodes": str(cores),
         "KernelRootCNodeSizeBits": "16",

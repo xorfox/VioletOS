@@ -48,6 +48,7 @@ void NORETURN NO_INLINE VISIBLE halt(void)
         extern unsigned tokay_startup_report_value(void);
         extern volatile unsigned long tokay_fault_lr;
         extern volatile unsigned long tokay_fault_sp;
+        extern volatile unsigned long tokay_fault_esr;
         /* The caller's address, so the length can say which call site halted:
          * 100 + its low byte, which decodes with --step 0.1. */
         unsigned long caller = (unsigned long)__builtin_return_address(0);
@@ -66,6 +67,11 @@ void NORETURN NO_INLINE VISIBLE halt(void)
              * the low-bits build this gives the whole page number, and the two
              * builds share root.bin, so their readings combine. */
             tenths = 20u + 100u + ((pc >> 17) & 31u);
+#elif defined(TOKAY_FAULT_ESR)
+            /* The exception class, the ESR's EC field (bits 26-31): 0 is an
+             * undefined instruction, 0x20 and 0x21 are breakpoints, 0x24 and
+             * 0x25 watchpoints, 0x01 a trapped WFI or WFE. */
+            tenths = 20u + 100u + ((tokay_fault_esr >> 26) & 63u);
 #elif defined(TOKAY_FAULT_PCLOW)
             /* The faulting program counter's bits 2-7: whether the value is
              * four-byte aligned, as a call target is, or not, as an overwritten

@@ -73,7 +73,13 @@
     #define CR_L1_DCACHE_CLEAR BIT(CONTROL_C)
 #endif
 
-#define CR_BITS_SET    (CR_ALIGN_SET | \
+/* SCTLR_EL1.UCI (bit 26) lets EL0 use the cache-maintenance instructions. The
+ * Supervisor's cache_sync() - and Storage's transfers - clean lines with
+ * `dc civac`; without this bit that traps at EL0 as a system-instruction
+ * exception (EC 0x18), which seL4 delivers as a user exception and, with no
+ * fault handler, a double fault that halts the kernel. */
+#define CR_UCI_SET     (1 << 26)
+#define CR_BITS_SET    (CR_UCI_SET | CR_ALIGN_SET | \
                         CR_L1_ICACHE_SET | \
                         CR_L1_DCACHE_SET | \
                         CR_USER_CACHE_OPS_SET | \

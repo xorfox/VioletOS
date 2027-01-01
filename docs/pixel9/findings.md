@@ -998,6 +998,16 @@ does reach the Mac and a zero is a real zero.
   and can write memory is the display engine's scanout (the DPP and DECON windows
   are mapped and `tokay_display_map()` runs before the health loop) and Touch's
   windows.
+- **The exception is a trapped system instruction, and the EL0 physical
+  timer was one of them.** The kernel's fault hook now reports the user
+  exception's ESR, whose EC field names the class: it read 21, which with the
+  channel's jitter is 0x12 to 0x18 - an SMC or HVC, or 0x18, a trapped MSR,
+  MRS or system instruction. `tk_program()` in the timekeeper programs the EL0
+  physical timer (`msr cntp_tval_el0`), and the kernel was built with
+  `KernelArmExportPTMRUser` off, so that write trapped. It is on now, and the
+  fault moved later, from after checkpoint 21 to after checkpoint 23 (the USB
+  hook returned). `SCTLR_EL1.UCI` is set as well, so the Supervisor's
+  `dc civac` cannot trap either.
 - **The bytes at the faulting address are valid instructions, and clearing
   the debug registers moved the fault into the USB hook.** The catalog bytes
   at `0x1c80cc` decode as ordinary AArch64 code - `mov`, `stp`, `bl`, `tbz`,
