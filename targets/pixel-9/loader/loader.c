@@ -481,7 +481,22 @@ static void checkpoint(const char *reached) {
 #include "usb.c"
 #endif
 
+#ifdef TOKAY_STARTUP_CAL
+// A calibration build: write a known value at a chosen physical address as the
+// very first thing the loader does, so a probe build that also reports that
+// address proves in one boot both that this block runs and that the address is
+// writable and readable. No startup checkpoint uses 15.
+static void tokay_startup_cal(void) {
+    volatile uint32_t *slot = (volatile uint32_t *)(uintptr_t)TOKAY_STARTUP_CAL_PA;
+    *slot = 15u;
+    out_str("loader: startup calibration written\n");
+}
+#endif
+
 void loader_main(u64 image, u64 image_end) {
+#ifdef TOKAY_STARTUP_CAL
+    tokay_startup_cal();
+#endif
 #if defined(TOKAY_DISPLAY_PROBE) || defined(TOKAY_TOUCH_PROBE)
 #ifdef TOKAY_TOUCH_PROBE
     // This branch returns before the ordinary probe's console setup. Attach

@@ -866,6 +866,14 @@ does reach the Mac and a zero is a real zero.
   coprocessor. No `Enabled.bin` exists under `/vendor` or `/data/vendor`, and
   `/vendor/etc/aoc` (root only) holds only audio `.dat` and `.pb` files, so the
   directory the prefix names still has to be found.
+- **The startup address is confirmed, and the earlier zeros were Android
+  clobbering DRAM.** The calibration write now lives in `loader.c`, so every
+  build carries it, and a probe that both writes 15 at `0xa0551770` and reports
+  that address read **15** back in one boot: the block runs, the address is
+  writable and readable, and the channel carries the value. The zeros read after
+  a system trial were not the root task failing to start - they were the trial
+  returning to Android, which uses all of DRAM. The Supervisor's startup value
+  can only be read after a trial that returns to Fastboot.
 - **The load base was wrong by `0xf0000`, and the probe can now tell a zero from
   a fault.** `stage_pv_off = root_pa - 0x100000` = `0xa0400000 - 0x100000` =
   **`0xa0300000`**, not the `0xa03f0000` this carried for several turns. That

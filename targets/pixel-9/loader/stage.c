@@ -250,17 +250,7 @@ static void stage_el1_main(u64 unused) {
         stage_die("upper kernel translation has the wrong physical base");
     out_str("stage: MMU on, entering seL4\n");
     display_stage(0x40c080);
-#ifdef TOKAY_STARTUP_CAL
-    // A calibration build: write a known value where the Supervisor's startup
-    // checkpoint lives, before the hand-off. A probe that reads it back then
-    // proves both the channel and the address, so a 0 read afterwards is a
-    // statement about the root task and not about the probe.
-    {
-        volatile uint32_t *slot = (volatile uint32_t *)(uintptr_t)TOKAY_STARTUP_CAL_PA;
-        *slot = 15u;                    // no checkpoint uses 15
-        out_str("stage: startup calibration written\n");
-    }
-#endif
+
 #ifdef TOKAY_FASTBOOT_RESET
     // The reboot mode the bootloader reads, written before the hand-off so the
     // running system's own reset lands in Fastboot rather than Android: the
