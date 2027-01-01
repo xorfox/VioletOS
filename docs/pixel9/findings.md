@@ -866,6 +866,18 @@ does reach the Mac and a zero is a real zero.
   coprocessor. No `Enabled.bin` exists under `/vendor` or `/data/vendor`, and
   `/vendor/etc/aoc` (root only) holds only audio `.dat` and `.pb` files, so the
   directory the prefix names still has to be found.
+- **Two of my own claims were wrong, and both are now fixed; the gadget still
+  does not enumerate.** The load base is the loader's `stage_pv_off`, which is
+  `root_pa - 0x100000` = `0xa03f0000`, not `0xa0400000`; and `dc civac` **is**
+  allowed at EL0 on this system - the Supervisor's own `clean_to_memory` and
+  Storage's transfers both use it - so the endpoint-0 buffers do not need a
+  non-cacheable mapping and the Supervisor now cleans and invalidates them by
+  virtual address like the loader does. With both fixed, and the bring-up
+  succeeding (the trial runs its whole window), `tokay-host list` is still empty
+  for the hold. So what differs between the loader, which enumerates, and the
+  Supervisor, which does not, is not yet identified; the loader runs immediately
+  after the bootloader had the gadget configured, and the Supervisor runs after
+  seL4 has started.
 - **The Supervisor's bring-up succeeds and the gadget still does not enumerate;
   the cache is what is left.** A failed bring-up now resets after twenty seconds
   plus the step that stopped it, so the length of a trial says which it was. The

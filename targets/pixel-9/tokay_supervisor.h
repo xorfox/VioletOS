@@ -370,8 +370,9 @@ typedef uint32_t u32;
 typedef uint64_t u64;
 #define EUSB2_BASE USB_PHY_VA
 // The root task is linked at 0 with its entry at 0x100000 and loaded at
-// 0xa0400000, so a buffer's physical address is its virtual one plus that.
-#define USB_DMA_OF(ptr) ((u64)(uintptr_t)(ptr) + 0xa0400000ul)
+// 0xa0400000, and the loader hands the kernel stage_pv_off = root_pa - 0x100000.
+// A buffer's physical address is therefore its virtual one plus 0xa03f0000.
+#define USB_DMA_OF(ptr) ((u64)(uintptr_t)(ptr) + 0xa03f0000ul)
 static struct plog tokay_usb_log;
 static int probe_read32(uint64_t addr, uint32_t *out) {
   *out = *(volatile uint32_t *)(uintptr_t)addr;
@@ -382,11 +383,12 @@ static int probe_write32(uint64_t addr, uint32_t value) {
   return 0;
 }
 // The loader drops the cache line before reading what the controller wrote and
-// cleans it after writing. The root task runs at EL0, where the cache
-// instructions trap, so the Supervisor can only order the memory: the buffers
-// must therefore be mapped non-cacheable, which is the remaining requirement.
+// cleans it after writing. `dc civac` is allowed at EL0 on this system - the
+// Supervisor's own clean_to_memory and Storage's transfers both use it - so the
+// Supervisor does the same, by virtual address.
 static void cache_sync(uint64_t addr, uint64_t bytes) {
-  (void)addr; (void)bytes;
+  uint64_t end = addr + bytes;
+  for (addr &= ~63ul; addr < end; addr += 64) __asm__ volatile("dc civac, %0" :: "r"(addr) : "memory");
   __asm__ volatile("dsb sy" ::: "memory");
 }
 static uint64_t read_counter(void) {
