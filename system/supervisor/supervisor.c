@@ -3888,6 +3888,9 @@ void root_main(seL4_BootInfo *bi) {
     bool settled = false;
     bool open_stopped = false; // Home and every app are gone: not a slot to keep
     ota_mark_restart();
+#ifdef VIOLET_BOARD_HOOKS
+    board_wire_probe(92);       // the OTA mark is restarted
+#endif
     health[1021] = healthy_since;
     unsigned limit = freq * (report[5] == 1 ? 2 : 20);
     check(seL4_TCB_SetPriority(seL4_CapInitThreadTCB, seL4_CapInitThreadTCB,

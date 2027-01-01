@@ -978,6 +978,16 @@ does reach the Mac and a zero is a real zero.
   0)`. The image's C code has no indirect call at all, so a jump into the
   catalog is a jump table indexed out of range - `ota_mark_restart` is Rust
   (`verify::root`) and a `match` on catalog data is the shape that fits.
+- **Nothing between checkpoint 24 and the OTA mark can jump into the catalog,
+  so the fault follows the marker's own syscall.** The only code in that stretch
+  is `ticks()` (`isb; mrs cntvct_el0`) and `ota_mark_restart()` - Rust
+  `Mark::restart`, four field assignments, no call and no jump. The faulting
+  thread's link register is on page 4, which holds `seL4_DebugPutChar`, the
+  syscall stub the checkpoint marker itself calls: so the return from that
+  syscall lands in the catalog while the stack pointer is where it should be.
+  The writer is therefore something outside the root task's own code, and by
+  then the USB endpoint is live with its event ring and endpoint buffers sitting
+  directly below the root task's stack.
 - **The reboot-mode write works; the reset path is what loses it.** Writing `0xfc`
   to `0x15460810` through `el3_write_reg` and reading the register back in the
   same boot gave **12** (`0xc`), so the EL3 write lands and the register holds
