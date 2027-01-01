@@ -12,6 +12,14 @@
 
 #define USB_REG(off) ((off) + 0xc000u)
 #define USB_GCTL          USB_REG(0x110u)
+// The PHY interface registers the generic core owns, at the offsets Linux's
+// dwc3 uses: GUSB2PHYCFG(0) at 0xc200 and GUSB3PIPECTL(0) at 0xc2c0.
+#define USB_GUSB2PHYCFG   USB_REG(0x200u)
+#define USB_GUSB3PIPECTL  USB_REG(0x2c0u)
+#define USB2_SUSPHY       (1u << 6)     // DWC3_GUSB2PHYCFG_SUSPHY
+#define USB2_ENBLSLPM     (1u << 8)     // DWC3_GUSB2PHYCFG_ENBLSLPM
+#define USB3_SUSPHY       (1u << 17)    // DWC3_GUSB3PIPECTL_SUSPHY
+#define USB3_UX_EXIT_PX   (1u << 27)    // DWC3_GUSB3PIPECTL_UX_EXIT_PX
 #define USB_GEVNTADRLO    USB_REG(0x400u)
 #define USB_GEVNTADRHI    USB_REG(0x404u)
 #define USB_GEVNTSIZ      USB_REG(0x408u)
@@ -259,6 +267,17 @@ static int tokay_usb_init(u64 base, u64 s2mpu, struct plog *log) {
         if (!(value & (1u << 30))) break;
     }
     if (i == 10000u) return -6;
+
+    // What Linux's dwc3_phy_setup does between the core soft reset and core
+    // init, and what the fogona worker does: both suspend bits are cleared
+    // before the PHY is used, and the pipe's exit-from-Px bit too. Without
+    // this the core comes up in device mode with an endpoint enabled and the
+    // link still never negotiates a speed.
+    if (usb_read(USB_GUSB2PHYCFG, &value) ||
+        usb_write(USB_GUSB2PHYCFG, value & ~(USB2_SUSPHY | USB2_ENBLSLPM))) return -18;
+    if (usb_read(USB_GUSB3PIPECTL, &value) ||
+        usb_write(USB_GUSB3PIPECTL, value & ~(USB3_SUSPHY | USB3_UX_EXIT_PX))) return -19;
+
     if (usb_read(USB_GCTL, &value) ||
         usb_write(USB_GCTL, (value & ~(3u << 12)) | (2u << 12) | 1u)) return -7;
 

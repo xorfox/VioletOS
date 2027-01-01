@@ -866,6 +866,18 @@ does reach the Mac and a zero is a real zero.
   coprocessor. No `Enabled.bin` exists under `/vendor` or `/data/vendor`, and
   `/vendor/etc/aoc` (root only) holds only audio `.dat` and `.pb` files, so the
   directory the prefix names still has to be found.
+- **Clearing the PHY suspend bits helps, and the gadget still does not
+  enumerate.** `loader/usb.c` never touched `GUSB2PHYCFG` or `GUSB3PIPECTL`;
+  it now does what Linux's `dwc3_phy_setup` does between the core soft reset and
+  core init - clear `GUSB2PHYCFG` SUSPHY (bit 6) and ENBLSLPM (bit 8), and
+  `GUSB3PIPECTL` SUSPHY (bit 17) and UX_EXIT_PX (bit 27) - with the offsets
+  Linux uses (`0xc200` and `0xc2c0`). The bring-up's own report went from **41**
+  (device mode, an endpoint enabled, halted, no speed, a controller error) to
+  **46** (out of halt and the speed field set, but not device mode and still a
+  controller error). The phone is nonetheless absent from the USB bus for the
+  whole hold: the two other devices on it never change. So what is left is the
+  Samsung glue and the eUSB2 PHY, whose register maps `usb.c` says it will not
+  guess.
 - **The USB controller's core is alive and configurable, but the link never
   comes up.** Measured 2026-12-31 with three reports added to the loader
   (`--usb-report`, `--usb-report-mode`, `--usb-report-value`), each carried back
