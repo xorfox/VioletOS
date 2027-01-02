@@ -276,6 +276,13 @@ does reach the Mac and a zero is a real zero.
   enumerate cores, and `--wifi-erom` dumps EROM1, EROM2 and the OOBR through the
   4 KiB BAR0 window.
 - **The endpoint's memory windows are sized, programmed and reached.** The
+  **The rule this leaves: a backplane read may only go to an address the
+  chip's own tables say is mapped.** The EROM gives every core's base and
+  size; the BAR windows give the rest. A scan over address space that merely
+  *might* be mapped costs a completion timeout per read and, when the read
+  never completes at all, hangs the loader with the watchdogs disarmed - the
+  handset then needs a power hold to come back. `--wifi-bp-full` did that and
+  has been removed.
   probe sizes each BAR the way PCI does (write all ones, read the mask back):
   BAR0 is 2^16 (64 KiB), BAR2 is 2^22 (4 MiB) and BAR4 is 2^20 (1 MiB); BAR1
   and BAR3 read zero, so the three are 64-bit BARs and those are their high

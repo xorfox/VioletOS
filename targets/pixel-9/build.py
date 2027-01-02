@@ -110,7 +110,7 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           wifi_bringup=False, wifi_stage=1, wifi_field=None,
           wifi_clocks=False, wifi_force_clocks=False, wifi_rc=False, wifi_stop_after=0,
           wifi_link_once=False, wifi_link_delay_us=50000, wifi_perst_delay_us=15000,
-          wifi_regon_delay_us=10000, wifi_endpoint_byte=None, wifi_bar=None, wifi_mem=False, wifi_atu_scan=False, wifi_bar_check=False, wifi_bp_reg=None, wifi_bp_word=None, wifi_bp_byte=0, wifi_bp_scan=False, wifi_win_scan=False, wifi_bp_map=False, wifi_bp_full=False, wifi_erom=False, bt_patch_first=False, bt_patch_probe=None, bt_pins=False,
+          wifi_regon_delay_us=10000, wifi_endpoint_byte=None, wifi_bar=None, wifi_mem=False, wifi_atu_scan=False, wifi_bar_check=False, wifi_bp_reg=None, wifi_bp_word=None, wifi_bp_byte=0, wifi_bp_scan=False, wifi_win_scan=False, wifi_bp_map=False, wifi_erom=False, bt_patch_first=False, bt_patch_probe=None, bt_pins=False,
           radio_unmasked=False, bt_after_wifi=False, aoc_scan=False, aoc_efw=False, aoc_efw_stage=4, aoc_efw_scan=262144,
           aoc_efw_no_translate=False, aoc_efw_s2mpu=False, aoc_nanoapp=None,
           aoc_efw_union=6, aoc_efw_cal=None, aoc_efw_ctrl=None, aoc_efw_chunk=0,
@@ -466,8 +466,6 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
             flags.append("-DTOKAY_WIFI_WIN_SCAN")
         if wifi_bp_map:
             flags.append("-DTOKAY_WIFI_BP_MAP")
-        if wifi_bp_full:
-            flags.append("-DTOKAY_WIFI_BP_FULL")
         if wifi_erom:
             flags.append("-DTOKAY_WIFI_EROM")
         if wifi_force_clocks:
@@ -788,9 +786,6 @@ def main():
     p.add_argument("--wifi-erom", action="store_true",
                    help="with --wifi-mem, dump the chip's core table: EROM1 (two words per core), EROM2 (the "
                         "interface and address descriptors) and the OOBR, from chipcommon's EromPtrOffset")
-    p.add_argument("--wifi-bp-full", action="store_true",
-                   help="with --wifi-mem, scan the whole 4 MiB backplane window at 0x18000000 one 4 KiB page at a "
-                        "time, logging every page that is not all ones")
     p.add_argument("--wifi-bp-map", action="store_true",
                    help="with --wifi-mem, read the FLOPS reset vector at backplane address 0 and map six 64 KiB "
                         "ranges of the backplane through the BAR1 window (configuration offset 0x84)")
@@ -891,7 +886,7 @@ def main():
           args.bt_attempts, args.bt_attempt_gap_us, args.bt_deep_off, args.bt_strap_sweep, args.bt_aoc_off,
           args.wifi_bringup, args.wifi_stage, wifi_field, args.wifi_clocks, args.wifi_force_clocks,
           args.wifi_rc, args.wifi_stop_after, args.wifi_link_once, args.wifi_link_delay_us,
-          args.wifi_perst_delay_us, args.wifi_regon_delay_us, args.wifi_endpoint_byte, args.wifi_bar, args.wifi_mem, args.wifi_atu_scan, args.wifi_bar_check, args.wifi_bp_reg, args.wifi_bp_word, args.wifi_bp_byte, args.wifi_bp_scan, args.wifi_win_scan, args.wifi_bp_map, args.wifi_bp_full, args.wifi_erom,
+          args.wifi_perst_delay_us, args.wifi_regon_delay_us, args.wifi_endpoint_byte, args.wifi_bar, args.wifi_mem, args.wifi_atu_scan, args.wifi_bar_check, args.wifi_bp_reg, args.wifi_bp_word, args.wifi_bp_byte, args.wifi_bp_scan, args.wifi_win_scan, args.wifi_bp_map, args.wifi_erom,
           args.bt_patch_first, args.bt_patch_probe, args.bt_pins, args.radio_unmasked,
           args.bt_after_wifi, args.aoc_scan, args.aoc_efw, args.aoc_efw_stage,
           args.aoc_efw_scan, args.aoc_efw_no_translate, args.aoc_efw_s2mpu,
