@@ -1502,8 +1502,72 @@ int tokay_wifi_bringup(void) {
                         out_str(" = "); out_hex(value); out_char('\n');
                     }
                     (void)probe_write32(WIFI_CFG_BASE + 0x84u, 0u);
+                    ram.window = 0u;   // the helper now has to move the window itself
                 }
                 out_str("wifi: the chip answered with its shared structure\n");
+                // Say the host is ready: the negotiated IPC version and the
+                // host-ready capability go into the shared structure, and
+                // 0x12345678 goes into the chip's doorbell at BAR0 + 0x144. Then
+                // the firmware publishes its console and its ring information.
+                {
+                    uint32_t flags = 0, console = 0, rings = 0;
+                    if (wifi_ram_write(&ram, alive + 0x54u, 0x00000409u))
+                        out_str("wifi: host_cap did not write\n");
+                    if (probe_write32(bases[0] + 0x144u, 0x12345678u))
+                        out_str("wifi: the host-ready doorbell did not write\n");
+                    out_str("wifi: host_cap and the doorbell are written\n");
+                    // The firmware publishes its console and its ring information
+                    // some time after the doorbell: watch for them for three
+                    // seconds.
+                    {
+                        uint32_t ewp = 0;
+                        (void)wifi_ram_read(&ram, alive + 0x80u, &ewp);
+                        out_str("wifi: ewp_info_addr "); out_hex(ewp); out_char('\n');
+                        for (unsigned k = 0; k < 16 && ewp; k++) {
+                            uint32_t value = 0;
+                            if (wifi_ram_read(&ram, ewp + 4u * k, &value)) break;
+                            out_str("wifi:   ewp +"); out_hex(4u * k);
+                            out_str(" = "); out_hex(value); out_char('\n');
+                        }
+                    }
+                    for (unsigned i = 0; i < 100; i++) {
+                        wifi_delay_us(100000);
+                        (void)wifi_ram_read(&ram, alive + 0x00u, &flags);
+                        (void)wifi_ram_read(&ram, alive + 0x14u, &console);
+                        (void)wifi_ram_read(&ram, alive + 0x30u, &rings);
+                        if (console || rings) {
+                            out_str("wifi: after "); out_dec(i + 1);
+                            out_str(" tenths of a second: flags "); out_hex(flags);
+                            out_str(" console "); out_hex(console);
+                            out_str(" rings "); out_hex(rings); out_char('\n');
+                            break;
+                        }
+                    }
+                    if (!console && !rings) {
+                        out_str("wifi: ten seconds on, flags "); out_hex(flags);
+                        out_str(" console "); out_hex(console);
+                        out_str(" rings "); out_hex(rings); out_char('\n');
+                    }
+                    if (console) {
+                        uint32_t buf = 0, size = 0, idx = 0;
+                        (void)wifi_ram_read(&ram, console + 0x08u, &buf);
+                        (void)wifi_ram_read(&ram, console + 0x0cu, &size);
+                        (void)wifi_ram_read(&ram, console + 0x10u, &idx);
+                        out_str("wifi: console buffer "); out_hex(buf);
+                        out_str(" size "); out_dec(size);
+                        out_str(" index "); out_dec(idx); out_char('\n');
+                        out_str("wifi: console text: ");
+                        for (uint32_t i = 0; i < size && i < 1024u; i += 4u) {
+                            uint32_t word = 0;
+                            if (wifi_ram_read(&ram, buf + i, &word)) break;
+                            for (unsigned b = 0; b < 4; b++) {
+                                const char c = (char)((word >> (8u * b)) & 0xffu);
+                                out_char(c >= 32 && c < 127 ? c : '.');
+                            }
+                        }
+                        out_char('\n');
+                    }
+                }
                 return 2;
             }
             out_str("wifi: the chip did not answer\n");

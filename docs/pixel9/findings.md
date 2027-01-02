@@ -276,6 +276,17 @@ does reach the Mac and a zero is a real zero.
   embedded in the loader (2,612,136 bytes with the b1 firmware and its cal
   file) and takes the ARM core's DMP control address as a parameter, which
   `erom_parse.py` prints from a `--wifi-erom` trial's log. Neither has run yet.
+- **The chip answers, and what it will not yet say.** The shared structure's
+  `flags` read 0x109 - IPC version 9 with assert support built in, no trap and
+  no assert - and `fwid` is set, so the firmware booted properly. `console_addr`
+  and `rings_info_ptr` stay zero for ten seconds after the host writes
+  `host_cap` (0x409: the negotiated version and the host-ready capability) and
+  rings the host-ready doorbell with 0x12345678 at BAR0 + 0x144. The nvram is
+  now processed the way the driver's `process_nvram_vars` processes it -
+  22,335 bytes of cal file into 17,708 bytes of NUL-separated entries - and
+  that did not change the answer. The firmware's early-wakeup information is
+  published at `ewp_info_addr`, so the firmware is past its own start-up; what
+  it is waiting for is not yet known.
 - **The chip's firmware now runs.** Four things had to be right, and each
   one was found by measurement: the WL backplane has to be powered (chipcommon
   `PowerControl` at 0x1e8, request bit 9, status bit 17) or every RAM write is

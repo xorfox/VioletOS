@@ -89,6 +89,40 @@ def pack_boot_v4(image_bytes, out_path):
     return out_path
 
 
+def process_nvram_vars(data):
+    """The driver's process_nvram_vars (bcmutils.c): a buffer of "<var>=<value>\n"
+    lines becomes NUL-separated entries, with carriage returns, empty lines and
+    comment lines removed, padded to a multiple of four with NULs."""
+    out = bytearray()
+    find_newline = False
+    column = 0
+    for byte in data:
+        if byte == 0x0D:
+            continue
+        if find_newline and byte != 0x0A:
+            continue
+        find_newline = False
+        if byte == 0x23:          # '#': the rest of the line is a comment
+            find_newline = True
+            continue
+        if byte == 0x0A:
+            if column == 0:
+                continue
+            out.append(0)
+            column = 0
+            continue
+        out.append(byte)
+        column += 1
+    length = len(out)
+    if length % 4:
+        pad = 4 - length % 4
+        if pad and length + pad <= len(data):
+            length += pad
+    while len(out) < length:
+        out.append(0)
+    return bytes(out)
+
+
 def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           stage=False, kernel=None, root=None, initfs=None, console="ramoops",
           fastboot_reset=False, fastboot_log=False, usb=False, display_probe=False, touch_probe=False, handoff_only=False,
@@ -564,6 +598,17 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         nvram = Path(wifi_nvram).resolve()
         if not nvram.is_file():
             sys.exit(f"pixel-9: --wifi-nvram file not found: {nvram}")
+        # The firmware is given the file the way the driver gives it: the last
+        # byte is zeroed and process_nvram_vars turns the lines into
+        # NUL-separated entries. A raw cal file, newlines and comments and all,
+        # leaves the firmware unable to find a single variable.
+        raw = bytearray(nvram.read_bytes())
+        if raw:
+            raw[-1] = 0
+        processed = process_nvram_vars(bytes(raw))
+        nvram = out / "wifinv.bin"
+        nvram.write_bytes(processed)
+        print(f"tokay: nvram {len(raw):,} bytes processed into {len(processed):,} bytes")
         (out / "wifinv.S").write_text(
             '.section .rodata\n.balign 8\n'
             '.global tokay_wifi_nv_start,tokay_wifi_nv_size\n'
