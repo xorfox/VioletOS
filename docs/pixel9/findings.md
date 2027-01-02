@@ -928,6 +928,12 @@ does reach the Mac and a zero is a real zero.
   them to 16 KiB and 8 KiB did not change the fault. The outcome also varies
   between runs - one trial reported a Supervisor stop (52) and the next a fault -
   so it is a race.
+- **The kernel's stack depth is now recorded, and the register sum with it.**
+  The fault hook reads the kernel's own stack pointer and sums the faulting
+  thread's 37 saved registers. The stack pointer's page bits read 18, but the
+  kernel's stack base is not recorded, so that reading does not yet give the
+  depth; the base has to be captured at boot the way the initial thread's TCB
+  is. The register sum is recorded and not yet reported.
 - **Neither the router store nor the kernel's stack size is the cause.** With
   `GICD_IROUTER<n>` written by one 64-bit store - the upstream form - the fault
   persists (marker 20). The kernel's stack was seL4's default, 12 bits (4 KiB);

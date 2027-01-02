@@ -162,6 +162,19 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
         "                if (getRegister(tptr, (register_t)r)) n++;\n"
         "            tokay_fault_nonzero = n;\n"
         "        }\n"
+        "        {\n"
+        "            /* The kernel's own stack pointer at the fault, and a sum of the\n"
+        "             * thread's saved registers, to tell stack exhaustion from a TCB\n"
+        "             * that was written. */\n"
+        "            extern volatile unsigned long tokay_fault_ksp;\n"
+        "            extern volatile unsigned long tokay_fault_sum;\n"
+        "            unsigned long ksp, sum = 0, r;\n"
+        "            __asm__ volatile(\"mov %0, sp\" : \"=r\"(ksp));\n"
+        "            tokay_fault_ksp = ksp;\n"
+        "            for (r = 0; r < n_contextRegisters; r++)\n"
+        "                sum += getRegister(tptr, (register_t)r);\n"
+        "            tokay_fault_sum = sum;\n"
+        "        }\n"
         "        extern volatile unsigned long tokay_fault_addr;\n"
         "        if (type == seL4_Fault_CapFault) {\n"
         "            tokay_fault_addr = (unsigned long)seL4_Fault_CapFault_get_address(current_fault);\n"
@@ -224,6 +237,9 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
         # A diagnostic build: GICD_IROUTER<n> is written with one 64-bit store,
         # the upstream form, instead of gic_v3.c's two 32-bit halves.
         diagnostic += "#define TOKAY_GIC_ROUTER_64 1\n"
+    if os.environ.get("VIOLET_TOKAY_FAULT_KSP") == "1":
+        # An unrequested halt reports the kernel's own stack pointer's page.
+        diagnostic += "#define TOKAY_FAULT_KSP 1\n"
     if os.environ.get("VIOLET_TOKAY_FAULT_NONZERO") == "1":
         # An unrequested halt reports how many saved registers are non-zero.
         diagnostic += "#define TOKAY_FAULT_NONZERO 1\n"

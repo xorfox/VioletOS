@@ -22,6 +22,10 @@ volatile unsigned long tokay_fault_addr;
 volatile unsigned long tokay_root_tcb;
 volatile unsigned long tokay_fault_tcb;
 volatile unsigned long tokay_fault_nonzero;
+/* The kernel's own stack pointer at the fault, and a sum of the faulting thread's
+ * saved registers. */
+volatile unsigned long tokay_fault_ksp;
+volatile unsigned long tokay_fault_sum;
 volatile unsigned long tokay_ticks;
 volatile unsigned tokay_report_halt;
 
