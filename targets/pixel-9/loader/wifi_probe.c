@@ -78,6 +78,8 @@ static int wifi_pin_output(unsigned pin, int level) {
 // The host addresses the endpoint's three memory BARs are assigned: below the
 // configuration window, which stays where the device tree puts it.
 #define WIFI_MEM_BASE 0x60000000ul
+// The 32 KiB window onto the chip's backplane inside BAR0.
+#define WIFI_BP_WINDOW 0x8000u
 __attribute__((unused)) static int wifi_atu_cfg0(void) {
     static const struct { uint32_t offset; uint32_t value; } atu[] = {
         { 0x300008, (uint32_t)WIFI_CFG_BASE },                          // lower base
@@ -537,6 +539,23 @@ int tokay_wifi_bringup(void) {
     uint32_t id = 0;
     if (probe_read32(WIFI_CFG_BASE, &id)) { out_str("wifi: config read failed\n"); return 0; }
     out_str("wifi: endpoint id "); out_hex(id); out_char('\n');
+#ifdef TOKAY_WIFI_BP_REG
+    // One of the endpoint's backplane window registers, which the published
+    // driver names as configuration-space offsets 0x80, 0x84 and 0x8c. The
+    // report is one byte of it, so a few trials spell out what the bootloader
+    // left there - which is what decides how the window is addressed.
+    {
+        static const uint32_t offsets[3] = { 0x80u, 0x84u, 0x8cu };
+        uint32_t word = 0;
+        if (probe_read32(WIFI_CFG_BASE + offsets[TOKAY_WIFI_BP_REG], &word)) {
+            out_str("wifi: window register read failed\n");
+            return 0;
+        }
+        out_str("wifi: window register "); out_hex(offsets[TOKAY_WIFI_BP_REG]);
+        out_str(" = "); out_hex(word); out_char('\n');
+        return (int)((word >> (8 * TOKAY_WIFI_BP_BYTE)) & 0xffu);
+    }
+#endif
 #ifdef TOKAY_WIFI_ATU_SCAN
     // Which outbound viewport stride does this root complex use? Write the
     // enable bit to a candidate CR2 offset and read it back: the report is the
@@ -599,6 +618,247 @@ int tokay_wifi_bringup(void) {
             if (probe_read32(RADIO_PCIE1_DBI + 0x300104u, &cr2)) return 0;
             out_str("wifi: memory window CR2 "); out_hex(cr2); out_char('\n');
         }
+#ifdef TOKAY_WIFI_BP_SCAN
+        // Every 4 KiB of BAR0 and the four window registers in configuration
+        // space: where the chip's backplane window sits and what it holds. The
+        // report is the 4 KiB page whose first word's low half is the chip id
+        // 0x4390, or 0 when no page holds it.
+        {
+            for (unsigned i = 0; i < 4; i++) {
+                uint32_t word = 0;
+                if (probe_read32(WIFI_CFG_BASE + 0x80u + 4u * i, &word)) continue;
+                out_str("wifi: window register +"); out_hex(0x80u + 4u * i);
+                out_str(" = "); out_hex(word); out_char('\n');
+            }
+            unsigned page = 0;
+            for (unsigned i = 0; i < 16; i++) {
+                uint32_t word = 0, next = 0;
+                if (probe_read32(bases[0] + i * 0x1000u, &word)) {
+                    out_str("wifi: BAR0 +"); out_hex(i * 0x1000u);
+                    out_str(" FAULT\n");
+                    continue;
+                }
+                (void)probe_read32(bases[0] + i * 0x1000u + 4u, &next);
+                out_str("wifi: BAR0 +"); out_hex(i * 0x1000u);
+                out_str(" = "); out_hex(word); out_str(" "); out_hex(next);
+                out_char('\n');
+                if ((word & 0xffffu) == 0x4390u) page = i + 1;
+            }
+            out_str("wifi: chip id page "); out_dec(page); out_char('\n');
+            return (int)page;
+        }
+#endif
+#ifdef TOKAY_WIFI_WIN_SCAN
+        // Which BAR0 page each window register controls, and what the register
+        // holds: dump the endpoint's configuration space, then write a known
+        // backplane address into one window register at a time and dump every
+        // 4 KiB page of BAR0 again. A page whose contents change is that
+        // register's window. The chip's own RAM in BAR2 is checked the same way:
+        // the firmware download writes it at 0x2a0000 and polls 0x5bfffc.
+        {
+            for (unsigned i = 0; i < 64; i++) {
+                uint32_t word = 0;
+                if (probe_read32(WIFI_CFG_BASE + 4u * i, &word)) continue;
+                out_str("wifi: cfg +"); out_hex(4u * i);
+                out_str(" = "); out_hex(word); out_char('\n');
+            }
+            for (unsigned i = 0; i < 16; i++) {
+                uint32_t word = 0;
+                if (probe_read32(bases[0] + i * 0x1000u, &word)) continue;
+                out_str("wifi: base BAR0 +"); out_hex(i * 0x1000u);
+                out_str(" = "); out_hex(word); out_char('\n');
+            }
+            {
+                uint32_t word = 0, back = 0;
+                if (!probe_read32(bases[1] + 0x2a0000u, &word)) {
+                    out_str("wifi: BAR2 RAM base = "); out_hex(word); out_char('\n');
+                }
+                if (!probe_read32(bases[1] + 0x5bfffcu, &word)) {
+                    out_str("wifi: BAR2 RAM last word = "); out_hex(word); out_char('\n');
+                }
+                if (!probe_write32(bases[1] + 0x2a0000u + 8u, 0xa5a5a5a5u) &&
+                    !probe_read32(bases[1] + 0x2a0000u + 8u, &back)) {
+                    out_str("wifi: BAR2 RAM round trip "); out_hex(back); out_char('\n');
+                }
+                if (!probe_read32(bases[2] + 0u, &word)) {
+                    out_str("wifi: BAR4 first word = "); out_hex(word); out_char('\n');
+                }
+            }
+            static const uint32_t regs[2] = { 0x80u, 0x8cu };
+            static const uint32_t targets[2] = { 0x18000000u, 0x18100000u };
+            for (unsigned r = 0; r < 2; r++) {
+                uint32_t original = 0;
+                (void)probe_read32(WIFI_CFG_BASE + regs[r], &original);
+                for (unsigned t = 0; t < 2; t++) {
+                    if (probe_write32(WIFI_CFG_BASE + regs[r], targets[t])) {
+                        out_str("wifi: window write FAULT\n");
+                        continue;
+                    }
+                    wifi_delay_us(200);
+                    out_str("wifi: window +"); out_hex(regs[r]);
+                    out_str(" = "); out_hex(targets[t]); out_char('\n');
+                    for (unsigned i = 0; i < 16; i++) {
+                        uint32_t word = 0;
+                        if (probe_read32(bases[0] + i * 0x1000u, &word)) continue;
+                        out_str("wifi:   BAR0 +"); out_hex(i * 0x1000u);
+                        out_str(" = "); out_hex(word); out_char('\n');
+                    }
+                }
+                (void)probe_write32(WIFI_CFG_BASE + regs[r], original);
+                out_str("wifi: window +"); out_hex(regs[r]);
+                out_str(" restored to "); out_hex(original); out_char('\n');
+            }
+            return 0;
+        }
+#endif
+#ifdef TOKAY_WIFI_BP_MAP
+        // The backplane map, read through the BAR1 window the driver calls
+        // PCI_BAR1_WIN (configuration offset 0x84): with the window at 0, the
+        // first word of BAR1 is backplane address 0, the FLOPS reset vector the
+        // driver reads to tell whether the vector is secured; then every 4 KiB
+        // page of six 64 KiB ranges. A page whose first two words are all ones
+        // is not logged.
+        {
+            uint32_t word = 0, next = 0;
+            if (!probe_read32(bases[1] + 0u, &word)) {
+                out_str("wifi: FLOPS vector "); out_hex(word); out_char('\n');
+            }
+            next = 0;
+            (void)probe_read32(bases[1] + 4u, &next);
+            out_str("wifi: FLOPS +4 "); out_hex(next); out_char('\n');
+            static const uint32_t mapbases[6] = { 0x18000000u, 0x18100000u, 0x18200000u,
+                                                  0x18300000u, 0x18400000u, 0x18500000u };
+            for (unsigned b = 0; b < 6; b++) {
+                if (probe_write32(WIFI_CFG_BASE + 0x84u, mapbases[b])) {
+                    out_str("wifi: BAR1 window write FAULT\n");
+                    continue;
+                }
+                wifi_delay_us(200);
+                out_str("wifi: backplane "); out_hex(mapbases[b]); out_char('\n');
+                for (unsigned i = 0; i < 16; i++) {
+                    word = 0;
+                    next = 0;
+                    if (probe_read32(bases[1] + i * 0x1000u, &word)) continue;
+                    (void)probe_read32(bases[1] + i * 0x1000u + 4u, &next);
+                    if (word == 0xffffffffu && next == 0xffffffffu) continue;
+                    out_str("wifi:   +"); out_hex(i * 0x1000u);
+                    out_str(" = "); out_hex(word); out_str(" "); out_hex(next);
+                    out_char('\n');
+                }
+            }
+            (void)probe_write32(WIFI_CFG_BASE + 0x84u, 0u);
+            out_str("wifi: BAR1 window back at 0\n");
+            return 0;
+        }
+#endif
+#ifdef TOKAY_WIFI_BP_FULL
+        // The whole 4 MiB backplane window at 0x18000000, one 4 KiB page at a
+        // time: the BAR1 window register is 4 MiB-granular (0x18000000,
+        // 0x18100000, 0x18200000 and 0x18300000 all read the same), so a core
+        // inside that range is found by its offset. A page whose first two
+        // words are all ones is not logged.
+        {
+            if (probe_write32(WIFI_CFG_BASE + 0x84u, 0x18000000u)) {
+                out_str("wifi: BAR1 window write FAULT\n");
+                return 0;
+            }
+            wifi_delay_us(200);
+            unsigned logged = 0;
+            for (unsigned i = 0; i < 1024 && logged < 400; i++) {
+                uint32_t word = 0, next = 0;
+                if (probe_read32(bases[1] + i * 0x1000u, &word)) continue;
+                (void)probe_read32(bases[1] + i * 0x1000u + 4u, &next);
+                if (word == 0xffffffffu && next == 0xffffffffu) continue;
+                out_str("wifi: bp +"); out_hex(i * 0x1000u);
+                out_str(" = "); out_hex(word); out_str(" "); out_hex(next);
+                out_char('\n');
+                logged++;
+            }
+            (void)probe_write32(WIFI_CFG_BASE + 0x84u, 0u);
+            out_str("wifi: BAR1 window back at 0\n");
+            return 0;
+        }
+#endif
+#ifdef TOKAY_WIFI_EROM
+        // The chip's core table. Chipcommon's EromPtrOffset (0xfc) points at
+        // EROM2; EROM1 is the 8-byte-per-core table below it and the OOBR sits
+        // at its 8 KiB base. The words are logged rather than parsed here, so
+        // the core list - and with it the ARM core's base address, which the
+        // firmware download needs to halt and release the CPU - can be read
+        // from the log. The BAR0 window is 4 KiB-granular, so it is stepped
+        // when a region crosses a page, and every region stops at the EROM's
+        // 0xffffffff end marker.
+        {
+            uint32_t ptr = 0;
+            if (probe_write32(WIFI_CFG_BASE + 0x80u, 0x18000000u)) {
+                out_str("wifi: window write FAULT\n");
+                return 0;
+            }
+            wifi_delay_us(200);
+            if (probe_read32(bases[0] + 0xfcu, &ptr)) {
+                out_str("wifi: EromPtr read failed\n");
+                return 0;
+            }
+            out_str("wifi: EromPtrOffset "); out_hex(ptr); out_char('\n');
+            uint32_t erom2 = ptr & 0xfffffff8u;
+            uint32_t erom1 = erom2 & ~0xfffu;
+            out_str("wifi: EROM1 base "); out_hex(erom1);
+            out_str(" length "); out_hex(erom2 - erom1);
+            out_str(" cores "); out_dec((erom2 - erom1) / 8u); out_char('\n');
+
+            // EROM1: two words per core, inside one window.
+            {
+                unsigned words = (erom2 - erom1) / 4u;
+                if (words > 128) words = 128;
+                for (unsigned i = 0; i < words; i++) {
+                    uint32_t word = 0;
+                    if (probe_read32(bases[0] + i * 4u, &word)) continue;
+                    out_str("wifi: EROM1 +"); out_hex(i * 4u);
+                    out_str(" = "); out_hex(word); out_char('\n');
+                }
+            }
+
+            // EROM2: the interface and address descriptors, from erom2 on.
+            {
+                uint32_t at = erom2, window = 0;
+                for (unsigned i = 0; i < 400; i++, at += 4u) {
+                    uint32_t want = at & ~0xfffu;
+                    if (want != window) {
+                        if (probe_write32(WIFI_CFG_BASE + 0x80u, want)) break;
+                        wifi_delay_us(200);
+                        window = want;
+                    }
+                    uint32_t word = 0;
+                    if (probe_read32(bases[0] + (at & 0xfffu), &word)) break;
+                    out_str("wifi: EROM2 "); out_hex(at);
+                    out_str(" = "); out_hex(word); out_char('\n');
+                    if (word == 0xffffffffu) break;
+                }
+            }
+
+            // The OOBR: the cores the EROM2 walk marks as out-of-band.
+            {
+                uint32_t at = erom2 & ~0x1fffu, window = 0;
+                out_str("wifi: OOBR base "); out_hex(at); out_char('\n');
+                for (unsigned i = 0; i < 128; i++, at += 4u) {
+                    uint32_t want = at & ~0xfffu;
+                    if (want != window) {
+                        if (probe_write32(WIFI_CFG_BASE + 0x80u, want)) break;
+                        wifi_delay_us(200);
+                        window = want;
+                    }
+                    uint32_t word = 0;
+                    if (probe_read32(bases[0] + (at & 0xfffu), &word)) break;
+                    out_str("wifi: OOBR "); out_hex(at);
+                    out_str(" = "); out_hex(word); out_char('\n');
+                    if (word == 0xffffffffu) break;
+                }
+            }
+            (void)probe_write32(WIFI_CFG_BASE + 0x80u, 0x18001000u);
+            out_str("wifi: BAR0 window back at 0x18001000\n");
+            return 0;
+        }
+#endif
 #ifdef TOKAY_WIFI_BAR_CHECK
         // Which of the programmed registers read back: bit 0 the command
         // register's Memory Space Enable, bits 1-3 the three BARs. A BAR that
@@ -621,7 +881,23 @@ int tokay_wifi_bringup(void) {
         if (probe_read32(bases[0] + 0x144u, &readback)) return 0;
         out_str("wifi: host-ready "); out_hex(readback); out_char('\n');
         (void)sizes;
+#ifdef TOKAY_WIFI_BP_WORD
+        // The backplane window inside BAR0: the bootloader left the window
+        // register at 0x18000f00, which is the chipcommon's base, so a word of
+        // the window is a chipcommon register. The report is one byte of it.
+        {
+            uint32_t word = 0;
+            if (probe_read32(bases[0] + WIFI_BP_WINDOW + TOKAY_WIFI_BP_WORD, &word)) {
+                out_str("wifi: backplane read failed\n");
+                return 0;
+            }
+            out_str("wifi: backplane "); out_hex(TOKAY_WIFI_BP_WORD);
+            out_str(" = "); out_hex(word); out_char('\n');
+            return (int)((word >> (8 * TOKAY_WIFI_BP_BYTE)) & 0xffu);
+        }
+#else
         return readback == 0x12345678u ? 1 : 2;
+#endif
     }
 #endif
 #ifdef TOKAY_WIFI_BAR

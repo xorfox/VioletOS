@@ -724,6 +724,29 @@ void loader_main(u64 image, u64 image_end) {
 #else
     hold_servicing_watchdog(radio_hold);
 #endif
+#ifdef TOKAY_RADIO_USB_LOG
+    // The text channel. The value's hold has just ended, so bring the read-only
+    // gadget up and serve this log over vendor request 0x52 for a fixed window:
+    // a host then reads every register the report printed instead of one byte
+    // per trial. The trial's length grows by the window, so an image built with
+    // this define is read with targets/pixel-9/log_trial.py, which takes the
+    // value from the log itself.
+    {
+        int usb_result = tokay_usb_init(USB_DWC3, S2MPU_HSI0, &plog);
+        if (usb_result) {
+            out_str("usb: initialization stopped at step "); out_dec((u64)-usb_result);
+            out_str("; command error "); out_hex(usb_command_error); out_char('\n');
+        } else {
+            out_str("usb: 1209:0002, request 0x52 returns this log\n");
+        }
+        out_str("usb: holding "); out_dec(TOKAY_RADIO_USB_LOG_SEC);
+        out_str(" s for the log\n");
+        flush_logs();
+        hold(TOKAY_RADIO_USB_LOG_SEC);
+        out_str("usb: log window over\n");
+        flush_logs();
+    }
+#endif
 #ifdef TOKAY_RADIO_USB_ATTACH
     // Re-attach the USB gadget the bootloader left configured: open the S2MPU
     // for the controller's DMA, clear the soft-disconnect and start the core,

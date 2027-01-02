@@ -53,6 +53,13 @@
 #define USB_DEPCMD(n)     USB_REG(0x80cu + (u32)(n) * 0x10u)
 #define USB_CMD_FAILED    (0x80000000u | (0xfu << 12) | (1u << 10))
 
+// The address the controller is told to DMA to. In the loader virtual and
+// physical addresses are the same; a system image whose root task is linked at
+// a different address than it is loaded at overrides this.
+#ifndef USB_DMA_OF
+#define USB_DMA_OF(ptr) ((u64)(uintptr_t)(ptr))
+#endif
+
 #ifdef TOKAY_USB_HOST_TEST
 #define USB_DSB() __asm__ volatile("" ::: "memory")
 #else
@@ -137,12 +144,6 @@ static void usb_ep0_trb(u32 ep, u64 buffer, u32 len, u32 type) {
     if (usb_active[ep]) usb_rsc[ep] = (result >> 16) & 0x7fu;
 }
 
-// The address the controller is told to DMA to. In the loader virtual and
-// physical addresses are the same; a system image whose root task is linked at
-// a different address than it is loaded at overrides this.
-#ifndef USB_DMA_OF
-#define USB_DMA_OF(ptr) ((u64)(uintptr_t)(ptr))
-#endif
 static u64 usb_dma_address(u32 offset) {
     return USB_DMA_OF(&usb_ep0) + offset;
 }

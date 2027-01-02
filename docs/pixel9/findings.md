@@ -237,6 +237,44 @@ does reach the Mac and a zero is a real zero.
   **DETECT ACT** (and POLL ACTIVE before the clock-request pin was muxed to its
   hardware function), so the root complex is looking for a receiver and the
   endpoint is not answering.
+- **A probe trial now has a text channel.** `--radio-usb-log` brings the
+  loader's read-only gadget (1209:0002) up after the value's hold and serves
+  the loader's log over vendor request 0x52; `targets/pixel-9/log_trial.py`
+  boots the image, waits for the gadget, reads the log until it stops growing
+  and prints it with the value the report held for. One trial now reports every
+  register a probe read instead of one byte. (The channel also exposed a real
+  defect: `usb.c` defined `USB_DMA_OF` after its first use, so every `--usb`
+  build had been failing to compile; the definition now precedes the use.)
+- **The BAR1 window is 4 MiB-granular and already maps backplane 0.**
+  Configuration offset 0x84 is `PCI_BAR1_WIN`: writing 0x18000000, 0x18100000,
+  0x18200000 and 0x18300000 all read the same content and 0x18400000 reads all
+  ones, so the window base is masked to 4 MiB. With the window at 0 - what the
+  bootloader left - BAR2 offset 0 is the FLOPS reset vector (0xb83ef001, not
+  0xffffffff, so the driver's "vector is secured" test does not fire) and BAR2
+  offset 0x2a0000 is the chip's RAM: a write at +8 read back 0xa5a5a5a5.
+- **The chip is 0x4390 revision 5.** Chipcommon's chip id register (backplane
+  0x18000000) reads 0x60054390: chip 0x4390, revision (bits 23:16) 5, one of the
+  two revisions `dhd_pcie.c` special-cases, and the driver's "temp fix for
+  SOCI_NCI" RAM base for this chip is 0x2A0000 - the offset that just proved
+  writable.
+- **The driver's download sequence, read from the published `dhd_pcie.c`.**
+  Enter download state: point BAR1's window at backplane 0, find the ARM core
+  (CR4 or CA7) and `si_core_reset(SICF_CPUHALT, SICF_CPUHALT)`. Download: write
+  the firmware into BAR1 at `dongle_ram_base` in MEMBLOCK chunks, keeping the
+  first word as `resetinstr`; then the nvram; then write `resetinstr` to BAR1
+  offset 0 (the FLOPS vector) unless secure boot locks it. Exit: release the
+  ARM. `dhdpcie_init_shared_addr` zeroes the last word of RAM
+  (`dongle_ram_base + ramsize - 4`) for the shared structure. On NCI chips the
+  ARM core's control registers (dmpctrl, dmpstatus) are not at the core's base
+  address: they live in the OOBR section, reached through the BAR0 window with
+  the window at `cc_erom2base & ~0x1fff`, at `GET_COREOFFSET(iface_desc_1) + 8`,
+  and the wrapper's `idm_reset_control` is toggled per interface.
+- **A blind backplane scan hangs a trial.** Reading unmapped backplane pages
+  costs a PCIe completion timeout each, and with the watchdogs disarmed nothing
+  ends the trial: the 4 MiB scan left the phone off the bus for the whole
+  400-second window. The chip's EROM (chipcommon offset 0xfc) is the safe way to
+  enumerate cores, and `--wifi-erom` dumps EROM1, EROM2 and the OOBR through the
+  4 KiB BAR0 window.
 - **The endpoint's memory windows are sized, programmed and reached.** The
   probe sizes each BAR the way PCI does (write all ones, read the mask back):
   BAR0 is 2^16 (64 KiB), BAR2 is 2^22 (4 MiB) and BAR4 is 2^20 (1 MiB); BAR1

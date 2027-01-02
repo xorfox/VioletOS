@@ -110,11 +110,12 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           wifi_bringup=False, wifi_stage=1, wifi_field=None,
           wifi_clocks=False, wifi_force_clocks=False, wifi_rc=False, wifi_stop_after=0,
           wifi_link_once=False, wifi_link_delay_us=50000, wifi_perst_delay_us=15000,
-          wifi_regon_delay_us=10000, wifi_endpoint_byte=None, wifi_bar=None, wifi_mem=False, wifi_atu_scan=False, wifi_bar_check=False, bt_patch_first=False, bt_patch_probe=None, bt_pins=False,
+          wifi_regon_delay_us=10000, wifi_endpoint_byte=None, wifi_bar=None, wifi_mem=False, wifi_atu_scan=False, wifi_bar_check=False, wifi_bp_reg=None, wifi_bp_word=None, wifi_bp_byte=0, wifi_bp_scan=False, wifi_win_scan=False, wifi_bp_map=False, wifi_bp_full=False, wifi_erom=False, bt_patch_first=False, bt_patch_probe=None, bt_pins=False,
           radio_unmasked=False, bt_after_wifi=False, aoc_scan=False, aoc_efw=False, aoc_efw_stage=4, aoc_efw_scan=262144,
           aoc_efw_no_translate=False, aoc_efw_s2mpu=False, aoc_nanoapp=None,
           aoc_efw_union=6, aoc_efw_cal=None, aoc_efw_ctrl=None, aoc_efw_chunk=0,
-          aoc_fw=None, usb_report=False, usb_report_mode=False, usb_report_value=False):
+          aoc_fw=None, usb_report=False, usb_report_mode=False, usb_report_value=False,
+          radio_usb_log=0):
     out.mkdir(parents=True, exist_ok=True)
     if usb and (qemu or stage):
         sys.exit("pixel-9: --usb currently supports only the on-handset probe")
@@ -301,6 +302,11 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
             "-DTOKAY_REPORT_BITS=1",
             f"-DTOKAY_REPORT_BASE={report_base}",
         ]
+    if radio_usb_log:
+        # The text channel: after the value's hold the loader brings the
+        # read-only gadget up and serves its log for this many seconds.
+        flags += ["-DTOKAY_USB", "-DTOKAY_RADIO_USB_LOG",
+                  f"-DTOKAY_RADIO_USB_LOG_SEC={radio_usb_log}"]
     if usb_report:
         # The USB report goes out through the same length-of-hold channel as the
         # bring-ups: without these the loader falls back to the plain probe.
@@ -448,8 +454,22 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
             flags.append("-DTOKAY_WIFI_MEM")
         if wifi_atu_scan:
             flags.append("-DTOKAY_WIFI_ATU_SCAN")
+        if wifi_bp_word is not None:
+            flags += [f"-DTOKAY_WIFI_BP_WORD={wifi_bp_word}", f"-DTOKAY_WIFI_BP_BYTE={wifi_bp_byte}"]
+        if wifi_bp_reg is not None:
+            flags += [f"-DTOKAY_WIFI_BP_REG={wifi_bp_reg}", f"-DTOKAY_WIFI_BP_BYTE={wifi_bp_byte}"]
         if wifi_bar_check:
             flags.append("-DTOKAY_WIFI_BAR_CHECK")
+        if wifi_bp_scan:
+            flags.append("-DTOKAY_WIFI_BP_SCAN")
+        if wifi_win_scan:
+            flags.append("-DTOKAY_WIFI_WIN_SCAN")
+        if wifi_bp_map:
+            flags.append("-DTOKAY_WIFI_BP_MAP")
+        if wifi_bp_full:
+            flags.append("-DTOKAY_WIFI_BP_FULL")
+        if wifi_erom:
+            flags.append("-DTOKAY_WIFI_EROM")
         if wifi_force_clocks:
             flags.append("-DTOKAY_WIFI_FORCE_CLOCKS")
     if display_probe:
@@ -594,6 +614,10 @@ def main():
     p.add_argument("--report-base", type=int, default=20, help="seconds held before the reported value is added (default 20)")
     p.add_argument("--report-const", type=int, help="with --radio-probe, report this constant instead of reading a register: a calibration trial for the Mac's timing")
     p.add_argument("--radio-watchdog", action="store_true", help="with --radio-probe and --fastboot-reset, write the reboot mode and then reset with the watchdog instead of PSCI")
+    p.add_argument("--radio-usb-log", type=int, nargs="?", const=20, default=0,
+                   help="with --radio-probe, serve the loader's log over the read-only USB gadget (1209:0002, "
+                        "request 0x52) for this many seconds after the value's hold; read it with "
+                        "targets/pixel-9/log_trial.py (default 20 s)")
     p.add_argument("--usb-report-value", action="store_true",
                    help="with --usb, report the bring-up's stopping step, or 32 plus the controller's mode")
     p.add_argument("--usb-report-mode", action="store_true",
@@ -755,6 +779,28 @@ def main():
                    help="with --wifi-bringup --wifi-stage 2 --wifi-link-once, program the outbound configuration "
                         "window once the link is up and report this byte (0-3) of the endpoint's first "
                         "configuration word: byte 0 is the vendor's low byte, byte 2 the device's")
+    p.add_argument("--wifi-bp-word", type=int,
+                   help="with --wifi-mem, read this offset of the backplane window inside BAR0 and report a byte")
+    p.add_argument("--wifi-bp-reg", type=int, choices=(0, 1, 2),
+                   help="with --wifi-bringup --wifi-stage 2 --wifi-link-once --wifi-endpoint-byte, read the "
+                        "endpoint's backplane window register (0 = 0x80, 1 = 0x84, 2 = 0x8c) and report a byte")
+    p.add_argument("--wifi-bp-byte", type=int, default=0, help="which byte of --wifi-bp-reg to report (0-3)")
+    p.add_argument("--wifi-erom", action="store_true",
+                   help="with --wifi-mem, dump the chip's core table: EROM1 (two words per core), EROM2 (the "
+                        "interface and address descriptors) and the OOBR, from chipcommon's EromPtrOffset")
+    p.add_argument("--wifi-bp-full", action="store_true",
+                   help="with --wifi-mem, scan the whole 4 MiB backplane window at 0x18000000 one 4 KiB page at a "
+                        "time, logging every page that is not all ones")
+    p.add_argument("--wifi-bp-map", action="store_true",
+                   help="with --wifi-mem, read the FLOPS reset vector at backplane address 0 and map six 64 KiB "
+                        "ranges of the backplane through the BAR1 window (configuration offset 0x84)")
+    p.add_argument("--wifi-win-scan", action="store_true",
+                   help="with --wifi-mem, dump the endpoint's configuration space and every 4 KiB page of BAR0, "
+                        "check the chip's RAM in BAR2, then write a known backplane address into the window "
+                        "registers one at a time and dump the pages again")
+    p.add_argument("--wifi-bp-scan", action="store_true",
+                   help="with --wifi-mem, read every 4 KiB of BAR0 and the endpoint's four window registers, and "
+                        "report the page whose first word holds the chip id 0x4390 (0 = none)")
     p.add_argument("--wifi-bar-check", action="store_true",
                    help="with --wifi-mem, report which of the programmed registers read back: bit 0 the command "
                         "register's Memory Space Enable, bits 1-3 the three BARs")
@@ -845,12 +891,12 @@ def main():
           args.bt_attempts, args.bt_attempt_gap_us, args.bt_deep_off, args.bt_strap_sweep, args.bt_aoc_off,
           args.wifi_bringup, args.wifi_stage, wifi_field, args.wifi_clocks, args.wifi_force_clocks,
           args.wifi_rc, args.wifi_stop_after, args.wifi_link_once, args.wifi_link_delay_us,
-          args.wifi_perst_delay_us, args.wifi_regon_delay_us, args.wifi_endpoint_byte, args.wifi_bar, args.wifi_mem, args.wifi_atu_scan, args.wifi_bar_check,
+          args.wifi_perst_delay_us, args.wifi_regon_delay_us, args.wifi_endpoint_byte, args.wifi_bar, args.wifi_mem, args.wifi_atu_scan, args.wifi_bar_check, args.wifi_bp_reg, args.wifi_bp_word, args.wifi_bp_byte, args.wifi_bp_scan, args.wifi_win_scan, args.wifi_bp_map, args.wifi_bp_full, args.wifi_erom,
           args.bt_patch_first, args.bt_patch_probe, args.bt_pins, args.radio_unmasked,
           args.bt_after_wifi, args.aoc_scan, args.aoc_efw, args.aoc_efw_stage,
           args.aoc_efw_scan, args.aoc_efw_no_translate, args.aoc_efw_s2mpu,
           args.aoc_nanoapp, args.aoc_efw_union, args.aoc_efw_cal, args.aoc_efw_ctrl,
-          args.aoc_efw_chunk, args.aoc_fw, usb_report=args.usb_report)
+          args.aoc_efw_chunk, args.aoc_fw, usb_report=args.usb_report, radio_usb_log=args.radio_usb_log)
 
 
 if __name__ == "__main__":
