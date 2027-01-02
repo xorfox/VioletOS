@@ -928,6 +928,14 @@ does reach the Mac and a zero is a real zero.
   them to 16 KiB and 8 KiB did not change the fault. The outcome also varies
   between runs - one trial reported a Supervisor stop (52) and the next a fault -
   so it is a race.
+- **Neither the three TCB writers nor the controller's DMA corrupts it.** The
+  three `seL4_TCB_WriteRegisters` call sites are handed `p->task.thread`,
+  `tk_guard` and the timekeeper's `tcb` - never the root task's
+  `seL4_CapInitThreadTCB`, which only `SetPriority` names. And a build that
+  leaves the S2MPU protecting, so the USB endpoint's DMA cannot leave the
+  Supervisor's RAM, still faults (earlier, at marker 17). So what is left is
+  the kernel's own exception entry and return path, or a write to the TCB's
+  memory.
 - **The faulting thread is the root task, and the exception is an undefined
   instruction.** A diagnostic build that never starts the timekeeper
   (`VIOLET_TOKAY_SKIP_TIMEKEEPER=1`) faults the same way, so the timekeeper is

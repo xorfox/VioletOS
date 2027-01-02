@@ -297,7 +297,13 @@ static int tokay_usb_init(u64 base, u64 s2mpu, struct plog *log) {
     // Google pkvm_s2mpu.c __pkvm_s2mpu_resume: without pKVM (as in
     // userspace fastboot), S2MPU-v9 allows DMA by clearing protection per VID.
     // tokay's HSI0 block is v9; this is REG_NS_V9_CTRL_PROT_EN_PER_VID_CLR.
+#ifndef TOKAY_USB_KEEP_S2MPU
     if (s2mpu && probe_write32(s2mpu + 0x54u, 0xffu)) return -17;
+#else
+    /* A diagnostic build: the S2MPU keeps protecting, so a DMA that leaves the
+     * Supervisor's RAM is blocked instead of writing wherever it lands. */
+    (void)s2mpu;
+#endif
     USB_DSB();
 
     // The PHY the controller's UTMI port runs on, brought up the way the gs
