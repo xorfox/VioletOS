@@ -54,8 +54,10 @@ static inline void resetTimer(void)
     if (getCurrentCPUIndex() == 0)
 #endif
     {
+#ifdef TOKAY_STARTUP_REPORT
         extern volatile unsigned long tokay_ticks;
         tokay_ticks = tokay_el1_ticks;
+#endif
         tokay_el1_ticks++;
         if (tokay_el1_ticks >= (unsigned long)TOKAY_EL1_TIMEOUT_TICKS)
             halt();

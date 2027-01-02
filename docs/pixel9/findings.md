@@ -928,6 +928,13 @@ does reach the Mac and a zero is a real zero.
   them to 16 KiB and 8 KiB did not change the fault. The outcome also varies
   between runs - one trial reported a Supervisor stop (52) and the next a fault -
   so it is a race.
+- **The arming, the instrumentation and the loader are ruled out too.** With
+  the endpoint programmed but never armed the fault persists (marker 17); a
+  build with no report instrumentation at all still ends its trial about 38
+  seconds into the hold; and the loader zeroes the whole 4 MiB root window
+  before copying `root.bin`, so the root task's stack area is clean. Every
+  exclusion now points at the kernel's own context save and restore path,
+  which this tree patches in `head.S` and `boot.c`.
 - **The context keeps its shape, and neither the GPU nor the timekeeper is the
   trigger.** 19 of the faulting thread's 37 saved registers are non-zero, so
   the context was not written over wholesale. Removing the GPU package from the

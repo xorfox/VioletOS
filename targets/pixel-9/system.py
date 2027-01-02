@@ -88,6 +88,9 @@ def build(out: Path, timeout_sec: int = 60, cores: int = 1, console: str = "ramo
         pa = os.environ.get("VIOLET_TOKAY_STARTUP_CAL_PA", "0xa0641770")
         defines.append("-DTOKAY_STARTUP_CAL=1")
         defines.append(f"-DTOKAY_STARTUP_CAL_PA={pa}ul")
+    if os.environ.get("VIOLET_TOKAY_USB_NO_ARM") == "1":
+        # A diagnostic build: the USB endpoint is programmed but never armed.
+        defines.append("-DTOKAY_USB_NO_ARM=1")
     if os.environ.get("VIOLET_TOKAY_USB_KEEP_S2MPU") == "1":
         # A diagnostic build: the S2MPU is not opened for the USB endpoint's DMA.
         defines.append("-DTOKAY_USB_KEEP_S2MPU=1")

@@ -11,6 +11,20 @@
 #include <tokay-diagnostic.h>
 #include <machine.h>
 
+/* The fault records the kernel's fault hook writes, and the tick count its
+ * report path reads. They are defined here in every build, because the hook and
+ * the tick are patched in unconditionally. */
+volatile unsigned long tokay_fault_info;
+volatile unsigned long tokay_fault_lr;
+volatile unsigned long tokay_fault_sp;
+volatile unsigned long tokay_fault_esr;
+volatile unsigned long tokay_fault_addr;
+volatile unsigned long tokay_root_tcb;
+volatile unsigned long tokay_fault_tcb;
+volatile unsigned long tokay_fault_nonzero;
+volatile unsigned long tokay_ticks;
+volatile unsigned tokay_report_halt;
+
 #ifdef CONFIG_PRINTING
 static struct plog kernel_log;
 static int log_ready;
@@ -63,35 +77,6 @@ static void startup_char(unsigned char c)
  * function body, and #pragma once would otherwise leave this file without a
  * file-scope declaration for the definition below. */
 unsigned tokay_startup_report_value(void);
-
-/* Set by the report's own halt, so halt() can tell a kernel panic or a timeout
- * halt from the one the report asked for. */
-volatile unsigned tokay_report_halt;
-volatile unsigned long tokay_ticks;
-/* The fault a thread took: the type in the high half, the address in the low
- * half. A root-task fault has no handler, so it becomes a double fault and
- * halts the kernel; this is what the halt then reports. */
-volatile unsigned long tokay_fault_info;
-/* The faulting thread's link register: the return address the call it was in would
- * have used, which separates a corrupted return address from a call through a
- * bad pointer. */
-volatile unsigned long tokay_fault_lr;
-/* The faulting thread's stack pointer: a stack inside the catalog says a return
- * address was overwritten, a normal one says the call's target is bad. */
-volatile unsigned long tokay_fault_sp;
-/* The exception syndrome register of a user exception: on ARM c_traps.c passes the
- * ESR as handleUserLevelFault's first argument, and its EC field (bits 26-31)
- * names the exception class. */
-volatile unsigned long tokay_fault_esr;
-/* A cap fault's capability address, or a VM fault's address: the slot or page the
- * thread's syscall could not resolve. */
-volatile unsigned long tokay_fault_addr;
-/* The initial thread's TCB and the faulting thread's, to tell the root task from
- * the threads it started. */
-volatile unsigned long tokay_root_tcb;
-volatile unsigned long tokay_fault_tcb;
-/* How many of the faulting thread's saved registers are non-zero. */
-volatile unsigned long tokay_fault_nonzero;
 
 unsigned tokay_startup_report_value(void)
 {

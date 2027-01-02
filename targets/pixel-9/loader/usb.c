@@ -350,6 +350,12 @@ static int tokay_usb_init(u64 base, u64 s2mpu, struct plog *log) {
     if (usb_read(USB_GEVNTCOUNT, &value)) return -9;
     if ((value & 0xffffu) && usb_write(USB_GEVNTCOUNT, value & 0xffffu)) return -10;
 
+#ifdef TOKAY_USB_NO_ARM
+    /* A diagnostic build: the controller's registers are programmed but the
+     * endpoint is never armed - no DCFG, no endpoint commands, no DALEPENA, no
+     * setup TRB and no DCTL run. */
+    return -100;
+#endif
     if (usb_write(USB_DCFG, (1u << 17)) || usb_write(USB_DEVTEN, 0x07u | (1u << 9))) return -11;
     if (usb_depcmd(0, 9, 0, 0, 0) & USB_CMD_FAILED) return -12;
     u32 p0 = 64u << 3;
