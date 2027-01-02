@@ -257,6 +257,25 @@ does reach the Mac and a zero is a real zero.
   two revisions `dhd_pcie.c` special-cases, and the driver's "temp fix for
   SOCI_NCI" RAM base for this chip is 0x2A0000 - the offset that just proved
   writable.
+- **Two more facts from the driver that the probe now implements.** The
+  chip's revision is bits 19:16 of chipcommon's chip id register
+  (`CID_REV_MASK 0x000f0000`), so this handset is revision 5 - and revision 2
+  and 5 need a cold-start workaround before anything else: with the BAR0
+  window on the PMU (`0x18018000`), set bit 6 of the subsystem control register
+  (configuration 0x88), select `RegulatorControlAddr` (0x658) through the
+  indirect access registers (configuration 0x98 and 0x9c), write `PMU_VREG11`
+  (0xb), select `RegulatorControlData` (0x65c) and write
+  `PMU_PFM_KICKSTART_ENABLE` (0x12000), then restore the window and clear the
+  bit. The nvram goes below the top of RAM with a length token in the last
+  word: the size in 32-bit words, with its complement in the upper half. The
+  ARM's DMP control register is written the way `nci_core_cflags` writes it:
+  the clock bits (`SICF_FGC`, `SICF_CLOCK_EN`) stay and every other bit becomes
+  the requested value, then the write is polled back.
+- **Built and waiting for the handset.** `--wifi-asr` runs the workaround on its
+  own; `--wifi-download` runs the whole sequence with the firmware and nvram
+  embedded in the loader (2,612,136 bytes with the b1 firmware and its cal
+  file) and takes the ARM core's DMP control address as a parameter, which
+  `erom_parse.py` prints from a `--wifi-erom` trial's log. Neither has run yet.
 - **The driver's download sequence, read from the published `dhd_pcie.c`.**
   Enter download state: point BAR1's window at backplane 0, find the ARM core
   (CR4 or CA7) and `si_core_reset(SICF_CPUHALT, SICF_CPUHALT)`. Download: write

@@ -115,7 +115,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           aoc_efw_no_translate=False, aoc_efw_s2mpu=False, aoc_nanoapp=None,
           aoc_efw_union=6, aoc_efw_cal=None, aoc_efw_ctrl=None, aoc_efw_chunk=0,
           aoc_fw=None, usb_report=False, usb_report_mode=False, usb_report_value=False,
-          radio_usb_log=0):
+          radio_usb_log=0, wifi_asr=False, wifi_download=False, wifi_arm_dmpctrl=None,
+          wifi_firmware=None, wifi_nvram=None, wifi_ram_base=0x2a0000, wifi_ram_size=0x320000):
     out.mkdir(parents=True, exist_ok=True)
     if usb and (qemu or stage):
         sys.exit("pixel-9: --usb currently supports only the on-handset probe")
@@ -468,6 +469,15 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
             flags.append("-DTOKAY_WIFI_BP_MAP")
         if wifi_erom:
             flags.append("-DTOKAY_WIFI_EROM")
+        if wifi_asr:
+            flags.append("-DTOKAY_WIFI_ASR")
+        if wifi_download:
+            if wifi_arm_dmpctrl is None:
+                sys.exit("pixel-9: --wifi-download needs --wifi-arm-dmpctrl: the ARM core's DMP control "
+                         "register, which erom_parse.py prints from a --wifi-erom trial's log")
+            flags += ["-DTOKAY_WIFI_DOWNLOAD", f"-DTOKAY_WIFI_ARM_DMPCTRL={wifi_arm_dmpctrl:#x}ull"]
+        if wifi_asr or wifi_download:
+            flags += [f"-DWIFI_RAM_BASE={wifi_ram_base:#x}u", f"-DWIFI_RAM_SIZE={wifi_ram_size:#x}u"]
         if wifi_force_clocks:
             flags.append("-DTOKAY_WIFI_FORCE_CLOCKS")
     if display_probe:
@@ -519,6 +529,32 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         aocfw_obj = out / "aocfw.o"
         subprocess.run([*flags, "-c", str(out / "aocfw.S"), "-o", str(aocfw_obj)], check=True)
         objects.append(str(aocfw_obj))
+    if wifi_firmware:
+        firmware = Path(wifi_firmware).resolve()
+        if not firmware.is_file():
+            sys.exit(f"pixel-9: --wifi-firmware file not found: {firmware}")
+        (out / "wififw.S").write_text(
+            '.section .rodata\n.balign 8\n'
+            '.global tokay_wifi_fw_start,tokay_wifi_fw_size\n'
+            f'tokay_wifi_fw_size:\n.word {firmware.stat().st_size}\n'
+            'tokay_wifi_fw_start:\n'
+            f'.incbin "{firmware}"\n')
+        wififw_obj = out / "wififw.o"
+        subprocess.run([*flags, "-c", str(out / "wififw.S"), "-o", str(wififw_obj)], check=True)
+        objects.append(str(wififw_obj))
+    if wifi_nvram:
+        nvram = Path(wifi_nvram).resolve()
+        if not nvram.is_file():
+            sys.exit(f"pixel-9: --wifi-nvram file not found: {nvram}")
+        (out / "wifinv.S").write_text(
+            '.section .rodata\n.balign 8\n'
+            '.global tokay_wifi_nv_start,tokay_wifi_nv_size\n'
+            f'tokay_wifi_nv_size:\n.word {nvram.stat().st_size}\n'
+            'tokay_wifi_nv_start:\n'
+            f'.incbin "{nvram}"\n')
+        wifinv_obj = out / "wifinv.o"
+        subprocess.run([*flags, "-c", str(out / "wifinv.S"), "-o", str(wifinv_obj)], check=True)
+        objects.append(str(wifinv_obj))
     if aoc_nanoapp:
         nanoapp = Path(aoc_nanoapp).resolve()
         if not nanoapp.is_file():
@@ -783,6 +819,21 @@ def main():
                    help="with --wifi-bringup --wifi-stage 2 --wifi-link-once --wifi-endpoint-byte, read the "
                         "endpoint's backplane window register (0 = 0x80, 1 = 0x84, 2 = 0x8c) and report a byte")
     p.add_argument("--wifi-bp-byte", type=int, default=0, help="which byte of --wifi-bp-reg to report (0-3)")
+    p.add_argument("--wifi-asr", action="store_true",
+                   help="with --wifi-mem, apply the driver's cold-start workaround for 4390 chip revision 2 and 5 "
+                        "(the PMU regulator kickstart through the indirect backplane access path)")
+    p.add_argument("--wifi-download", action="store_true",
+                   help="with --wifi-mem --wifi-firmware --wifi-nvram --wifi-arm-dmpctrl, run the driver's whole "
+                        "download: the workaround, the ARM halted, the firmware, the nvram, the reset vector, the "
+                        "ARM released, then poll the chip's shared-structure word")
+    p.add_argument("--wifi-arm-dmpctrl", type=lambda text: int(text, 0),
+                   help="the ARM core's DMP control register, a backplane address erom_parse.py prints")
+    p.add_argument("--wifi-firmware", help="the firmware image to download into the chip's RAM")
+    p.add_argument("--wifi-nvram", help="the nvram (bcmdhd.cal) file to write below the top of the chip's RAM")
+    p.add_argument("--wifi-ram-base", type=lambda text: int(text, 0), default=0x2a0000,
+                   help="the chip's RAM base inside its memory BAR (default 0x2a0000)")
+    p.add_argument("--wifi-ram-size", type=lambda text: int(text, 0), default=0x320000,
+                   help="the chip's RAM size (default 0x320000)")
     p.add_argument("--wifi-erom", action="store_true",
                    help="with --wifi-mem, dump the chip's core table: EROM1 (two words per core), EROM2 (the "
                         "interface and address descriptors) and the OOBR, from chipcommon's EromPtrOffset")
@@ -891,7 +942,10 @@ def main():
           args.bt_after_wifi, args.aoc_scan, args.aoc_efw, args.aoc_efw_stage,
           args.aoc_efw_scan, args.aoc_efw_no_translate, args.aoc_efw_s2mpu,
           args.aoc_nanoapp, args.aoc_efw_union, args.aoc_efw_cal, args.aoc_efw_ctrl,
-          args.aoc_efw_chunk, args.aoc_fw, usb_report=args.usb_report, radio_usb_log=args.radio_usb_log)
+          args.aoc_efw_chunk, args.aoc_fw, usb_report=args.usb_report, radio_usb_log=args.radio_usb_log,
+          wifi_asr=args.wifi_asr, wifi_download=args.wifi_download, wifi_arm_dmpctrl=args.wifi_arm_dmpctrl,
+          wifi_firmware=args.wifi_firmware, wifi_nvram=args.wifi_nvram,
+          wifi_ram_base=args.wifi_ram_base, wifi_ram_size=args.wifi_ram_size)
 
 
 if __name__ == "__main__":

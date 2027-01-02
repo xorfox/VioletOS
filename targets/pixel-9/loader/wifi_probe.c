@@ -78,6 +78,12 @@ static int wifi_pin_output(unsigned pin, int level) {
 // The host addresses the endpoint's three memory BARs are assigned: below the
 // configuration window, which stays where the device tree puts it.
 #define WIFI_MEM_BASE 0x60000000ul
+#ifndef WIFI_RAM_BASE
+#define WIFI_RAM_BASE 0x2a0000u
+#endif
+#ifndef WIFI_RAM_SIZE
+#define WIFI_RAM_SIZE 0x320000u
+#endif
 // The 32 KiB window onto the chip's backplane inside BAR0.
 #define WIFI_BP_WINDOW 0x8000u
 __attribute__((unused)) static int wifi_atu_cfg0(void) {
@@ -96,6 +102,68 @@ __attribute__((unused)) static int wifi_atu_cfg0(void) {
     if (probe_write32(WIFI_ELBI + 0x074, 0u)) return 0;
     return 1;
 }
+
+#if defined(TOKAY_WIFI_DOWNLOAD) || defined(TOKAY_WIFI_ASR)
+// The driver's cold-start workaround for 4390 chip revision 2 and 5 (this
+// handset is revision 5): with the BAR0 window on the PMU, turn indirect
+// backplane access on, select the regulator control address register, write
+// PMU_VREG11, select the regulator control data register, write
+// PMU_PFM_KICKSTART_ENABLE, then restore the window and turn indirect access
+// off again. dhd_pcie.c calls it "set asr_pfm_kickstart_en to avoid ASR crash
+// during cold start".
+static int wifi_asr_war(u64 bar0, u64 cfg) {
+    uint32_t ssctrl = 0;
+    if (probe_read32(cfg + 0x88u, &ssctrl)) return 0;
+    out_str("wifi: subsystem control "); out_hex(ssctrl); out_char('\n');
+    if (probe_write32(cfg + 0x80u, 0x18018000u)) return 0;      // PMU_BASE
+    wifi_delay_us(200);
+    {
+        uint32_t pmu = 0;
+        (void)probe_read32(bar0 + 0u, &pmu);
+        out_str("wifi: PMU first word "); out_hex(pmu); out_char('\n');
+    }
+    if (probe_write32(cfg + 0x88u, ssctrl | 0x40u)) return 0;   // BPACCESS enable
+    if (probe_write32(cfg + 0x98u, 0x658u)) return 0;           // RegulatorControlAddr
+    if (probe_write32(cfg + 0x9cu, 0xbu)) return 0;             // PMU_VREG11
+    if (probe_write32(cfg + 0x98u, 0x65cu)) return 0;           // RegulatorControlData
+    if (probe_write32(cfg + 0x9cu, 0x12000u)) return 0;         // PFM kickstart
+    {
+        uint32_t data = 0;
+        (void)probe_read32(cfg + 0x9cu, &data);
+        out_str("wifi: regulator control data "); out_hex(data); out_char('\n');
+    }
+    if (probe_write32(cfg + 0x88u, ssctrl & ~0x40u)) return 0;  // BPACCESS disable
+    if (probe_write32(cfg + 0x80u, 0x18000000u)) return 0;      // si_enum_base
+    out_str("wifi: ASR workaround applied\n");
+    return 1;
+}
+#endif
+
+#ifdef TOKAY_WIFI_DOWNLOAD
+// The ARM core's DMP control register, in the EROM section the BAR0 window maps:
+// the driver's nci_core_cflags writes SICF_CPUHALT there and polls it back.
+static int wifi_arm_dmp(u64 bar0, u64 cfg, uint32_t bits, uint32_t resetbits, uint32_t *readback) {
+    const uint32_t addr = TOKAY_WIFI_ARM_DMPCTRL;
+    // nci_core_cflags(sih, dmp_mask, bits | resetbits) with dmp_mask =
+    // ~(SICF_FGC | SICF_CLOCK_EN): the clock bits stay, every other bit becomes
+    // the requested value.
+    const uint32_t mask = ~(0x0002u | 0x0001u);
+    uint32_t value = 0, want = 0;
+    if (probe_write32(cfg + 0x80u, addr & ~0xfffu)) return 0;
+    wifi_delay_us(200);
+    if (probe_read32(bar0 + (addr & 0xfffu), &value)) return 0;
+    want = (value & ~mask) | (bits | resetbits);
+    if (probe_write32(bar0 + (addr & 0xfffu), want)) return 0;
+    for (unsigned i = 0; i < 1000; i++) {
+        uint32_t now = 0;
+        if (probe_read32(bar0 + (addr & 0xfffu), &now)) return 0;
+        if (now == want) { if (readback) *readback = now; return 1; }
+        wifi_delay_us(10);
+    }
+    if (readback) *readback = value;
+    return 0;
+}
+#endif
 
 static int wifi_clkreq_function(void) {
     uint32_t con = 0;
@@ -749,6 +817,126 @@ int tokay_wifi_bringup(void) {
             (void)probe_write32(WIFI_CFG_BASE + 0x84u, 0u);
             out_str("wifi: BAR1 window back at 0\n");
             return 0;
+        }
+#endif
+#ifdef TOKAY_WIFI_ASR
+        // The cold-start workaround this chip revision needs, on its own.
+        {
+            uint32_t before = 0, after = 0;
+            (void)probe_read32(bases[0] + 0u, &before);
+            if (!wifi_asr_war(bases[0], WIFI_CFG_BASE)) {
+                out_str("wifi: the ASR workaround failed\n");
+                return 0;
+            }
+            (void)probe_read32(bases[0] + 0u, &after);
+            out_str("wifi: chipcommon first word "); out_hex(before);
+            out_str(" then "); out_hex(after); out_char('\n');
+            return 1;
+        }
+#endif
+#ifdef TOKAY_WIFI_DOWNLOAD
+        // The driver's download, in the order dhd_pcie.c does it: the cold-start
+        // workaround, the ARM halted through its DMP control register, the last
+        // word of RAM cleared for the shared structure, the firmware at the RAM
+        // base, the nvram just below the top of RAM with its length token in the
+        // last word, the reset vector at backplane address 0, then the halt
+        // released and the last word polled for the chip's answer.
+        {
+            extern const uint32_t tokay_wifi_fw_size;
+            extern const uint32_t tokay_wifi_nv_size;
+            extern const unsigned char tokay_wifi_fw_start[];
+            extern const unsigned char tokay_wifi_nv_start[];
+            const uint32_t ram_base = WIFI_RAM_BASE, ram_size = WIFI_RAM_SIZE;
+            const uint32_t last_word = ram_base + ram_size - 4u;
+            uint32_t dmp = 0;
+
+            if (!wifi_asr_war(bases[0], WIFI_CFG_BASE)) {
+                out_str("wifi: the ASR workaround failed\n");
+                return 0;
+            }
+            if (!wifi_arm_dmp(bases[0], WIFI_CFG_BASE, 0x20u, 0x20u, &dmp)) {
+                out_str("wifi: the ARM did not halt; dmpctrl "); out_hex(dmp); out_char('\n');
+                return 3;
+            }
+            out_str("wifi: ARM halted, dmpctrl "); out_hex(dmp); out_char('\n');
+            if (probe_write32(bases[1] + last_word, 0u)) {
+                out_str("wifi: the shared-structure word write failed\n");
+                return 0;
+            }
+            {
+                uint32_t size = tokay_wifi_fw_size, words = (size + 3u) / 4u;
+                out_str("wifi: firmware "); out_dec(size); out_str(" bytes\n");
+                for (uint32_t i = 0; i < words; i++) {
+                    const unsigned char *p = tokay_wifi_fw_start + 4u * i;
+                    uint32_t value = 0;
+                    for (unsigned b = 0; b < 4; b++) {
+                        uint32_t at = 4u * i + b;
+                        value |= (uint32_t)(at < size ? p[b] : 0xffu) << (8u * b);
+                    }
+                    if (probe_write32(bases[1] + ram_base + 4u * i, value)) {
+                        out_str("wifi: firmware write failed at "); out_hex(4u * i); out_char('\n');
+                        return 0;
+                    }
+                    if ((i & 0x3fffu) == 0u) {
+                        out_str("wifi:   wrote "); out_hex(4u * i); out_char('\n');
+                    }
+                }
+            }
+            {
+                uint32_t size = tokay_wifi_nv_size;
+                uint32_t varsize = (size + 3u) & ~3u;
+                uint32_t varaddr = ram_base + (ram_size - 4u) - varsize;
+                for (uint32_t i = 0; i < varsize / 4u; i++) {
+                    const unsigned char *p = tokay_wifi_nv_start + 4u * i;
+                    uint32_t value = 0;
+                    for (unsigned b = 0; b < 4; b++) {
+                        uint32_t at = 4u * i + b;
+                        value |= (uint32_t)(at < size ? p[b] : 0u) << (8u * b);
+                    }
+                    if (probe_write32(bases[1] + varaddr + 4u * i, value)) {
+                        out_str("wifi: nvram write failed\n");
+                        return 0;
+                    }
+                }
+                uint32_t varsizew = varsize / 4u;
+                varsizew = (~varsizew << 16) | (varsizew & 0xffffu);
+                if (probe_write32(bases[1] + last_word, varsizew)) {
+                    out_str("wifi: the length token write failed\n");
+                    return 0;
+                }
+                out_str("wifi: nvram at "); out_hex(varaddr);
+                out_str(" token "); out_hex(varsizew); out_char('\n');
+            }
+            {
+                const unsigned char *p = tokay_wifi_fw_start;
+                uint32_t resetinstr = (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+                                      ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+                uint32_t back = 0;
+                out_str("wifi: reset vector "); out_hex(resetinstr); out_char('\n');
+                if (probe_write32(bases[1] + 0u, resetinstr)) {
+                    out_str("wifi: the FLOPS write failed\n");
+                    return 0;
+                }
+                (void)probe_read32(bases[1] + 0u, &back);
+                out_str("wifi: FLOPS readback "); out_hex(back); out_char('\n');
+            }
+            if (!wifi_arm_dmp(bases[0], WIFI_CFG_BASE, 0u, 0u, &dmp)) {
+                out_str("wifi: the ARM did not release; dmpctrl "); out_hex(dmp); out_char('\n');
+                return 3;
+            }
+            out_str("wifi: ARM released, dmpctrl "); out_hex(dmp); out_char('\n');
+            for (unsigned i = 0; i < 50; i++) {
+                uint32_t alive = 0;
+                wifi_delay_us(100000);
+                if (probe_read32(bases[1] + last_word, &alive)) break;
+                out_str("wifi:   shared word "); out_hex(alive); out_char('\n');
+                if (alive != 0u && alive != 0xffffffffu) {
+                    out_str("wifi: the chip answered\n");
+                    return 2;
+                }
+            }
+            out_str("wifi: the chip did not answer\n");
+            return 1;
         }
 #endif
 #ifdef TOKAY_WIFI_BAR_CHECK
