@@ -52,6 +52,7 @@ void NORETURN NO_INLINE VISIBLE halt(void)
         extern volatile unsigned long tokay_fault_addr;
         extern volatile unsigned long tokay_root_tcb;
         extern volatile unsigned long tokay_fault_tcb;
+        extern volatile unsigned long tokay_fault_nonzero;
         /* The caller's address, so the length can say which call site halted:
          * 100 + its low byte, which decodes with --step 0.1. */
         unsigned long caller = (unsigned long)__builtin_return_address(0);
@@ -70,6 +71,9 @@ void NORETURN NO_INLINE VISIBLE halt(void)
              * the low-bits build this gives the whole page number, and the two
              * builds share root.bin, so their readings combine. */
             tenths = 20u + 100u + ((pc >> 17) & 31u);
+#elif defined(TOKAY_FAULT_NONZERO)
+            /* How many of the faulting thread's 37 saved registers are non-zero. */
+            tenths = 20u + 100u + (tokay_fault_nonzero & 63u);
 #elif defined(TOKAY_FAULT_THREAD)
             /* 101 when the faulting thread is the root task, 160 when it is one of
              * the threads the root task started (the timekeeper or its guard): the

@@ -928,6 +928,14 @@ does reach the Mac and a zero is a real zero.
   them to 16 KiB and 8 KiB did not change the fault. The outcome also varies
   between runs - one trial reported a Supervisor stop (52) and the next a fault -
   so it is a race.
+- **The context keeps its shape, and neither the GPU nor the timekeeper is the
+  trigger.** 19 of the faulting thread's 37 saved registers are non-zero, so
+  the context was not written over wholesale. Removing the GPU package from the
+  catalog does not remove the fault (it moves earlier, to marker 20), and
+  neither does removing the timekeeper and its guard (marker 21, right after
+  the USB controller's bring-up). So the corruption is in the root task's own
+  path, immediately after `tokay_usb_init` returns, and it is not the
+  controller's DMA.
 - **Neither the three TCB writers nor the controller's DMA corrupts it.** The
   three `seL4_TCB_WriteRegisters` call sites are handed `p->task.thread`,
   `tk_guard` and the timekeeper's `tcb` - never the root task's

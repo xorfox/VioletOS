@@ -90,6 +90,8 @@ volatile unsigned long tokay_fault_addr;
  * the threads it started. */
 volatile unsigned long tokay_root_tcb;
 volatile unsigned long tokay_fault_tcb;
+/* How many of the faulting thread's saved registers are non-zero. */
+volatile unsigned long tokay_fault_nonzero;
 
 unsigned tokay_startup_report_value(void)
 {

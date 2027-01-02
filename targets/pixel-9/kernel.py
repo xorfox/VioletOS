@@ -152,6 +152,16 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
         "        tokay_fault_sp = (unsigned long)getRegister(tptr, SP_EL0);\n"
         "        extern volatile unsigned long tokay_fault_tcb;\n"
         "        tokay_fault_tcb = (unsigned long)tptr;\n"
+        "        {\n"
+        "            /* How many of the 37 saved registers are non-zero: a context\n"
+        "             * that was written over looks like data, one that was merely\n"
+        "             * restored from the wrong place keeps its shape. */\n"
+        "            extern volatile unsigned long tokay_fault_nonzero;\n"
+        "            unsigned long n = 0, r;\n"
+        "            for (r = 0; r < n_contextRegisters; r++)\n"
+        "                if (getRegister(tptr, (register_t)r)) n++;\n"
+        "            tokay_fault_nonzero = n;\n"
+        "        }\n"
         "        extern volatile unsigned long tokay_fault_addr;\n"
         "        if (type == seL4_Fault_CapFault) {\n"
         "            tokay_fault_addr = (unsigned long)seL4_Fault_CapFault_get_address(current_fault);\n"
@@ -210,6 +220,9 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
         diagnostic += '#define TOKAY_HOLD_MARKER "TOKAY-WIRE\\n"\n'
     elif os.environ.get("VIOLET_TOKAY_HOLD_BEFORE_RESTORE") == "1":
         diagnostic += '#define TOKAY_HOLD_MARKER "TOKAY-RESTORE\\n"\n#define TOKAY_EMIT_RESTORE_MARKER 1\n'
+    if os.environ.get("VIOLET_TOKAY_FAULT_NONZERO") == "1":
+        # An unrequested halt reports how many saved registers are non-zero.
+        diagnostic += "#define TOKAY_FAULT_NONZERO 1\n"
     if os.environ.get("VIOLET_TOKAY_FAULT_THREAD") == "1":
         # An unrequested halt reports whether the faulting thread is the root
         # task or one the root task started.
