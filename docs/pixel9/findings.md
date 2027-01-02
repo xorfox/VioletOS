@@ -928,6 +928,12 @@ does reach the Mac and a zero is a real zero.
   them to 16 KiB and 8 KiB did not change the fault. The outcome also varies
   between runs - one trial reported a Supervisor stop (52) and the next a fault -
   so it is a race.
+- **Neither the router store nor the kernel's stack size is the cause.** With
+  `GICD_IROUTER<n>` written by one 64-bit store - the upstream form - the fault
+  persists (marker 20). The kernel's stack was seL4's default, 12 bits (4 KiB);
+  at 14 bits (16 KiB) the fault persists as well (marker 19). Every named
+  suspect is now excluded, and the fault stays intermittent with a position
+  that drifts with what the build does.
 - **`vspace.c` shows no deviation; `gic_v3.c` has one on the interrupt path.**
   The `TOKAY-ABORT` diagnostic in `handleVMFault` only reads - an `at s1e0r`
   and three `mrs` - and changes no PTE or TLB state, and `makeUserPagePTE` is

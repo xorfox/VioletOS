@@ -220,6 +220,10 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
         diagnostic += '#define TOKAY_HOLD_MARKER "TOKAY-WIRE\\n"\n'
     elif os.environ.get("VIOLET_TOKAY_HOLD_BEFORE_RESTORE") == "1":
         diagnostic += '#define TOKAY_HOLD_MARKER "TOKAY-RESTORE\\n"\n#define TOKAY_EMIT_RESTORE_MARKER 1\n'
+    if os.environ.get("VIOLET_TOKAY_GIC_ROUTER_64") == "1":
+        # A diagnostic build: GICD_IROUTER<n> is written with one 64-bit store,
+        # the upstream form, instead of gic_v3.c's two 32-bit halves.
+        diagnostic += "#define TOKAY_GIC_ROUTER_64 1\n"
     if os.environ.get("VIOLET_TOKAY_FAULT_NONZERO") == "1":
         # An unrequested halt reports how many saved registers are non-zero.
         diagnostic += "#define TOKAY_FAULT_NONZERO 1\n"
@@ -302,6 +306,11 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
         # which seL4 delivers as a user exception and - with no fault handler -
         # a double fault that halts the kernel.
         "KernelArmExportPTMRUser": "ON",
+        # The kernel's own stack. A fault taken while another fault is being
+        # handled - a double fault, which is what a root-task fault with no
+        # handler becomes - runs the fault path twice on the same stack, and the
+        # root task's saved context lives on it. The default is 12 bits (4 KiB).
+        "KernelStackBits": os.environ.get("VIOLET_TOKAY_KERNEL_STACK_BITS", "14"),
         "KernelAllowSMCCalls": "ON",
         "KernelMaxNumNodes": str(cores),
         "KernelRootCNodeSizeBits": "16",

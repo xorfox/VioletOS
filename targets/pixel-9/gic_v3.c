@@ -208,7 +208,7 @@ __attribute__((unused)) BOOT_CODE static void dist_init(void)
     /* Route all global IRQs to this CPU */
     affinity = mpidr_to_gic_affinity();
     for (i = SPI_START; i < nr_lines; i++) {
-#ifdef CONFIG_PLAT_TOKAY
+#if defined(CONFIG_PLAT_TOKAY) && !defined(TOKAY_GIC_ROUTER_64)
         volatile uint32_t *router = (volatile uint32_t *)&gic_dist->iroutern[i - SPI_START];
         router[0] = (uint32_t)affinity;
         router[1] = (uint32_t)(affinity >> 32);
