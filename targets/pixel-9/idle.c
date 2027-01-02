@@ -49,6 +49,7 @@ void NORETURN NO_INLINE VISIBLE halt(void)
         extern volatile unsigned long tokay_fault_lr;
         extern volatile unsigned long tokay_fault_sp;
         extern volatile unsigned long tokay_fault_esr;
+        extern volatile unsigned long tokay_fault_addr;
         /* The caller's address, so the length can say which call site halted:
          * 100 + its low byte, which decodes with --step 0.1. */
         unsigned long caller = (unsigned long)__builtin_return_address(0);
@@ -67,6 +68,10 @@ void NORETURN NO_INLINE VISIBLE halt(void)
              * the low-bits build this gives the whole page number, and the two
              * builds share root.bin, so their readings combine. */
             tenths = 20u + 100u + ((pc >> 17) & 31u);
+#elif defined(TOKAY_FAULT_ADDR)
+            /* A cap fault's capability address, or a VM fault's address: the page
+             * it lies on, so the slot or the mapping can be found. */
+            tenths = 20u + 100u + ((tokay_fault_addr >> 12) & 31u);
 #elif defined(TOKAY_FAULT_ESR)
             /* The exception class, the ESR's EC field (bits 26-31), at half a
              * second per unit so the channel's jitter cannot blur neighbouring

@@ -150,6 +150,12 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
         "        tokay_fault_lr = (unsigned long)getRegister(tptr, LR);\n"
         "        extern volatile unsigned long tokay_fault_sp;\n"
         "        tokay_fault_sp = (unsigned long)getRegister(tptr, SP_EL0);\n"
+        "        extern volatile unsigned long tokay_fault_addr;\n"
+        "        if (type == seL4_Fault_CapFault) {\n"
+        "            tokay_fault_addr = (unsigned long)seL4_Fault_CapFault_get_address(current_fault);\n"
+        "        } else if (type == seL4_Fault_VMFault) {\n"
+        "            tokay_fault_addr = (unsigned long)seL4_Fault_VMFault_get_address(current_fault);\n"
+        "        }\n"
         "        tokay_fault_info = (type << 32) | (pc & 0xfffffffful);\n"
         "    }\n"
     )
@@ -202,6 +208,10 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
         diagnostic += '#define TOKAY_HOLD_MARKER "TOKAY-WIRE\\n"\n'
     elif os.environ.get("VIOLET_TOKAY_HOLD_BEFORE_RESTORE") == "1":
         diagnostic += '#define TOKAY_HOLD_MARKER "TOKAY-RESTORE\\n"\n#define TOKAY_EMIT_RESTORE_MARKER 1\n'
+    if os.environ.get("VIOLET_TOKAY_FAULT_ADDR") == "1":
+        # An unrequested halt reports a cap fault's capability address, or a VM
+        # fault's address, instead of the fault's type and page.
+        diagnostic += "#define TOKAY_FAULT_ADDR 1\n"
     if os.environ.get("VIOLET_TOKAY_FAULT_ESR") == "1":
         # An unrequested halt reports the user exception's class (the ESR's EC).
         diagnostic += "#define TOKAY_FAULT_ESR 1\n"

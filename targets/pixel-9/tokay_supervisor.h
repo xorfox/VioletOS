@@ -262,6 +262,10 @@ static void tokay_map_devices(void) {
     for (unsigned i = 0; i < tokay_touch_count; i++) {
       /* AArch64 has no 64 KiB frame: a 64 KiB window is sixteen 4 KiB pages,
        * which is what map_device_rights() made of it before. */
+      /* The allocator's own free-slot check, which this loop did not have: a
+       * slot past boot->empty.end is not a capability address the root CNode
+       * resolves, and the syscall that names it takes a cap fault. */
+      if (next_slot >= boot->empty.end) stop();
       seL4_CPtr frame = next_slot++;
       check(seL4_Untyped_Retype(tokay_touch[i].cap, seL4_ARM_SmallPageObject, 0,
                                 seL4_CapInitThreadCNode, 0, 0, frame, 1));

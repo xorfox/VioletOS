@@ -83,6 +83,9 @@ volatile unsigned long tokay_fault_sp;
  * ESR as handleUserLevelFault's first argument, and its EC field (bits 26-31)
  * names the exception class. */
 volatile unsigned long tokay_fault_esr;
+/* A cap fault's capability address, or a VM fault's address: the slot or page the
+ * thread's syscall could not resolve. */
+volatile unsigned long tokay_fault_addr;
 
 unsigned tokay_startup_report_value(void)
 {
