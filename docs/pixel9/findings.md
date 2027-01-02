@@ -998,6 +998,13 @@ does reach the Mac and a zero is a real zero.
   and can write memory is the display engine's scanout (the DPP and DECON windows
   are mapped and `tokay_display_map()` runs before the health loop) and Touch's
   windows.
+- **With the trap gone, the trial ends on a failed `check()` in the Touch
+  mapping.** The stop code read 46, which the channel's jitter puts at 44 or
+  48 - a check at lines 272-303 - and the only checks in that window that are
+  compiled are `tokay_supervisor.h:266` and `:268`, the retype and the map of
+  the Touch windows this session added. The stop report does not carry the
+  failed check's error code yet, which is what tells a retype failure from a
+  map failure.
 - **The trap was `dc civac` at EL0: the kernel cleared UCI after setting it.**
   Re-read at half a second per unit, the exception class is exactly **24**,
   `0x18` - a trapped MSR, MRS or system instruction - and this kernel routes
