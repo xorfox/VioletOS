@@ -68,6 +68,10 @@ void NORETURN NO_INLINE VISIBLE halt(void)
              * the low-bits build this gives the whole page number, and the two
              * builds share root.bin, so their readings combine. */
             tenths = 20u + 100u + ((pc >> 17) & 31u);
+#elif defined(TOKAY_FAULT_CONST)
+            /* A known value, so the trial's length measures the overhead around
+             * the hold for this build instead of the fault. */
+            tenths = 20u + 100u + 20u;
 #elif defined(TOKAY_FAULT_ADDR)
             /* A cap fault's capability address, or a VM fault's address: the page
              * it lies on, so the slot or the mapping can be found. */

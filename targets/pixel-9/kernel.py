@@ -208,6 +208,10 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
         diagnostic += '#define TOKAY_HOLD_MARKER "TOKAY-WIRE\\n"\n'
     elif os.environ.get("VIOLET_TOKAY_HOLD_BEFORE_RESTORE") == "1":
         diagnostic += '#define TOKAY_HOLD_MARKER "TOKAY-RESTORE\\n"\n#define TOKAY_EMIT_RESTORE_MARKER 1\n'
+    if os.environ.get("VIOLET_TOKAY_FAULT_CONST") == "1":
+        # An unrequested halt reports a known value, which calibrates the
+        # overhead around the hold for this build.
+        diagnostic += "#define TOKAY_FAULT_CONST 1\n"
     if os.environ.get("VIOLET_TOKAY_FAULT_ADDR") == "1":
         # An unrequested halt reports a cap fault's capability address, or a VM
         # fault's address, instead of the fault's type and page.

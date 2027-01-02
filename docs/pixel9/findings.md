@@ -1006,6 +1006,14 @@ does reach the Mac and a zero is a real zero.
   produces: the trial now gets past the Touch windows and ends in the GPU
   block, where the 16-page Open Runtime GPU window is mapped. Which of the
   two it is - a stop or a fault - is the next thing to read.
+- **The overhead has drifted, and the faulting thread's stack pointer is not
+  a stack.** A build that reports a known value (120) decoded as 147 with the
+  old 92.5 s overhead, so this build's overhead is **95.2 s**. With that, the
+  two stack-pointer runs (109.11 s and 109.03 s) decode to page bits 18-19: an
+  address around `0x12000`-`0x13fff` or `0x32000`-`0x33fff`, which is inside the
+  root task's *text*, not any thread's stack. So the faulting thread's stack
+  pointer is corrupted as well as its capability address - its whole context,
+  not one bad syscall.
 - **The slots did not run out; the fault names an address that was never
   allocated.** A marker before the GPU window loop reports the root CNode's
   free slots in 1024-slot units: it read 48, which is about 8,192 slots left, so
