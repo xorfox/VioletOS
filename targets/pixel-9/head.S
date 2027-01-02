@@ -148,6 +148,21 @@ BEGIN_FUNC(_start)
     bic     x4, x4, x20
     msr     SCTLR, x4
 
+    /* EL0 cache maintenance: SCTLR_EL1.UCI (bit 26), UCT (bit 15) and DZE
+     * (bit 14). CR_BITS_CLEAR removes UCI and UCT when
+     * CONFIG_AARCH64_USER_CACHE_ENABLE is off, and the bic runs after the orr,
+     * so they are set here. Without them the Supervisor's `dc civac` - which
+     * cache_sync() uses for every DMA buffer - traps at EL0 as a
+     * system-instruction exception (EC 0x18), which seL4 delivers as a user
+     * exception and, with no fault handler, a double fault that halts the
+     * kernel. */
+    mrs     x4, SCTLR
+    orr     x4, x4, #(1 << 26)      /* UCI */
+    orr     x4, x4, #(1 << 15)      /* UCT */
+    orr     x4, x4, #(1 << 14)      /* DZE */
+    msr     SCTLR, x4
+    isb
+
 #ifdef ENABLE_SMP_SUPPORT
     /* tpidr_el1 has the logic ID of the core, starting from 0 */
     mrs     x6, tpidr_el1

@@ -68,10 +68,13 @@ void NORETURN NO_INLINE VISIBLE halt(void)
              * builds share root.bin, so their readings combine. */
             tenths = 20u + 100u + ((pc >> 17) & 31u);
 #elif defined(TOKAY_FAULT_ESR)
-            /* The exception class, the ESR's EC field (bits 26-31): 0 is an
-             * undefined instruction, 0x20 and 0x21 are breakpoints, 0x24 and
-             * 0x25 watchpoints, 0x01 a trapped WFI or WFE. */
-            tenths = 20u + 100u + ((tokay_fault_esr >> 26) & 63u);
+            /* The exception class, the ESR's EC field (bits 26-31), at half a
+             * second per unit so the channel's jitter cannot blur neighbouring
+             * classes: the trial ends 2 + 0.5 * EC seconds in, which decodes
+             * with --base 2 --step 0.5 as EC itself. This kernel routes only
+             * 0x20, 0x24 and 0x15 (its ESR_EC_LEL_SVC64) to a handler; anything
+             * else reaches the undefined-instruction path. */
+            tenths = 20u + 5u * ((tokay_fault_esr >> 26) & 63u);
 #elif defined(TOKAY_FAULT_PCLOW)
             /* The faulting program counter's bits 2-7: whether the value is
              * four-byte aligned, as a call target is, or not, as an overwritten

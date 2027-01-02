@@ -998,6 +998,17 @@ does reach the Mac and a zero is a real zero.
   and can write memory is the display engine's scanout (the DPP and DECON windows
   are mapped and `tokay_display_map()` runs before the health loop) and Touch's
   windows.
+- **The trap was `dc civac` at EL0: the kernel cleared UCI after setting it.**
+  Re-read at half a second per unit, the exception class is exactly **24**,
+  `0x18` - a trapped MSR, MRS or system instruction - and this kernel routes
+  only `0x20`, `0x24` and `0x15` to a handler, so `0x18` reaches the
+  undefined-instruction path. `head.S` sets `SCTLR_EL1.UCI` through
+  `CR_USER_CACHE_OPS_SET`, but only when `CONFIG_AARCH64_USER_CACHE_ENABLE`
+  is defined; otherwise `CR_BITS_CLEAR` carries UCI and UCT and the `bic`
+  runs after the `orr`, so both end up clear. The Supervisor's `cache_sync()`
+  cleans every DMA buffer with `dc civac`, which then traps at EL0. UCI, UCT
+  and DZE are now set after the clear mask. The trial no longer faults on
+  that instruction; it now ends on a failed `check()` in the root task.
 - **The remaining exception is in the SVC/HVC/SMC class, and no such
   instruction is in the image.** The ESR's EC field read 19, which with the
   channel's jitter is 0x10 to 0x16. Neither the root task's image nor the Open
