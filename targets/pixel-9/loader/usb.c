@@ -372,13 +372,29 @@ static int tokay_usb_init(u64 base, u64 s2mpu, struct plog *log) {
     return 0;
 }
 
+// Polls since the last event, for the recovery below.
+static u32 usb_idle;
+
 static void tokay_usb_poll(void) {
     if (!usb_ready) return;
     usb_polls++;
     u32 count;
     if (usb_read(USB_GEVNTCOUNT, &count)) { usb_ready = 0; return; }
     count &= 0xfffcu;
-    if (count < 4) return;
+    if (count < 4) {
+        // A host that abandoned a transfer - a read that timed out while the
+        // loader was busy - leaves the endpoint waiting for a completion that
+        // never comes. After a long quiet spell, end the transfer and arm the
+        // setup stage again, so the next request is served.
+        if (usb_ep0_state && ++usb_idle > 5000u) {
+            usb_idle = 0;
+            usb_ep0_end(1);
+            usb_ep0_end(0);
+            usb_arm_setup();
+        }
+        return;
+    }
+    usb_idle = 0;
     cache_sync((u64)(uintptr_t)usb_events, sizeof(usb_events));
     while (count >= 4) {
         USB_DSB();

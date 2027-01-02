@@ -601,6 +601,8 @@ void loader_main(u64 image, u64 image_end) {
     // twenty-five seconds, and a patch download takes most of that.
     watchdog_disarm();
 #endif
+
+
     // The report function's own running time is subtracted from the hold, so
     // every image has the same measured length: a sweep of twelve rates takes
     // seconds, and without this its trial read several units long.

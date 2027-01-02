@@ -67,26 +67,30 @@ def main():
     left = time.time()
     deadline = left + args.timeout
 
+    # The gadget is up from before the report, so the log is read as it grows -
+    # and a report that faults still leaves what came before it readable. Reading
+    # stops when the phone is back in Fastboot, which is the end of the trial.
     log = None
-    while time.time() < deadline and log is None:
-        log = read_log(args.host)
-        if log is None:
-            time.sleep(0.5)
+    read_at = None
+    left_bus = False
+    while time.time() < deadline:
+        if not left_bus and not radio_trial.present(args.list_cmd):
+            left_bus = True
+        again = read_log(args.host)
+        if again is not None and (log is None or len(again) > len(log)):
+            log = again
+            if read_at is None:
+                read_at = time.time()
+        # Fastboot is the end of the trial only once the phone has left the bus:
+        # it is still in Fastboot for a moment after `fastboot boot`.
+        # Fastboot or Android both mean the trial is over: a loader that faulted
+        # resets and the phone boots Android.
+        if left_bus and radio_trial.mode() is not None:
+            break
+        time.sleep(3.0)
     if log is None:
         raise SystemExit(f"log_trial: the gadget never answered within {args.timeout} s; "
                          "the image's log phase did not enumerate")
-    read_at = time.time()
-
-    # The log keeps growing while the loader holds: keep reading until it stops.
-    while time.time() < deadline:
-        time.sleep(1.5)
-        again = read_log(args.host)
-        if again is None or len(again) <= len(log):
-            break
-        log = again
-
-    while time.time() < deadline and radio_trial.mode() != "fastboot":
-        time.sleep(1)
     back = time.time()
 
     print(log, end="" if log.endswith("\n") else "\n")

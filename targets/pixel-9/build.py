@@ -115,7 +115,9 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           aoc_efw_no_translate=False, aoc_efw_s2mpu=False, aoc_nanoapp=None,
           aoc_efw_union=6, aoc_efw_cal=None, aoc_efw_ctrl=None, aoc_efw_chunk=0,
           aoc_fw=None, usb_report=False, usb_report_mode=False, usb_report_value=False,
-          radio_usb_log=0, wifi_asr=False, wifi_download=False, wifi_erom_walk=False, wifi_arm_dmpctrl=None,
+          radio_usb_log=0, wifi_asr=False, wifi_download=False, wifi_erom_walk=False, wifi_release_steps=None, wifi_stop_at=None, wifi_dmp_no_verify=False, wifi_no_wrapper_reset=False,
+          wifi_no_dance=False, wifi_soft_reset=False, wifi_reset_all_interfaces=False,
+          wifi_arm_dmpctrl=None,
           wifi_firmware=None, wifi_nvram=None, wifi_ram_base=0x2a0000, wifi_ram_size=0x320000):
     out.mkdir(parents=True, exist_ok=True)
     if usb and (qemu or stage):
@@ -478,6 +480,20 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
                 flags.append(f"-DTOKAY_WIFI_ARM_DMPCTRL={wifi_arm_dmpctrl:#x}ull")
         if wifi_erom_walk:
             flags.append("-DTOKAY_WIFI_EROM_WALK")
+        if wifi_release_steps is not None:
+            flags.append(f"-DTOKAY_WIFI_RELEASE_STEPS={wifi_release_steps}")
+        if wifi_stop_at is not None:
+            flags.append(f"-DTOKAY_WIFI_STOP_AT={wifi_stop_at}")
+        if wifi_dmp_no_verify:
+            flags.append("-DTOKAY_WIFI_DMP_NO_VERIFY")
+        if wifi_no_wrapper_reset:
+            flags.append("-DTOKAY_WIFI_NO_WRAPPER_RESET")
+        if wifi_no_dance:
+            flags.append("-DTOKAY_WIFI_NO_DANCE")
+        if wifi_soft_reset:
+            flags.append("-DTOKAY_WIFI_SOFT_RESET")
+        if wifi_reset_all_interfaces:
+            flags.append("-DTOKAY_WIFI_RESET_ALL_INTERFACES")
         if wifi_asr or wifi_download or wifi_erom_walk:
             flags += [f"-DWIFI_RAM_BASE={wifi_ram_base:#x}u", f"-DWIFI_RAM_SIZE={wifi_ram_size:#x}u"]
         if wifi_force_clocks:
@@ -821,6 +837,27 @@ def main():
                    help="with --wifi-bringup --wifi-stage 2 --wifi-link-once --wifi-endpoint-byte, read the "
                         "endpoint's backplane window register (0 = 0x80, 1 = 0x84, 2 = 0x8c) and report a byte")
     p.add_argument("--wifi-bp-byte", type=int, default=0, help="which byte of --wifi-bp-reg to report (0-3)")
+    p.add_argument("--wifi-release-steps", type=int,
+                   help="with --wifi-download, perform only this many of the driver's release steps and report "
+                        "20 + the count: a bisection aid for a step that ends the trial")
+    p.add_argument("--wifi-reset-all-interfaces", action="store_true",
+                   help="with --wifi-download, pulse every one of the ARM's interface resets, including the ones "
+                        "whose node pointer another core also uses")
+    p.add_argument("--wifi-soft-reset", action="store_true",
+                   help="with --wifi-download, pulse the ARM's interface resets without ever clearing its clock "
+                        "enable, instead of the driver's whole dance")
+    p.add_argument("--wifi-no-dance", action="store_true",
+                   help="with --wifi-download, leave the ARM's registers alone instead of running the driver's "
+                        "reset dance: a diagnostic for a register write that ends the trial")
+    p.add_argument("--wifi-no-wrapper-reset", action="store_true",
+                   help="with --wifi-download, leave the ARM's interface wrappers alone instead of cycling their "
+                        "resets: a diagnostic for a wrapper access that ends the trial")
+    p.add_argument("--wifi-dmp-no-verify", action="store_true",
+                   help="with --wifi-download, do not read the ARM's DMP control register back after writing it: "
+                        "a diagnostic for a read-back that ends the trial")
+    p.add_argument("--wifi-stop-at", type=int,
+                   help="with --wifi-download, stop after this phase (0-11) and report 20 + the phase: a "
+                        "bisection aid for a step that ends the trial")
     p.add_argument("--wifi-erom-walk", action="store_true",
                    help="with --wifi-mem, walk the chip's EROM the way the driver's nci_scan does - read-only - "
                         "and report whether it holds an ARM core, naming its DMP control register")
@@ -949,6 +986,10 @@ def main():
           args.aoc_nanoapp, args.aoc_efw_union, args.aoc_efw_cal, args.aoc_efw_ctrl,
           args.aoc_efw_chunk, args.aoc_fw, usb_report=args.usb_report, radio_usb_log=args.radio_usb_log,
           wifi_asr=args.wifi_asr, wifi_download=args.wifi_download, wifi_erom_walk=args.wifi_erom_walk,
+          wifi_release_steps=args.wifi_release_steps, wifi_stop_at=args.wifi_stop_at,
+          wifi_dmp_no_verify=args.wifi_dmp_no_verify, wifi_no_wrapper_reset=args.wifi_no_wrapper_reset,
+          wifi_no_dance=args.wifi_no_dance, wifi_soft_reset=args.wifi_soft_reset,
+          wifi_reset_all_interfaces=args.wifi_reset_all_interfaces,
           wifi_arm_dmpctrl=args.wifi_arm_dmpctrl,
           wifi_firmware=args.wifi_firmware, wifi_nvram=args.wifi_nvram,
           wifi_ram_base=args.wifi_ram_base, wifi_ram_size=args.wifi_ram_size)

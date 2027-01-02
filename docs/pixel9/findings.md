@@ -276,6 +276,21 @@ does reach the Mac and a zero is a real zero.
   embedded in the loader (2,612,136 bytes with the b1 firmware and its cal
   file) and takes the ARM core's DMP control address as a parameter, which
   `erom_parse.py` prints from a `--wifi-erom` trial's log. Neither has run yet.
+- **The chip's firmware now runs.** Four things had to be right, and each
+  one was found by measurement: the WL backplane has to be powered (chipcommon
+  `PowerControl` at 0x1e8, request bit 9, status bit 17) or every RAM write is
+  dropped and every read is 0xffffffff; the chip's RAM is 0x320000 bytes from
+  0x2a0000, which runs past what one 4 MiB BAR1 window covers, so an address
+  beyond the window has to move the window (configuration 0x84) the way the
+  driver's `dhdpcie_bus_chkandshift_bpoffset` does - without it the tail of the
+  firmware, the nvram and the length token were all written into nothing; the
+  ARM's DMP control register cannot be read once its clock enable has been
+  cleared, so the driver's reset dance has to be replaced by one that keeps the
+  clock on and only pulses the force-gated clock and the interface resets; and
+  chip revision 5 needs the PMU regulator kickstart first. With all four, the
+  last word of RAM goes from the nvram length token to `0x48c14c`, a pointer to
+  the chip's shared structure, and the structure's first words are
+  `0x109, 0, 0, 0, 0, 0, 0, 0xac628b60`.
 - **The driver's download sequence, read from the published `dhd_pcie.c`.**
   Enter download state: point BAR1's window at backplane 0, find the ARM core
   (CR4 or CA7) and `si_core_reset(SICF_CPUHALT, SICF_CPUHALT)`. Download: write
