@@ -285,6 +285,23 @@ does reach the Mac and a zero is a real zero.
   the memory reclaim, and then `Slice0: phy_radio_attach: RF Band Cap: 2G:0
   5G:1`. `ewp_info.init_state` is 1 - started, not ended - which the driver
   reports as a firmware init hang.
+- **The firmware boots completely, and it is the host's memory access that
+  ends it.** With the host touching nothing after the release, the console
+  shows the whole boot: three slices come up (`wl0`, `wl1` and `wl2`, each
+  "Broadcom BCM4390 802.11 Wireless Controller 27.10.1121.57.31"), the
+  firmware reclaims its memory, prints `Firmware boot took 889147 us`,
+  initialises ThreadX and prints `Notify host through MSI - FW boot complete`.
+  Then, at the moment the host's first memory read arrives, it logs
+  `AXI Slave Err on wrapper 0x1851b000(asni_s_pcie_if): Secure master (ASNI)`
+  with `errorstatus 0xe4000012` and address `0x2c0000`, and traps. The trap's
+  timestamp is the length of the host's quiet period in every build - 2.96 s,
+  5.96 s and 9.96 s for three, six and ten seconds - and it does not change
+  when the host dumps the shared structure, writes host_cap, rings the
+  doorbell, watches for the console, keeps the PCIe link busy with
+  configuration reads, keeps the memory path warm, presets the memory window
+  or requests no power domain at all. The bisection is in the tree
+  (`--wifi-after-quiet`, `--wifi-quiet-poll`, `--wifi-quiet-poll-memory`,
+  `--wifi-preset-window`, `--wifi-no-srpwr-all`).
 - **Leaving the chip alone lets it get much further.** With the host reading
   nothing for three or ten seconds after the ARM is released, the firmware
   publishes what it would not before: `flags 0x70250509`, a console address and

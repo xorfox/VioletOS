@@ -151,7 +151,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           aoc_fw=None, usb_report=False, usb_report_mode=False, usb_report_value=False,
           radio_usb_log=0, wifi_asr=False, wifi_download=False, wifi_erom_walk=False, wifi_release_steps=None, wifi_stop_at=None, wifi_dmp_no_verify=False, wifi_no_wrapper_reset=False,
           wifi_no_dance=False, wifi_soft_reset=False, wifi_reset_all_interfaces=False,
-          wifi_quiet_seconds=None,
+          wifi_quiet_seconds=None, wifi_after_quiet=None, wifi_quiet_poll=False,
+          wifi_quiet_poll_memory=False, wifi_preset_window=False, wifi_no_srpwr_all=False,
           wifi_arm_dmpctrl=None,
           wifi_firmware=None, wifi_nvram=None, wifi_ram_base=0x2a0000, wifi_ram_size=0x320000):
     out.mkdir(parents=True, exist_ok=True)
@@ -531,6 +532,16 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
             flags.append("-DTOKAY_WIFI_RESET_ALL_INTERFACES")
         if wifi_quiet_seconds is not None:
             flags.append(f"-DTOKAY_WIFI_QUIET_SECONDS={wifi_quiet_seconds}")
+        if wifi_after_quiet is not None:
+            flags.append(f"-DTOKAY_WIFI_AFTER_QUIET={wifi_after_quiet}")
+        if wifi_no_srpwr_all:
+            flags.append("-DTOKAY_WIFI_NO_SRPWR_ALL")
+        if wifi_quiet_poll:
+            if wifi_quiet_poll_memory:
+                flags.append("-DTOKAY_WIFI_QUIET_POLL_MEMORY")
+            flags.append("-DTOKAY_WIFI_QUIET_POLL")
+        if wifi_preset_window:
+            flags.append("-DTOKAY_WIFI_PRESET_WINDOW")
         if wifi_asr or wifi_download or wifi_erom_walk:
             flags += [f"-DWIFI_RAM_BASE={wifi_ram_base:#x}u", f"-DWIFI_RAM_SIZE={wifi_ram_size:#x}u"]
         if wifi_force_clocks:
@@ -888,6 +899,22 @@ def main():
     p.add_argument("--wifi-release-steps", type=int,
                    help="with --wifi-download, perform only this many of the driver's release steps and report "
                         "20 + the count: a bisection aid for a step that ends the trial")
+    p.add_argument("--wifi-no-srpwr-all", action="store_true",
+                   help="with --wifi-download, do not request every power domain once the ARM is released: a "
+                        "diagnostic for a host access that the endpoint's PCIe error log objects to")
+    p.add_argument("--wifi-quiet-poll-memory", action="store_true",
+                   help="with --wifi-quiet-poll, keep the chip's memory path warm with reads instead of its "
+                        "configuration space")
+    p.add_argument("--wifi-preset-window", action="store_true",
+                   help="with --wifi-download, set the memory BAR's window before the quiet period, so nothing "
+                        "after it has to move the window while the firmware runs")
+    p.add_argument("--wifi-quiet-poll", action="store_true",
+                   help="with --wifi-quiet-seconds, keep the PCIe link busy with configuration-space reads during "
+                        "the quiet period, so it cannot idle into a low-power state")
+    p.add_argument("--wifi-after-quiet", type=int,
+                   help="with --wifi-download, what to do once the quiet period ends: 0 nothing but the final "
+                        "observation, 1 also dump the shared structure, 2 also write host_cap and ring the "
+                        "doorbell, 3 everything (the default)")
     p.add_argument("--wifi-quiet-seconds", type=int,
                    help="with --wifi-download, leave the chip alone for this long after the ARM is released "
                         "before reading anything of its memory")
@@ -1041,7 +1068,9 @@ def main():
           wifi_dmp_no_verify=args.wifi_dmp_no_verify, wifi_no_wrapper_reset=args.wifi_no_wrapper_reset,
           wifi_no_dance=args.wifi_no_dance, wifi_soft_reset=args.wifi_soft_reset,
           wifi_reset_all_interfaces=args.wifi_reset_all_interfaces,
-          wifi_quiet_seconds=args.wifi_quiet_seconds,
+          wifi_quiet_seconds=args.wifi_quiet_seconds, wifi_after_quiet=args.wifi_after_quiet,
+          wifi_quiet_poll=args.wifi_quiet_poll, wifi_quiet_poll_memory=args.wifi_quiet_poll_memory,
+          wifi_preset_window=args.wifi_preset_window, wifi_no_srpwr_all=args.wifi_no_srpwr_all,
           wifi_arm_dmpctrl=args.wifi_arm_dmpctrl,
           wifi_firmware=args.wifi_firmware, wifi_nvram=args.wifi_nvram,
           wifi_ram_base=args.wifi_ram_base, wifi_ram_size=args.wifi_ram_size)
