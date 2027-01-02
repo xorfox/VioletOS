@@ -338,7 +338,11 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
         "KernelStackBits": os.environ.get("VIOLET_TOKAY_KERNEL_STACK_BITS", "14"),
         "KernelAllowSMCCalls": "ON",
         "KernelMaxNumNodes": str(cores),
-        "KernelRootCNodeSizeBits": "16",
+        # The root CNode's free slots. At 16 bits (65,536) the Supervisor runs
+        # out part-way through wiring: a syscall that names a slot past
+        # boot->empty.end takes a cap fault, and the checks added this session
+        # turn the same exhaustion into a bare stop().
+        "KernelRootCNodeSizeBits": os.environ.get("VIOLET_TOKAY_ROOT_CNODE_BITS", "18"),
         "KernelArmHypervisorSupport": "OFF",
         "VioletTokayConsole": console,
         "VioletTokayTimeoutSec": str(timeout_sec),

@@ -596,7 +596,11 @@ void tokay_on_stop(void) {
      * about 38 seconds into a trial that never halts: 1000 + 72 * 200 ticks is
      * 30.8 seconds. The codes are four apart so a half-second of jitter cannot
      * move one onto another. */
-#ifdef TOKAY_STOP_LINE
+#ifdef TOKAY_STOP_CALLER
+    /* A bare stop() has no line, so its caller's address page is what names it:
+     * v = (stop_caller >> 12) & 31. */
+    v = (unsigned)(((unsigned long)stop_caller >> 12) & 31u);
+#elif defined(TOKAY_STOP_LINE)
     /* The failing check's line, exactly, for the window the last trials named:
      * v = line - 256, which at 0.4 s per unit separates neighbouring lines
      * against the channel's jitter. 90 is a check outside the window, 91 a bare

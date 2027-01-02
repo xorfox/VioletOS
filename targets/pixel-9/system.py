@@ -94,6 +94,9 @@ def build(out: Path, timeout_sec: int = 60, cores: int = 1, console: str = "ramo
     if os.environ.get("VIOLET_TOKAY_USB_KEEP_S2MPU") == "1":
         # A diagnostic build: the S2MPU is not opened for the USB endpoint's DMA.
         defines.append("-DTOKAY_USB_KEEP_S2MPU=1")
+    if os.environ.get("VIOLET_TOKAY_STOP_CALLER") == "1":
+        # The stop report carries the caller's address page.
+        defines.append("-DTOKAY_STOP_CALLER=1")
     if os.environ.get("VIOLET_TOKAY_STOP_LINE") == "1":
         # The stop report carries the failing check's exact line.
         defines.append("-DTOKAY_STOP_LINE=1")

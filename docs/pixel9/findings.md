@@ -928,6 +928,15 @@ does reach the Mac and a zero is a real zero.
   them to 16 KiB and 8 KiB did not change the fault. The outcome also varies
   between runs - one trial reported a Supervisor stop (52) and the next a fault -
   so it is a race.
+- **The trial now ends on a bare `stop()`, not on the cap fault.** The last
+  marker decodes to 68, the bare-stop code: the checks added this session turn
+  the earlier cap fault - a syscall naming a slot past `boot->empty.end` - into
+  a bare stop. Raising the root CNode to 2^18 slots does not remove it, so it
+  is not slot exhaustion. A bare stop has no line, so a variant now reports its
+  caller's address page; that hook did not reach the Supervisor's compile in
+  this build, so the reading was not obtained. The callers to choose between
+  are `device_untyped`, `device_index`, `skip_to` and `allocate` (page 0) and
+  `private_page`, `fill_frame` and `tokay_touch_carve` (page 5).
 - **The baseline build ended differently: the root task printed nothing.** The
   build that records the first tick's depth ended its trial 30.8 seconds into
   the hold, which is the kernel's own value (72) at 0.4 s per unit - so no

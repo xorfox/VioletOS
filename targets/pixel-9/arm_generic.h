@@ -60,12 +60,14 @@ static inline void resetTimer(void)
         extern volatile unsigned long tokay_kernel_stack_base;
         tokay_ticks = tokay_el1_ticks;
         if (!tokay_el1_ticks) {
-            /* The first tick's depth: the baseline the fault's depth is compared
-             * with, to tell a fault path that consumes the stack from a kernel
-             * that was already nested. */
+            /* The first tick's stack pointer is the reference the fault's depth
+             * is measured from, and the tick's own depth is 0 by construction:
+             * a fault's depth is then how much deeper than a timer tick the
+             * kernel was when it faulted. */
             unsigned long sp;
             __asm__ volatile("mov %0, sp" : "=r"(sp));
-            tokay_tick_depth = tokay_kernel_stack_base - sp;
+            tokay_kernel_stack_base = sp;
+            tokay_tick_depth = 0;
         }
 #endif
         tokay_el1_ticks++;
