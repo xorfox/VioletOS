@@ -151,6 +151,7 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           aoc_fw=None, usb_report=False, usb_report_mode=False, usb_report_value=False,
           radio_usb_log=0, wifi_asr=False, wifi_download=False, wifi_erom_walk=False, wifi_release_steps=None, wifi_stop_at=None, wifi_dmp_no_verify=False, wifi_no_wrapper_reset=False,
           wifi_no_dance=False, wifi_soft_reset=False, wifi_reset_all_interfaces=False,
+          wifi_quiet_seconds=None,
           wifi_arm_dmpctrl=None,
           wifi_firmware=None, wifi_nvram=None, wifi_ram_base=0x2a0000, wifi_ram_size=0x320000):
     out.mkdir(parents=True, exist_ok=True)
@@ -528,6 +529,8 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
             flags.append("-DTOKAY_WIFI_SOFT_RESET")
         if wifi_reset_all_interfaces:
             flags.append("-DTOKAY_WIFI_RESET_ALL_INTERFACES")
+        if wifi_quiet_seconds is not None:
+            flags.append(f"-DTOKAY_WIFI_QUIET_SECONDS={wifi_quiet_seconds}")
         if wifi_asr or wifi_download or wifi_erom_walk:
             flags += [f"-DWIFI_RAM_BASE={wifi_ram_base:#x}u", f"-DWIFI_RAM_SIZE={wifi_ram_size:#x}u"]
         if wifi_force_clocks:
@@ -885,6 +888,9 @@ def main():
     p.add_argument("--wifi-release-steps", type=int,
                    help="with --wifi-download, perform only this many of the driver's release steps and report "
                         "20 + the count: a bisection aid for a step that ends the trial")
+    p.add_argument("--wifi-quiet-seconds", type=int,
+                   help="with --wifi-download, leave the chip alone for this long after the ARM is released "
+                        "before reading anything of its memory")
     p.add_argument("--wifi-reset-all-interfaces", action="store_true",
                    help="with --wifi-download, pulse every one of the ARM's interface resets, including the ones "
                         "whose node pointer another core also uses")
@@ -1035,6 +1041,7 @@ def main():
           wifi_dmp_no_verify=args.wifi_dmp_no_verify, wifi_no_wrapper_reset=args.wifi_no_wrapper_reset,
           wifi_no_dance=args.wifi_no_dance, wifi_soft_reset=args.wifi_soft_reset,
           wifi_reset_all_interfaces=args.wifi_reset_all_interfaces,
+          wifi_quiet_seconds=args.wifi_quiet_seconds,
           wifi_arm_dmpctrl=args.wifi_arm_dmpctrl,
           wifi_firmware=args.wifi_firmware, wifi_nvram=args.wifi_nvram,
           wifi_ram_base=args.wifi_ram_base, wifi_ram_size=args.wifi_ram_size)

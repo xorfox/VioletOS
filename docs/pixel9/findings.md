@@ -276,6 +276,24 @@ does reach the Mac and a zero is a real zero.
   embedded in the loader (2,612,136 bytes with the b1 firmware and its cal
   file) and takes the ARM core's DMP control address as a parameter, which
   `erom_parse.py` prints from a `--wifi-erom` trial's log. Neither has run yet.
+- **The firmware's own console is readable, and it says where it stops.** The
+  debug area the early-wakeup information names (`ewp_info` + 0x08) holds the
+  firmware's `hnd_debug_t` - magic `0x47424544`, the version string
+  `27.10.1121.57.31 (g4159d38 b1 release24) on BCM4390 r5` - and its console at
+  +0x30. Read through that, the console shows the whole boot: the GIC, the RTE
+  banner, the message-buffer driver, the coex CPU reset and firmware download,
+  the memory reclaim, and then `Slice0: phy_radio_attach: RF Band Cap: 2G:0
+  5G:1`. `ewp_info.init_state` is 1 - started, not ended - which the driver
+  reports as a firmware init hang.
+- **Leaving the chip alone lets it get much further.** With the host reading
+  nothing for three or ten seconds after the ARM is released, the firmware
+  publishes what it would not before: `flags 0x70250509`, a console address and
+  a ring-information pointer. It then traps: `TRAP 7` in the idle thread, with
+  an interconnect error logged just before it (`errorstatus 0xe4000012`, address
+  `0x2c0000`, `interrupt_status 0x4`). The trap's timestamp follows the length
+  of the quiet period - 2.96 s for three seconds, 9.96 s for ten - so the host's
+  own accesses are what the chip objects to, and the next thing to find is which
+  of them.
 - **The chip answers, and what it will not yet say.** The shared structure's
   `flags` read 0x109 - IPC version 9 with assert support built in, no trap and
   no assert - and `fwid` is set, so the firmware booted properly. `console_addr`

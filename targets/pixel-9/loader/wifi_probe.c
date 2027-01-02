@@ -292,6 +292,30 @@ static int wifi_srpwr_request(u64 bar0, u64 cfg, unsigned domain) {
     return 0;
 }
 
+// Every domain the chip has - PCIe, ARM/BP/SDIO, MAC/Phy Aux and MAC/Phy Main -
+// as the driver's power-reload workaround requests them. The firmware's radio
+// bring-up may need the MAC domains up before it can finish.
+static int wifi_srpwr_all(u64 bar0, u64 cfg) {
+    uint32_t value = 0, want = 0;
+    if (probe_write32(cfg + 0x80u, 0x18000000u)) return 0;
+    wifi_delay_us(200);
+    if (probe_read32(bar0 + 0x1e8u, &value)) return 0;
+    want = value | 0xf00u;                        // request bits 11:8
+    if (probe_write32(bar0 + 0x1e8u, want)) return 0;
+    for (unsigned i = 0; i < 1500; i++) {
+        uint32_t now = 0;
+        if (probe_read32(bar0 + 0x1e8u, &now)) return 0;
+        if ((now & 0xf0000u) == 0xf0000u) {
+            out_str("wifi: every domain is powered, PowerControl "); out_hex(now);
+            out_char('\n');
+            return 1;
+        }
+        wifi_delay_us(10);
+    }
+    out_str("wifi: not every domain powered\n");
+    return 0;
+}
+
 #if !defined(TOKAY_WIFI_NO_WRAPPER_RESET) && !defined(TOKAY_WIFI_NO_DANCE)
 // One interface's reset: configuration register 0x70 maps the interface's node
 // pointer into the second 4 KiB of BAR0, and idm_reset_control is at 0x140 in
@@ -1183,6 +1207,18 @@ int tokay_wifi_bringup(void) {
                 }
             }
             wifi_poll();
+            {
+                // The driver turns on the coherent-access bits for the CA7's BAR
+                // windows (PCIE_BARCOHERENTACCEN_MASK) before anything else.
+                uint32_t ssctrl = 0;
+                if (!probe_read32(WIFI_CFG_BASE + 0x88u, &ssctrl) &&
+                    !probe_write32(WIFI_CFG_BASE + 0x88u, ssctrl | 0x300u))
+                    out_str("wifi: coherent access on, subsystem control ");
+                else
+                    out_str("wifi: subsystem control ");
+                (void)probe_read32(WIFI_CFG_BASE + 0x88u, &ssctrl);
+                out_hex(ssctrl); out_char('\n');
+            }
             if (!wifi_asr_war(bases[0], WIFI_CFG_BASE)) {
                 out_str("wifi: the ASR workaround failed\n");
                 return 0;
@@ -1450,6 +1486,14 @@ int tokay_wifi_bringup(void) {
             WIFI_PHASE(12, "the reset vector is written");
             out_str("wifi: ARM released, dmpctrl "); out_hex(dmp); out_char('\n');
             wifi_poll();
+            (void)wifi_srpwr_all(bases[0], WIFI_CFG_BASE);
+            // Leave the chip alone while it brings its radio up: a host read of
+            // its memory at that moment may be what its interconnect objects to.
+#ifdef TOKAY_WIFI_QUIET_SECONDS
+            out_str("wifi: leaving the chip alone for "); out_dec(TOKAY_WIFI_QUIET_SECONDS);
+            out_str(" s\n");
+            wifi_delay_us((uint64_t)TOKAY_WIFI_QUIET_SECONDS * 1000000ull);
+#endif
             {
                 for (unsigned k = 0; k < 4; k++) {
                     uint32_t value = 0;
@@ -1510,24 +1554,70 @@ int tokay_wifi_bringup(void) {
                 // 0x12345678 goes into the chip's doorbell at BAR0 + 0x144. Then
                 // the firmware publishes its console and its ring information.
                 {
-                    uint32_t flags = 0, console = 0, rings = 0;
+                    uint32_t flags = 0, console = 0, rings = 0, ewp = 0, idx = 0, dbg = 0;
                     if (wifi_ram_write(&ram, alive + 0x54u, 0x00000409u))
                         out_str("wifi: host_cap did not write\n");
                     if (probe_write32(bases[0] + 0x144u, 0x12345678u))
                         out_str("wifi: the host-ready doorbell did not write\n");
                     out_str("wifi: host_cap and the doorbell are written\n");
                     // The firmware publishes its console and its ring information
-                    // some time after the doorbell: watch for them for three
-                    // seconds.
+                    // some time after the doorbell: watch for them for ten
+                    // seconds, and watch the firmware's own console index too.
                     {
-                        uint32_t ewp = 0;
+                        uint32_t magic = 0, at = 0;
                         (void)wifi_ram_read(&ram, alive + 0x80u, &ewp);
                         out_str("wifi: ewp_info_addr "); out_hex(ewp); out_char('\n');
-                        for (unsigned k = 0; k < 16 && ewp; k++) {
+                        for (unsigned k = 0; k < 8 && ewp; k++) {
                             uint32_t value = 0;
                             if (wifi_ram_read(&ram, ewp + 4u * k, &value)) break;
                             out_str("wifi:   ewp +"); out_hex(4u * k);
                             out_str(" = "); out_hex(value); out_char('\n');
+                        }
+                        // The firmware's debug area names its console even while
+                        // the shared structure's console address is still zero:
+                        // hnd_debug_t at ewp_info + 0x08, console at its +0x30.
+                        (void)wifi_ram_read(&ram, ewp + 0x08u, &dbg);
+                        (void)wifi_ram_read(&ram, dbg + 0x00u, &magic);
+                        out_str("wifi: hnd_debug "); out_hex(dbg);
+                        out_str(" magic "); out_hex(magic); out_char('\n');
+                        out_str("wifi: epivers ");
+                        for (unsigned k = 0; k < 32u; k += 4u) {
+                            uint32_t word = 0;
+                            if (wifi_ram_read(&ram, dbg + 0x0cu + k, &word)) break;
+                            for (unsigned b = 0; b < 4; b++) {
+                                const char c = (char)((word >> (8u * b)) & 0xffu);
+                                if (c) out_char(c >= 32 && c < 127 ? c : '.');
+                            }
+                        }
+                        out_char('\n');
+                        (void)wifi_ram_read(&ram, dbg + 0x30u, &at);
+                        dbg = at;
+                        out_str("wifi: the debug area's console "); out_hex(at);
+                        out_char('\n');
+                        if (at) {
+                            uint32_t buf = 0, size = 0;
+                            (void)wifi_ram_read(&ram, at + 0x08u, &buf);
+                            (void)wifi_ram_read(&ram, at + 0x0cu, &size);
+                            (void)wifi_ram_read(&ram, at + 0x10u, &idx);
+                            out_str("wifi: console buffer "); out_hex(buf);
+                            out_str(" size "); out_dec(size);
+                            out_str(" index "); out_dec(idx); out_char('\n');
+                            // The newest text ends at the write index: print the
+                            // 1024 bytes before it.
+                            const uint32_t span = size < 1024u ? size : 1024u;
+                            const uint32_t from = idx >= span ? idx - span : 0u;
+                            out_str("wifi: console text: ");
+                            for (uint32_t i = from; i < idx && i < size; i += 4u) {
+                                uint32_t word = 0;
+                                if (wifi_ram_read(&ram, buf + (i & ~3u), &word)) break;
+                                for (unsigned b = 0; b < 4; b++) {
+                                    const uint32_t at = (i & ~3u) + b;
+                                    if (at < i || at >= idx) continue;
+                                    const char c = (char)((word >> (8u * b)) & 0xffu);
+                                    out_char(c >= 32 && c < 127 ? c : '.');
+                                }
+                            }
+                            out_char('\n');
                         }
                     }
                     for (unsigned i = 0; i < 100; i++) {
@@ -1535,6 +1625,17 @@ int tokay_wifi_bringup(void) {
                         (void)wifi_ram_read(&ram, alive + 0x00u, &flags);
                         (void)wifi_ram_read(&ram, alive + 0x14u, &console);
                         (void)wifi_ram_read(&ram, alive + 0x30u, &rings);
+                        {
+                            uint32_t where = 0, at = 0;
+                            (void)wifi_ram_read(&ram, ewp + 0x08u, &where);
+                            (void)wifi_ram_read(&ram, where + 0x30u, &at);
+                            if (at) (void)wifi_ram_read(&ram, at + 0x10u, &idx);
+                            if (i % 10u == 9u) {
+                                out_str("wifi:   second "); out_dec(i + 1);
+                                out_str(": the console index is "); out_dec(idx);
+                                out_char('\n');
+                            }
+                        }
                         if (console || rings) {
                             out_str("wifi: after "); out_dec(i + 1);
                             out_str(" tenths of a second: flags "); out_hex(flags);
@@ -1542,6 +1643,27 @@ int tokay_wifi_bringup(void) {
                             out_str(" rings "); out_hex(rings); out_char('\n');
                             break;
                         }
+                    }
+                    if (dbg) {
+                        uint32_t buf = 0, size = 0;
+                        (void)wifi_ram_read(&ram, dbg + 0x08u, &buf);
+                        (void)wifi_ram_read(&ram, dbg + 0x0cu, &size);
+                        (void)wifi_ram_read(&ram, dbg + 0x10u, &idx);
+                        // The whole console, from its first byte: the firmware's
+                        // own account of how far it got.
+                        const uint32_t from = 0u;
+                        out_str("wifi: the console from its start: ");
+                        for (uint32_t i = from; i < idx && i < size; i += 4u) {
+                            uint32_t word = 0;
+                            if (wifi_ram_read(&ram, buf + (i & ~3u), &word)) break;
+                            for (unsigned b = 0; b < 4; b++) {
+                                const uint32_t at = (i & ~3u) + b;
+                                if (at < i || at >= idx) continue;
+                                const char c = (char)((word >> (8u * b)) & 0xffu);
+                                out_char(c >= 32 && c < 127 ? c : '.');
+                            }
+                        }
+                        out_char('\n');
                     }
                     if (!console && !rings) {
                         out_str("wifi: ten seconds on, flags "); out_hex(flags);
