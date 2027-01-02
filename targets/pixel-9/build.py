@@ -115,7 +115,7 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           aoc_efw_no_translate=False, aoc_efw_s2mpu=False, aoc_nanoapp=None,
           aoc_efw_union=6, aoc_efw_cal=None, aoc_efw_ctrl=None, aoc_efw_chunk=0,
           aoc_fw=None, usb_report=False, usb_report_mode=False, usb_report_value=False,
-          radio_usb_log=0, wifi_asr=False, wifi_download=False, wifi_arm_dmpctrl=None,
+          radio_usb_log=0, wifi_asr=False, wifi_download=False, wifi_erom_walk=False, wifi_arm_dmpctrl=None,
           wifi_firmware=None, wifi_nvram=None, wifi_ram_base=0x2a0000, wifi_ram_size=0x320000):
     out.mkdir(parents=True, exist_ok=True)
     if usb and (qemu or stage):
@@ -472,11 +472,13 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
         if wifi_asr:
             flags.append("-DTOKAY_WIFI_ASR")
         if wifi_download:
-            if wifi_arm_dmpctrl is None:
-                sys.exit("pixel-9: --wifi-download needs --wifi-arm-dmpctrl: the ARM core's DMP control "
-                         "register, which erom_parse.py prints from a --wifi-erom trial's log")
-            flags += ["-DTOKAY_WIFI_DOWNLOAD", f"-DTOKAY_WIFI_ARM_DMPCTRL={wifi_arm_dmpctrl:#x}ull"]
-        if wifi_asr or wifi_download:
+            # Without --wifi-arm-dmpctrl the probe walks the chip's EROM itself.
+            flags.append("-DTOKAY_WIFI_DOWNLOAD")
+            if wifi_arm_dmpctrl is not None:
+                flags.append(f"-DTOKAY_WIFI_ARM_DMPCTRL={wifi_arm_dmpctrl:#x}ull")
+        if wifi_erom_walk:
+            flags.append("-DTOKAY_WIFI_EROM_WALK")
+        if wifi_asr or wifi_download or wifi_erom_walk:
             flags += [f"-DWIFI_RAM_BASE={wifi_ram_base:#x}u", f"-DWIFI_RAM_SIZE={wifi_ram_size:#x}u"]
         if wifi_force_clocks:
             flags.append("-DTOKAY_WIFI_FORCE_CLOCKS")
@@ -819,6 +821,9 @@ def main():
                    help="with --wifi-bringup --wifi-stage 2 --wifi-link-once --wifi-endpoint-byte, read the "
                         "endpoint's backplane window register (0 = 0x80, 1 = 0x84, 2 = 0x8c) and report a byte")
     p.add_argument("--wifi-bp-byte", type=int, default=0, help="which byte of --wifi-bp-reg to report (0-3)")
+    p.add_argument("--wifi-erom-walk", action="store_true",
+                   help="with --wifi-mem, walk the chip's EROM the way the driver's nci_scan does - read-only - "
+                        "and report whether it holds an ARM core, naming its DMP control register")
     p.add_argument("--wifi-asr", action="store_true",
                    help="with --wifi-mem, apply the driver's cold-start workaround for 4390 chip revision 2 and 5 "
                         "(the PMU regulator kickstart through the indirect backplane access path)")
@@ -943,7 +948,8 @@ def main():
           args.aoc_efw_scan, args.aoc_efw_no_translate, args.aoc_efw_s2mpu,
           args.aoc_nanoapp, args.aoc_efw_union, args.aoc_efw_cal, args.aoc_efw_ctrl,
           args.aoc_efw_chunk, args.aoc_fw, usb_report=args.usb_report, radio_usb_log=args.radio_usb_log,
-          wifi_asr=args.wifi_asr, wifi_download=args.wifi_download, wifi_arm_dmpctrl=args.wifi_arm_dmpctrl,
+          wifi_asr=args.wifi_asr, wifi_download=args.wifi_download, wifi_erom_walk=args.wifi_erom_walk,
+          wifi_arm_dmpctrl=args.wifi_arm_dmpctrl,
           wifi_firmware=args.wifi_firmware, wifi_nvram=args.wifi_nvram,
           wifi_ram_base=args.wifi_ram_base, wifi_ram_size=args.wifi_ram_size)
 

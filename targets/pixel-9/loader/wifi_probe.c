@@ -139,11 +139,68 @@ static int wifi_asr_war(u64 bar0, u64 cfg) {
 }
 #endif
 
+#if defined(TOKAY_WIFI_DOWNLOAD) || defined(TOKAY_WIFI_EROM_WALK)
+#include "erom_walk.h"
+
+// The walk's reader: the BAR0 window is 4 KiB-granular, so it is rewritten only
+// when the page changes, and the number of reads is bounded.
+typedef struct {
+    u64 bar0, cfg;
+    uint32_t window;
+    unsigned reads;
+} wifi_bp_t;
+
+static int wifi_bp_read_cb(void *context, uint32_t address, uint32_t *value) {
+    wifi_bp_t *bp = context;
+    const uint32_t want = address & ~0xfffu;
+    if (want != bp->window) {
+        if (probe_write32(bp->cfg + 0x80u, want)) return 1;
+        wifi_delay_us(200);
+        bp->window = want;
+    }
+    if (++bp->reads > 4096u) return 1;
+    return probe_read32(bp->bar0 + (address & 0xfffu), value) ? 1 : 0;
+}
+
+// Chipcommon's EromPtrOffset, then the core table: every core is logged, and
+// the ARM core's DMP control register is returned when the table holds one.
+static int wifi_find_arm_dmp(u64 bar0, u64 cfg, uint32_t *dmpctrl, unsigned *cores) {
+    wifi_bp_t bp = { bar0, cfg, 0xffffffffu, 0 };
+    erom_core_t table[EROM_MAX_CORES];
+    uint32_t ptr = 0;
+    int stopped = 0;
+    if (probe_write32(cfg + 0x80u, 0x18000000u)) return 0;
+    bp.window = 0x18000000u;
+    if (probe_read32(bar0 + 0xfcu, &ptr)) return 0;
+    out_str("wifi: EromPtrOffset "); out_hex(ptr); out_char('\n');
+    const unsigned found = erom_walk(wifi_bp_read_cb, &bp, ptr, table, EROM_MAX_CORES, &stopped);
+    if (cores) *cores = found;
+    for (unsigned i = 0; i < found && i < EROM_MAX_CORES; i++) {
+        out_str("wifi:   core "); out_hex(table[i].id);
+        out_str(" info "); out_hex(table[i].info);
+        out_str(" dmpctrl "); out_hex(table[i].dmpctrl);
+        out_str(" ifaces "); out_dec(table[i].ifaces); out_char('\n');
+    }
+    out_str("wifi: the walk saw "); out_dec(found);
+    out_str(stopped ? " cores and reached the end\n" : " cores and stopped at its bound\n");
+    if (!found) return 0;
+    for (unsigned i = 0; i < found && i < EROM_MAX_CORES; i++) {
+        if (table[i].id == EROM_ARM_CA7 || table[i].id == EROM_ARM_CR4) {
+            *dmpctrl = table[i].dmpctrl;
+            out_str("wifi: the ARM core's DMP control register is "); out_hex(*dmpctrl);
+            out_char('\n');
+            return 1;
+        }
+    }
+    out_str("wifi: EROM2 held no ARM core\n");
+    return 0;
+}
+#endif
 #ifdef TOKAY_WIFI_DOWNLOAD
 // The ARM core's DMP control register, in the EROM section the BAR0 window maps:
 // the driver's nci_core_cflags writes SICF_CPUHALT there and polls it back.
-static int wifi_arm_dmp(u64 bar0, u64 cfg, uint32_t bits, uint32_t resetbits, uint32_t *readback) {
-    const uint32_t addr = TOKAY_WIFI_ARM_DMPCTRL;
+static int wifi_arm_dmp(u64 bar0, u64 cfg, uint32_t addr, uint32_t bits, uint32_t resetbits,
+                        uint32_t *readback) {
     // nci_core_cflags(sih, dmp_mask, bits | resetbits) with dmp_mask =
     // ~(SICF_FGC | SICF_CLOCK_EN): the clock bits stay, every other bit becomes
     // the requested value.
@@ -819,6 +876,21 @@ int tokay_wifi_bringup(void) {
             return 0;
         }
 #endif
+#ifdef TOKAY_WIFI_EROM_WALK
+        // The EROM walk on its own: read-only, and it names the ARM core's DMP
+        // control register if the table has one. 1 = found, 2 = no ARM core,
+        // 0 = a read failed.
+        {
+            uint32_t dmpctrl = 0;
+            unsigned cores = 0;
+            if (!wifi_find_arm_dmp(bases[0], WIFI_CFG_BASE, &dmpctrl, &cores)) {
+                out_str("wifi: the walk saw "); out_dec(cores); out_str(" cores\n");
+                return cores ? 2 : 0;
+            }
+            out_str("wifi: the walk saw "); out_dec(cores); out_str(" cores\n");
+            return 1;
+        }
+#endif
 #ifdef TOKAY_WIFI_ASR
         // The cold-start workaround this chip revision needs, on its own.
         {
@@ -848,13 +920,22 @@ int tokay_wifi_bringup(void) {
             extern const unsigned char tokay_wifi_nv_start[];
             const uint32_t ram_base = WIFI_RAM_BASE, ram_size = WIFI_RAM_SIZE;
             const uint32_t last_word = ram_base + ram_size - 4u;
-            uint32_t dmp = 0;
+            uint32_t dmp = 0, nvram_csm = 0;
+#ifdef TOKAY_WIFI_ARM_DMPCTRL
+            const uint32_t arm_dmpctrl = TOKAY_WIFI_ARM_DMPCTRL;
+#else
+            uint32_t arm_dmpctrl = 0;
+            if (!wifi_find_arm_dmp(bases[0], WIFI_CFG_BASE, &arm_dmpctrl, 0)) {
+                out_str("wifi: no ARM core to halt\n");
+                return 4;
+            }
+#endif
 
             if (!wifi_asr_war(bases[0], WIFI_CFG_BASE)) {
                 out_str("wifi: the ASR workaround failed\n");
                 return 0;
             }
-            if (!wifi_arm_dmp(bases[0], WIFI_CFG_BASE, 0x20u, 0x20u, &dmp)) {
+            if (!wifi_arm_dmp(bases[0], WIFI_CFG_BASE, arm_dmpctrl, 0x20u, 0x20u, &dmp)) {
                 out_str("wifi: the ARM did not halt; dmpctrl "); out_hex(dmp); out_char('\n');
                 return 3;
             }
@@ -900,6 +981,7 @@ int tokay_wifi_bringup(void) {
                 }
                 uint32_t varsizew = varsize / 4u;
                 varsizew = (~varsizew << 16) | (varsizew & 0xffffu);
+                nvram_csm = varsizew;
                 if (probe_write32(bases[1] + last_word, varsizew)) {
                     out_str("wifi: the length token write failed\n");
                     return 0;
@@ -920,20 +1002,38 @@ int tokay_wifi_bringup(void) {
                 (void)probe_read32(bases[1] + 0u, &back);
                 out_str("wifi: FLOPS readback "); out_hex(back); out_char('\n');
             }
-            if (!wifi_arm_dmp(bases[0], WIFI_CFG_BASE, 0u, 0u, &dmp)) {
+            if (!wifi_arm_dmp(bases[0], WIFI_CFG_BASE, arm_dmpctrl, 0u, 0u, &dmp)) {
                 out_str("wifi: the ARM did not release; dmpctrl "); out_hex(dmp); out_char('\n');
                 return 3;
             }
             out_str("wifi: ARM released, dmpctrl "); out_hex(dmp); out_char('\n');
+            // The last word first holds the nvram length token and then a pointer
+            // to the chip's shared structure. The driver calls an address valid
+            // when it is not zero, not the token, inside the chip's RAM and not
+            // above its top; the same test here, and then the structure itself
+            // is dumped so the next step - the console and the rings - has its
+            // addresses.
             for (unsigned i = 0; i < 50; i++) {
                 uint32_t alive = 0;
                 wifi_delay_us(100000);
                 if (probe_read32(bases[1] + last_word, &alive)) break;
-                out_str("wifi:   shared word "); out_hex(alive); out_char('\n');
-                if (alive != 0u && alive != 0xffffffffu) {
-                    out_str("wifi: the chip answered\n");
-                    return 2;
+                out_str("wifi:   last word "); out_hex(alive); out_char('\n');
+                if (alive == 0u || alive == nvram_csm || alive < ram_base ||
+                    alive > ram_base + ram_size) continue;
+                {
+                    const uint32_t want = alive & ~0x3fffffu;   // the BAR1 window is 4 MiB-granular
+                    if (want != 0u && probe_write32(WIFI_CFG_BASE + 0x84u, want)) break;
+                    wifi_delay_us(200);
+                    for (unsigned k = 0; k < 64; k++) {
+                        uint32_t value = 0;
+                        if (probe_read32(bases[1] + (alive & 0x3fffffu) + 4u * k, &value)) break;
+                        out_str("wifi:   shared +"); out_hex(4u * k);
+                        out_str(" = "); out_hex(value); out_char('\n');
+                    }
+                    (void)probe_write32(WIFI_CFG_BASE + 0x84u, 0u);
                 }
+                out_str("wifi: the chip answered with its shared structure\n");
+                return 2;
             }
             out_str("wifi: the chip did not answer\n");
             return 1;
