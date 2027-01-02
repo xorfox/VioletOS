@@ -998,6 +998,17 @@ does reach the Mac and a zero is a real zero.
   and can write memory is the display engine's scanout (the DPP and DECON windows
   are mapped and `tokay_display_map()` runs before the health loop) and Touch's
   windows.
+- **The remaining exception is in the SVC/HVC/SMC class, and no such
+  instruction is in the image.** The ESR's EC field read 19, which with the
+  channel's jitter is 0x10 to 0x16. Neither the root task's image nor the Open
+  Runtime's 600 KiB package image contains an `smc` or an `hvc`, so an SMC or
+  HVC cannot come from the code as built. The faulting program counter is
+  inside the Open Runtime's package image, whose code is full of `svc`
+  instructions, and this kernel's `ESR_EC_LEL_SVC64` is 0x15 while the
+  architecture's SVC-from-AArch64 class is 0x11: if the exception entry
+  checks the wrong one, an `svc` executed from the catalog's code lands in
+  the undefined-instruction path, which is exactly what a user exception
+  with that program counter means.
 - **The exception is a trapped system instruction, and the EL0 physical
   timer was one of them.** The kernel's fault hook now reports the user
   exception's ESR, whose EC field names the class: it read 21, which with the
