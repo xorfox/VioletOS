@@ -75,6 +75,9 @@ static int wifi_pin_output(unsigned pin, int level) {
 // function 0, mapped at the DTS's config window.
 #define WIFI_CFG_BASE 0x60ffe000ul
 #define WIFI_CFG_SIZE 0x2000u
+// The host addresses the endpoint's three memory BARs are assigned: below the
+// configuration window, which stays where the device tree puts it.
+#define WIFI_MEM_BASE 0x60000000ul
 __attribute__((unused)) static int wifi_atu_cfg0(void) {
     static const struct { uint32_t offset; uint32_t value; } atu[] = {
         { 0x300008, (uint32_t)WIFI_CFG_BASE },                          // lower base
@@ -534,7 +537,129 @@ int tokay_wifi_bringup(void) {
     uint32_t id = 0;
     if (probe_read32(WIFI_CFG_BASE, &id)) { out_str("wifi: config read failed\n"); return 0; }
     out_str("wifi: endpoint id "); out_hex(id); out_char('\n');
+#ifdef TOKAY_WIFI_ATU_SCAN
+    // Which outbound viewport stride does this root complex use? Write the
+    // enable bit to a candidate CR2 offset and read it back: the report is the
+    // index of the first candidate that holds it, 0 when none does. Viewport 0
+    // is known to be at 0x300000; this finds where viewport 1 is.
+    {
+        static const uint32_t candidates[] = { 0x300100u, 0x300200u, 0x301000u, 0x310000u, 0x300400u };
+        for (unsigned i = 0; i < sizeof candidates / sizeof candidates[0]; i++) {
+            uint32_t readback = 0;
+            if (probe_write32(RADIO_PCIE1_DBI + candidates[i] + 0x004u, 0x80000000u)) continue;
+            if (probe_read32(RADIO_PCIE1_DBI + candidates[i] + 0x004u, &readback)) continue;
+            out_str("wifi: ATU candidate "); out_hex(candidates[i]);
+            out_str(" CR2 "); out_hex(readback); out_char('\n');
+            if (readback & 0x80000000u) return (int)(i + 1);
+        }
+        return 0;
+    }
+#endif
+#ifdef TOKAY_WIFI_MEM
+    // Program the endpoint's three memory BARs and the root complex's outbound
+    // memory window, then prove the window: write the value bcmdhd writes to say
+    // the host is ready (BAR0 + 0x144) and read it back. 1 = the round trip
+    // matched, 2 = it did not, 0 = a step failed.
+    {
+        // Each base is aligned to its own BAR's length: BAR2 is 4 MiB, and an
+        // address that is not 4 MiB-aligned does not read back (the endpoint
+        // rejects it), which is what the bar check showed.
+        static const uint32_t bases[3] = { WIFI_MEM_BASE, WIFI_MEM_BASE + 0x00400000u,
+                                           WIFI_MEM_BASE + 0x00800000u };
+        static const uint32_t sizes[3] = { 0x00010000u, 0x00400000u, 0x00100000u };
+        static const unsigned slots[3] = { 0, 2, 4 };
+        uint32_t command = 0, readback = 0;
+        if (probe_read32(WIFI_CFG_BASE + 0x04u, &command)) return 0;
+        // Memory Space Enable, and bus mastering for the chip's own DMA.
+        if (probe_write32(WIFI_CFG_BASE + 0x04u, command | 0x6u)) return 0;
+        for (unsigned i = 0; i < 3; i++) {
+            if (probe_write32(WIFI_CFG_BASE + 0x10u + 4u * slots[i], bases[i])) return 0;
+            if (probe_write32(WIFI_CFG_BASE + 0x14u + 4u * slots[i], 0u)) return 0;
+        }
+        // Outbound viewport 1, memory type, identity target.
+        {
+            // Outbound viewport 1 sits one viewport (0x100) above viewport 0,
+            // which this probe already uses for configuration cycles.
+            static const struct { uint32_t offset; uint32_t value; } atu[] = {
+                { 0x300108, bases[0] },
+                { 0x30010c, 0u },
+                { 0x300110, bases[0] + 0x00900000u - 1u },
+                { 0x300114, bases[0] },
+                { 0x300118, 0u },
+                { 0x300100, 0x0u },                                       // CR1: MEM
+                { 0x300104, 0x80000000u },                                // CR2: enable
+            };
+            for (unsigned i = 0; i < sizeof atu / sizeof atu[0]; i++)
+                if (probe_write32(RADIO_PCIE1_DBI + atu[i].offset, atu[i].value)) return 0;
+            // The driver drops the transfer-pending bit once every window is
+            // programmed; without it the configuration cycles and the memory
+            // cycles of this sequence can still be pending.
+            if (probe_write32(WIFI_ELBI + 0x074u, 0u)) return 0;
+            uint32_t cr2 = 0;
+            if (probe_read32(RADIO_PCIE1_DBI + 0x300104u, &cr2)) return 0;
+            out_str("wifi: memory window CR2 "); out_hex(cr2); out_char('\n');
+        }
+#ifdef TOKAY_WIFI_BAR_CHECK
+        // Which of the programmed registers read back: bit 0 the command
+        // register's Memory Space Enable, bits 1-3 the three BARs. A BAR that
+        // did not take is why a memory window cannot reach the endpoint.
+        {
+            unsigned bits = 0;
+            uint32_t value = 0;
+            if (!probe_read32(WIFI_CFG_BASE + 0x04u, &value) && (value & 0x2u)) bits |= 1u;
+            for (unsigned i = 0; i < 3; i++) {
+                value = 0;
+                if (!probe_read32(WIFI_CFG_BASE + 0x10u + 4u * slots[i], &value) &&
+                    (value & ~0xfu) == bases[i])
+                    bits |= 1u << (i + 1);
+            }
+            out_str("wifi: programmed registers "); out_hex(bits); out_char('\n');
+            return (int)bits;
+        }
+#endif
+        if (probe_write32(bases[0] + 0x144u, 0x12345678u)) return 0;
+        if (probe_read32(bases[0] + 0x144u, &readback)) return 0;
+        out_str("wifi: host-ready "); out_hex(readback); out_char('\n');
+        (void)sizes;
+        return readback == 0x12345678u ? 1 : 2;
+    }
+#endif
+#ifdef TOKAY_WIFI_BAR
+    // One of the endpoint's six base address registers: read it as the
+    // bootloader left it, size it the way PCI does - write all ones and read the
+    // mask back - restore it, and report log2 of the length. 0 means the BAR is
+    // unused or an I/O BAR; the bring-up's own code says when the link never
+    // came up, so the two are told apart.
+    {
+        unsigned bar = TOKAY_WIFI_BAR;
+        uint32_t original = 0, mask = 0;
+        if (probe_read32(WIFI_CFG_BASE + 0x10u + 4u * bar, &original)) {
+            out_str("wifi: BAR read failed\n");
+            return 0;
+        }
+        if (probe_write32(WIFI_CFG_BASE + 0x10u + 4u * bar, 0xffffffffu)) {
+            out_str("wifi: BAR size write failed\n");
+            return 0;
+        }
+        if (probe_read32(WIFI_CFG_BASE + 0x10u + 4u * bar, &mask)) {
+            out_str("wifi: BAR mask read failed\n");
+            return 0;
+        }
+        probe_write32(WIFI_CFG_BASE + 0x10u + 4u * bar, original);
+        out_str("wifi: BAR "); out_dec(bar);
+        out_str(" original "); out_hex(original);
+        out_str(" mask "); out_hex(mask); out_char('\n');
+        if (!(mask & 1u) && mask) {
+            uint32_t length = (~(mask & ~0xfu)) + 1u;
+            unsigned bits = 0;
+            while ((1u << bits) < length && bits < 32) bits++;
+            return (int)bits;                 /* log2 of the length */
+        }
+        return 0;                            /* unused, or an I/O BAR */
+    }
+#else
     return (int)((id >> (8 * TOKAY_WIFI_ENDPOINT_BYTE)) & 0xffu);
+#endif
 #else
     // One more than the link state machine's state, so 0 still means the read
     // failed: where the training stops says what is missing.

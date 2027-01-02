@@ -110,7 +110,7 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
           wifi_bringup=False, wifi_stage=1, wifi_field=None,
           wifi_clocks=False, wifi_force_clocks=False, wifi_rc=False, wifi_stop_after=0,
           wifi_link_once=False, wifi_link_delay_us=50000, wifi_perst_delay_us=15000,
-          wifi_regon_delay_us=10000, wifi_endpoint_byte=None, bt_patch_first=False, bt_patch_probe=None, bt_pins=False,
+          wifi_regon_delay_us=10000, wifi_endpoint_byte=None, wifi_bar=None, wifi_mem=False, wifi_atu_scan=False, wifi_bar_check=False, bt_patch_first=False, bt_patch_probe=None, bt_pins=False,
           radio_unmasked=False, bt_after_wifi=False, aoc_scan=False, aoc_efw=False, aoc_efw_stage=4, aoc_efw_scan=262144,
           aoc_efw_no_translate=False, aoc_efw_s2mpu=False, aoc_nanoapp=None,
           aoc_efw_union=6, aoc_efw_cal=None, aoc_efw_ctrl=None, aoc_efw_chunk=0,
@@ -442,6 +442,14 @@ def build(out, hold_sec=5, qemu=False, stop_after=None, entry_hold=False,
             flags.append(f"-DTOKAY_WIFI_REGON_DELAY_US={wifi_regon_delay_us}ull")
         if wifi_endpoint_byte is not None:
             flags += ["-DTOKAY_WIFI_ENDPOINT", f"-DTOKAY_WIFI_ENDPOINT_BYTE={wifi_endpoint_byte}"]
+        if wifi_bar is not None:
+            flags.append(f"-DTOKAY_WIFI_BAR={wifi_bar}")
+        if wifi_mem:
+            flags.append("-DTOKAY_WIFI_MEM")
+        if wifi_atu_scan:
+            flags.append("-DTOKAY_WIFI_ATU_SCAN")
+        if wifi_bar_check:
+            flags.append("-DTOKAY_WIFI_BAR_CHECK")
         if wifi_force_clocks:
             flags.append("-DTOKAY_WIFI_FORCE_CLOCKS")
     if display_probe:
@@ -747,6 +755,20 @@ def main():
                    help="with --wifi-bringup --wifi-stage 2 --wifi-link-once, program the outbound configuration "
                         "window once the link is up and report this byte (0-3) of the endpoint's first "
                         "configuration word: byte 0 is the vendor's low byte, byte 2 the device's")
+    p.add_argument("--wifi-bar-check", action="store_true",
+                   help="with --wifi-mem, report which of the programmed registers read back: bit 0 the command "
+                        "register's Memory Space Enable, bits 1-3 the three BARs")
+    p.add_argument("--wifi-atu-scan", action="store_true",
+                   help="with --wifi-bringup --wifi-stage 2 --wifi-link-once --wifi-endpoint-byte, report which "
+                        "outbound viewport offset holds the ATU enable bit: the memory window needs viewport 1")
+    p.add_argument("--wifi-mem", action="store_true",
+                   help="with --wifi-bringup --wifi-stage 2 --wifi-link-once --wifi-endpoint-byte, program the "
+                        "endpoint's three memory BARs and the root complex's outbound memory window, then write "
+                        "the host-ready value to BAR0 + 0x144 and read it back: 1 = the round trip matched")
+    p.add_argument("--wifi-bar", type=int,
+                   help="with --wifi-bringup --wifi-stage 2 --wifi-link-once --wifi-endpoint-byte, size this "
+                        "base address register (0-5) the way PCI does and report log2 of its length: 0 means "
+                        "the BAR is unused or an I/O BAR")
     p.add_argument("--wifi-regon-delay-us", type=int, default=10000,
                    help="how long to wait after WLAN_EN goes high before PERST (default 10000, which is what "
                         "bcmdhd asks for; a chip whose own core has to start first may want longer)")
@@ -823,7 +845,7 @@ def main():
           args.bt_attempts, args.bt_attempt_gap_us, args.bt_deep_off, args.bt_strap_sweep, args.bt_aoc_off,
           args.wifi_bringup, args.wifi_stage, wifi_field, args.wifi_clocks, args.wifi_force_clocks,
           args.wifi_rc, args.wifi_stop_after, args.wifi_link_once, args.wifi_link_delay_us,
-          args.wifi_perst_delay_us, args.wifi_regon_delay_us, args.wifi_endpoint_byte,
+          args.wifi_perst_delay_us, args.wifi_regon_delay_us, args.wifi_endpoint_byte, args.wifi_bar, args.wifi_mem, args.wifi_atu_scan, args.wifi_bar_check,
           args.bt_patch_first, args.bt_patch_probe, args.bt_pins, args.radio_unmasked,
           args.bt_after_wifi, args.aoc_scan, args.aoc_efw, args.aoc_efw_stage,
           args.aoc_efw_scan, args.aoc_efw_no_translate, args.aoc_efw_s2mpu,

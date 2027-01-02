@@ -237,6 +237,20 @@ does reach the Mac and a zero is a real zero.
   **DETECT ACT** (and POLL ACTIVE before the clock-request pin was muxed to its
   hardware function), so the root complex is looking for a receiver and the
   endpoint is not answering.
+- **The endpoint's memory windows are sized, programmed and reached.** The
+  probe sizes each BAR the way PCI does (write all ones, read the mask back):
+  BAR0 is 2^16 (64 KiB), BAR2 is 2^22 (4 MiB) and BAR4 is 2^20 (1 MiB); BAR1
+  and BAR3 read zero, so the three are 64-bit BARs and those are their high
+  halves. That matches what the driver expects: resource 0 is the chip's
+  registers plus its backplane window, resource 2 is the device memory it calls
+  BAR1, resource 4 is optional. Programming them exposed the alignment rule: a
+  BAR whose base is not aligned to its own length does not read back (the check
+  read 11 with BAR2 at 0x60100000, and 15 once it moved to 0x60400000). With the
+  bases aligned, the command register's Memory Space Enable and all three BARs
+  read back, the root complex's outbound memory window (viewport 1, confirmed at
+  0x300100 by a stride scan) is programmed, and the value `bcmdhd` writes to say
+  the host is ready - 0x12345678 at BAR0 + 0x144 - **round-trips: the report was
+  1**. The host can now read and write the chip's own memory.
 - **The Wi-Fi link is up.** Two steps the driver's power-on does before
   `establish_link` were missing: a word in the SOC block (`0x13130000 + 0x4000
   = 0x15`) and `exynos_pcie_rc_phy_all_pwrdn_clear`, which gates the external
