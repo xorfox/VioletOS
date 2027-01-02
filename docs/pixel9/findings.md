@@ -998,6 +998,14 @@ does reach the Mac and a zero is a real zero.
   and can write memory is the display engine's scanout (the DPP and DECON windows
   are mapped and `tokay_display_map()` runs before the health loop) and Touch's
   windows.
+- **The stop report can now carry the error code or the exact line, and the
+  trial reaches the GPU block.** The error-code variant read 46, which is
+  error 6, `seL4_FailedLookup`, and the exact-line variant read 37 - which is
+  not a line at all but checkpoint 37, inside the GPU block's window loop. So
+  the run that stopped on the Touch mapping is not the run this build
+  produces: the trial now gets past the Touch windows and ends in the GPU
+  block, where the 16-page Open Runtime GPU window is mapped. Which of the
+  two it is - a stop or a fault - is the next thing to read.
 - **With the trap gone, the trial ends on a failed `check()` in the Touch
   mapping.** The stop code read 46, which the channel's jitter puts at 44 or
   48 - a check at lines 272-303 - and the only checks in that window that are

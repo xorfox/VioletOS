@@ -592,6 +592,28 @@ void tokay_on_stop(void) {
      * about 38 seconds into a trial that never halts: 1000 + 72 * 200 ticks is
      * 30.8 seconds. The codes are four apart so a half-second of jitter cannot
      * move one onto another. */
+#ifdef TOKAY_STOP_LINE
+    /* The failing check's line, exactly, for the window the last trials named:
+     * v = line - 256, which at 0.4 s per unit separates neighbouring lines
+     * against the channel's jitter. 90 is a check outside the window, 91 a bare
+     * stop. */
+    if (!line) v = 91u;
+    else if (line >= 256u && line <= 319u) v = line - 256u;
+    else v = 90u;
+#elif defined(TOKAY_STOP_ERR)
+    /* The failed check's seL4 error code instead of its line bucket: 40 + the
+     * code for a check in the 256-319 window (the Touch mapping), 60 + the code
+     * for one anywhere else. The codes are 0 NoError, 1 InvalidArgument,
+     * 2 InvalidCapability, 3 IllegalOperation, 4 RangeError, 5 AlignmentError,
+     * 6 FailedLookup, 7 TruncatedMessage, 8 DeleteFirst, 9 RevokeFirst,
+     * 10 NotEnoughMemory. */
+    {
+      unsigned code = (unsigned)check_failed[1] & 15u;
+      if (!line) v = 68u;
+      else if (line >= 256u && line <= 319u) v = 40u + code;
+      else v = 60u + code;
+    }
+#else
     if (!line) {
       v = 68u;                                  /* a bare stop() */
     } else if (line >= 256u && line <= 319u) {
@@ -603,6 +625,7 @@ void tokay_on_stop(void) {
     } else {
       v = 64u;
     }
+#endif
     tokay_wire_checkpoint(v);
   }
 #ifdef VIOLET_TOKAY_STOP_REPORT

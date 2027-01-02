@@ -88,6 +88,12 @@ def build(out: Path, timeout_sec: int = 60, cores: int = 1, console: str = "ramo
         pa = os.environ.get("VIOLET_TOKAY_STARTUP_CAL_PA", "0xa0641770")
         defines.append("-DTOKAY_STARTUP_CAL=1")
         defines.append(f"-DTOKAY_STARTUP_CAL_PA={pa}ul")
+    if os.environ.get("VIOLET_TOKAY_STOP_LINE") == "1":
+        # The stop report carries the failing check's exact line.
+        defines.append("-DTOKAY_STOP_LINE=1")
+    if os.environ.get("VIOLET_TOKAY_STOP_ERR") == "1":
+        # The stop report carries the failed check's seL4 error code.
+        defines.append("-DTOKAY_STOP_ERR=1")
     if os.environ.get("VIOLET_TOKAY_SKIP_DISPLAY_MAP") == "1":
         # A diagnostic build: the display engine is never programmed.
         defines.append("-DVIOLET_TOKAY_SKIP_DISPLAY_MAP=1")
