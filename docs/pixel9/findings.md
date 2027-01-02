@@ -928,6 +928,15 @@ does reach the Mac and a zero is a real zero.
   them to 16 KiB and 8 KiB did not change the fault. The outcome also varies
   between runs - one trial reported a Supervisor stop (52) and the next a fault -
   so it is a race.
+- **`vspace.c` shows no deviation; `gic_v3.c` has one on the interrupt path.**
+  The `TOKAY-ABORT` diagnostic in `handleVMFault` only reads - an `at s1e0r`
+  and three `mrs` - and changes no PTE or TLB state, and `makeUserPagePTE` is
+  the upstream construction with the tokay cacheable/device attribute choice.
+  `gic_v3.c`'s three tokay changes are the early return from the SRE enable
+  (the loader already did it), the redistributor bank-0 shortcut, and writing
+  `GICD_IROUTER<n>` as two 32-bit halves instead of one 64-bit store. On GICv3
+  the high half carries the routing-mode bit, so low-then-high can leave an SPI
+  routed differently from the single store upstream does.
 - **The context path is stock seL4.** This tree's `head.S` and `boot.c` differ
   from the upstream files they replace only by the edits this session made -
   the `SCTLR_EL1` bits and the debug-register clear, and the root-TCB record -
