@@ -751,6 +751,16 @@ BOOT_CODE VISIBLE void init_kernel(
     uint32_t dtb_size
 )
 {
+#ifdef TOKAY_STARTUP_REPORT
+    /* The kernel's stack pointer at the entry, which is as near the top of the
+     * stack as anything gets: a fault's depth is measured from here. */
+    {
+        extern volatile unsigned long tokay_kernel_stack_base;
+        unsigned long sp;
+        __asm__ volatile("mov %0, sp" : "=r"(sp));
+        tokay_kernel_stack_base = sp;
+    }
+#endif
     bool_t result;
 
 #ifdef ENABLE_SMP_SUPPORT

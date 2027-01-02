@@ -26,6 +26,8 @@ volatile unsigned long tokay_fault_nonzero;
  * saved registers. */
 volatile unsigned long tokay_fault_ksp;
 volatile unsigned long tokay_fault_sum;
+/* The kernel's stack pointer at init_kernel's entry: the depth reference. */
+volatile unsigned long tokay_kernel_stack_base;
 volatile unsigned long tokay_ticks;
 volatile unsigned tokay_report_halt;
 

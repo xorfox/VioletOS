@@ -55,6 +55,7 @@ void NORETURN NO_INLINE VISIBLE halt(void)
         extern volatile unsigned long tokay_fault_nonzero;
         extern volatile unsigned long tokay_fault_ksp;
         extern volatile unsigned long tokay_fault_sum;
+        extern volatile unsigned long tokay_kernel_stack_base;
         /* The caller's address, so the length can say which call site halted:
          * 100 + its low byte, which decodes with --step 0.1. */
         unsigned long caller = (unsigned long)__builtin_return_address(0);
@@ -73,6 +74,14 @@ void NORETURN NO_INLINE VISIBLE halt(void)
              * the low-bits build this gives the whole page number, and the two
              * builds share root.bin, so their readings combine. */
             tenths = 20u + 100u + ((pc >> 17) & 31u);
+#elif defined(TOKAY_FAULT_DEPTH)
+            /* How deep the kernel's stack was at the fault, in 256-byte units
+             * from the pointer recorded at init_kernel's entry. */
+            tenths = 20u + 100u + (((tokay_kernel_stack_base - tokay_fault_ksp) / 256u) & 63u);
+#elif defined(TOKAY_FAULT_SUM)
+            /* The low bits of the sum of the faulting thread's saved registers:
+             * a sum that changes between runs says the TCB was written. */
+            tenths = 20u + 100u + (tokay_fault_sum & 63u);
 #elif defined(TOKAY_FAULT_KSP)
             /* The kernel's own stack pointer's page at the fault: how deep the
              * kernel's stack was when the fault was taken. */

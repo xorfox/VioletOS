@@ -928,6 +928,14 @@ does reach the Mac and a zero is a real zero.
   them to 16 KiB and 8 KiB did not change the fault. The outcome also varies
   between runs - one trial reported a Supervisor stop (52) and the next a fault -
   so it is a race.
+- **The kernel's stack is not exhausted at 16 KiB.** The depth at the fault is
+  31 units of 256 bytes - 7,936 bytes of the 16 KiB stack, about half - so
+  exhaustion is not the current cause. At seL4's default 4 KiB the same path
+  would have overrun, which is why the earlier trials faulted before the stack
+  was raised. The saved-register sum differs between runs (34 and 30), but so
+  does the fault's position, so the difference does not by itself prove a write
+  to the TCB. The depth is large for a fault path, which suggests the fault was
+  taken while the kernel was already deep.
 - **The kernel's stack depth is now recorded, and the register sum with it.**
   The fault hook reads the kernel's own stack pointer and sums the faulting
   thread's 37 saved registers. The stack pointer's page bits read 18, but the
