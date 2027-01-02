@@ -28,6 +28,8 @@ volatile unsigned long tokay_fault_ksp;
 volatile unsigned long tokay_fault_sum;
 /* The kernel's stack pointer at init_kernel's entry: the depth reference. */
 volatile unsigned long tokay_kernel_stack_base;
+/* The kernel's stack depth at the first timer tick: the baseline. */
+volatile unsigned long tokay_tick_depth;
 volatile unsigned long tokay_ticks;
 volatile unsigned tokay_report_halt;
 

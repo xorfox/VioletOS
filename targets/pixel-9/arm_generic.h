@@ -56,7 +56,17 @@ static inline void resetTimer(void)
     {
 #ifdef TOKAY_STARTUP_REPORT
         extern volatile unsigned long tokay_ticks;
+        extern volatile unsigned long tokay_tick_depth;
+        extern volatile unsigned long tokay_kernel_stack_base;
         tokay_ticks = tokay_el1_ticks;
+        if (!tokay_el1_ticks) {
+            /* The first tick's depth: the baseline the fault's depth is compared
+             * with, to tell a fault path that consumes the stack from a kernel
+             * that was already nested. */
+            unsigned long sp;
+            __asm__ volatile("mov %0, sp" : "=r"(sp));
+            tokay_tick_depth = tokay_kernel_stack_base - sp;
+        }
 #endif
         tokay_el1_ticks++;
         if (tokay_el1_ticks >= (unsigned long)TOKAY_EL1_TIMEOUT_TICKS)

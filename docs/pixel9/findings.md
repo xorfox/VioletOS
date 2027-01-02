@@ -928,6 +928,13 @@ does reach the Mac and a zero is a real zero.
   them to 16 KiB and 8 KiB did not change the fault. The outcome also varies
   between runs - one trial reported a Supervisor stop (52) and the next a fault -
   so it is a race.
+- **The baseline build ended differently: the root task printed nothing.** The
+  build that records the first tick's depth ended its trial 30.8 seconds into
+  the hold, which is the kernel's own value (72) at 0.4 s per unit - so no
+  marker from the root task reached the console parser at all. Every other
+  build reports a marker, so this is either the root task not starting or its
+  console output being lost, and it is worth a second run before the depth
+  reading is trusted: the depth itself was not obtained.
 - **The kernel's stack is not exhausted at 16 KiB.** The depth at the fault is
   31 units of 256 bytes - 7,936 bytes of the 16 KiB stack, about half - so
   exhaustion is not the current cause. At seL4's default 4 KiB the same path

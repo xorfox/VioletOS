@@ -237,6 +237,9 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
         # A diagnostic build: GICD_IROUTER<n> is written with one 64-bit store,
         # the upstream form, instead of gic_v3.c's two 32-bit halves.
         diagnostic += "#define TOKAY_GIC_ROUTER_64 1\n"
+    if os.environ.get("VIOLET_TOKAY_FAULT_TICKDEPTH") == "1":
+        # An unrequested halt reports the kernel's stack depth at the first tick.
+        diagnostic += "#define TOKAY_FAULT_TICKDEPTH 1\n"
     if os.environ.get("VIOLET_TOKAY_FAULT_DEPTH") == "1":
         # An unrequested halt reports the kernel's stack depth at the fault.
         diagnostic += "#define TOKAY_FAULT_DEPTH 1\n"
