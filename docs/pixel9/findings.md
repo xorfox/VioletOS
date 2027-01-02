@@ -928,6 +928,15 @@ does reach the Mac and a zero is a real zero.
   them to 16 KiB and 8 KiB did not change the fault. The outcome also varies
   between runs - one trial reported a Supervisor stop (52) and the next a fault -
   so it is a race.
+- **The context path is stock seL4.** This tree's `head.S` and `boot.c` differ
+  from the upstream files they replace only by the edits this session made -
+  the `SCTLR_EL1` bits and the debug-register clear, and the root-TCB record -
+  and the exception vectors, `kernel_enter` and `restore_user_context` are
+  upstream and unpatched (`traps.S` is not patched at all). So the corruption
+  is not a mismatch in the save/restore path. The two pre-existing tokay
+  kernel patches that have not been examined are `vspace.c` (the page-table
+  code) and `gic_v3.c` (the interrupt controller, whose bank-0 shortcut is the
+  one tokay-specific change on the exception path).
 - **The arming, the instrumentation and the loader are ruled out too.** With
   the endpoint programmed but never armed the fault persists (marker 17); a
   build with no report instrumentation at all still ends its trial about 38
