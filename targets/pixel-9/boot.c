@@ -805,6 +805,14 @@ BOOT_CODE VISIBLE void init_kernel(
     __asm__ volatile("dsb sy; isb" ::: "memory");
 #undef TOKAY_CLEAR_DBG
 #endif
+#ifdef CONFIG_PLAT_TOKAY
+    /* The initial thread's TCB, so a later fault can say whether the thread
+     * that took it is the root task or one of the threads it started. */
+    {
+        extern volatile unsigned long tokay_root_tcb;
+        tokay_root_tcb = (unsigned long)NODE_STATE(ksCurThread);
+    }
+#endif
     schedule();
     activateThread();
 #ifdef TOKAY_QEMU

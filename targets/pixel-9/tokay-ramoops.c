@@ -86,6 +86,10 @@ volatile unsigned long tokay_fault_esr;
 /* A cap fault's capability address, or a VM fault's address: the slot or page the
  * thread's syscall could not resolve. */
 volatile unsigned long tokay_fault_addr;
+/* The initial thread's TCB and the faulting thread's, to tell the root task from
+ * the threads it started. */
+volatile unsigned long tokay_root_tcb;
+volatile unsigned long tokay_fault_tcb;
 
 unsigned tokay_startup_report_value(void)
 {

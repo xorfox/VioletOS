@@ -1006,6 +1006,14 @@ does reach the Mac and a zero is a real zero.
   produces: the trial now gets past the Touch windows and ends in the GPU
   block, where the 16-page Open Runtime GPU window is mapped. Which of the
   two it is - a stop or a fault - is the next thing to read.
+- **The faulting thread is the root task.** The kernel now records the initial
+  thread's TCB at boot and the faulting thread's TCB in the fault hook, and the
+  two cases are reported 5.9 seconds apart (121 against 180 tenths) so the
+  overhead's drift between builds cannot blur them. Both runs decoded to 118 and
+  119 - the root-task side. So the corrupted context is the root task's own,
+  restored by the kernel from its TCB; the writers of a TCB here are
+  `seL4_TCB_WriteRegisters` in `start()`, `tk_guard_run` and `timekeeper_start`,
+  and the kernel's context switch.
 - **The overhead has drifted, and the faulting thread's stack pointer is not
   a stack.** A build that reports a known value (120) decoded as 147 with the
   old 92.5 s overhead, so this build's overhead is **95.2 s**. With that, the

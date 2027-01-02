@@ -50,6 +50,8 @@ void NORETURN NO_INLINE VISIBLE halt(void)
         extern volatile unsigned long tokay_fault_sp;
         extern volatile unsigned long tokay_fault_esr;
         extern volatile unsigned long tokay_fault_addr;
+        extern volatile unsigned long tokay_root_tcb;
+        extern volatile unsigned long tokay_fault_tcb;
         /* The caller's address, so the length can say which call site halted:
          * 100 + its low byte, which decodes with --step 0.1. */
         unsigned long caller = (unsigned long)__builtin_return_address(0);
@@ -68,6 +70,12 @@ void NORETURN NO_INLINE VISIBLE halt(void)
              * the low-bits build this gives the whole page number, and the two
              * builds share root.bin, so their readings combine. */
             tenths = 20u + 100u + ((pc >> 17) & 31u);
+#elif defined(TOKAY_FAULT_THREAD)
+            /* 101 when the faulting thread is the root task, 160 when it is one of
+             * the threads the root task started (the timekeeper or its guard): the
+             * two are 5.9 seconds apart, which the overhead's drift between builds
+             * cannot blur. */
+            tenths = 20u + 100u + (tokay_fault_tcb == tokay_root_tcb ? 1u : 60u);
 #elif defined(TOKAY_FAULT_CONST)
             /* A known value, so the trial's length measures the overhead around
              * the hold for this build instead of the fault. */

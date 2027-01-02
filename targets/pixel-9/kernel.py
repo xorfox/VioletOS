@@ -150,6 +150,8 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
         "        tokay_fault_lr = (unsigned long)getRegister(tptr, LR);\n"
         "        extern volatile unsigned long tokay_fault_sp;\n"
         "        tokay_fault_sp = (unsigned long)getRegister(tptr, SP_EL0);\n"
+        "        extern volatile unsigned long tokay_fault_tcb;\n"
+        "        tokay_fault_tcb = (unsigned long)tptr;\n"
         "        extern volatile unsigned long tokay_fault_addr;\n"
         "        if (type == seL4_Fault_CapFault) {\n"
         "            tokay_fault_addr = (unsigned long)seL4_Fault_CapFault_get_address(current_fault);\n"
@@ -208,6 +210,10 @@ def build_kernel(out: Path, cores: int = 1, console: str = "ramoops", timeout_se
         diagnostic += '#define TOKAY_HOLD_MARKER "TOKAY-WIRE\\n"\n'
     elif os.environ.get("VIOLET_TOKAY_HOLD_BEFORE_RESTORE") == "1":
         diagnostic += '#define TOKAY_HOLD_MARKER "TOKAY-RESTORE\\n"\n#define TOKAY_EMIT_RESTORE_MARKER 1\n'
+    if os.environ.get("VIOLET_TOKAY_FAULT_THREAD") == "1":
+        # An unrequested halt reports whether the faulting thread is the root
+        # task or one the root task started.
+        diagnostic += "#define TOKAY_FAULT_THREAD 1\n"
     if os.environ.get("VIOLET_TOKAY_FAULT_CONST") == "1":
         # An unrequested halt reports a known value, which calibrates the
         # overhead around the hold for this build.
