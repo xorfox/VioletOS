@@ -84,6 +84,10 @@ static seL4_CPtr allocate(seL4_CPtr source,unsigned type,unsigned bits) {
     if(source==ram) for(unsigned i=0;i<boot->untyped.end-boot->untyped.start;i++) {
         seL4_CPtr u=boot->untyped.start+i;
         if(boot->untypedList[i].isDevice || u==source) continue;
+        /* Every attempt names next_slot, so the free-slot check has to be here
+         * too: a slot past boot->empty.end is not an address the root CNode
+         * resolves, and the syscall that names it takes a cap fault. */
+        if(next_slot>=boot->empty.end) stop();
         if(!seL4_Untyped_Retype(u,type,bits,seL4_CapInitThreadCNode,0,0,next_slot,1))
             return next_slot++;
     }

@@ -1006,6 +1006,15 @@ does reach the Mac and a zero is a real zero.
   produces: the trial now gets past the Touch windows and ends in the GPU
   block, where the 16-page Open Runtime GPU window is mapped. Which of the
   two it is - a stop or a fault - is the next thing to read.
+- **The slots did not run out; the fault names an address that was never
+  allocated.** A marker before the GPU window loop reports the root CNode's
+  free slots in 1024-slot units: it read 48, which is about 8,192 slots left, so
+  the CNode was far from exhausted. The cap fault's address is around `0x30000`,
+  beyond the root CNode's 65,536 slots, and the threads alive at that point are
+  the root task, the timekeeper and its guard - all of which share the root
+  CNode. So a thread named a capability address no slot ever held. The
+  allocator's fallback now checks the free slots on every attempt, not only the
+  first.
 - **With the trap gone, the trial ends on a failed `check()` in the Touch
   mapping.** The stop code read 46, which the channel's jitter puts at 44 or
   48 - a check at lines 272-303 - and the only checks in that window that are

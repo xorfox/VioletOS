@@ -2563,6 +2563,12 @@ static void wire(void) {
 #ifdef VIOLET_BOARD_HOOKS
   board_wire_probe(37);
 #endif
+#ifdef VIOLET_BOARD_HOOKS
+      // How many free slots the root CNode has left, in 1024-slot units, capped
+      // at 63: the last marker before a cap fault says whether the slots ran out.
+      board_wire_probe(40 + (boot->empty.end - next_slot) / 1024 > 63
+                           ? 63 : (boot->empty.end - next_slot) / 1024);
+#endif
       for (unsigned i = 0; i < GPU_OPEN_PAGES; i++) {
         unsigned frame = create(ram, seL4_ARM_SmallPageObject);
         map_shared(frame, &procs[GPU].task, GPU_OPEN_WINDOW + i * PAGE, seL4_AllRights);
